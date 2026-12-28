@@ -219,6 +219,71 @@ impl EditCommand for SetRcBrittleSelection {
     }
 }
 
+pub struct SetSlabLoads {
+    pub id: SlabId,
+    pub loads: Vec<sepika_core::model::AreaLoad>,
+}
+
+fn valid_loads(loads: &[sepika_core::model::AreaLoad]) -> bool {
+    loads
+        .iter()
+        .all(|l| !l.kind.trim().is_empty() && l.value.is_finite() && l.value >= 0.)
+        && loads.iter().map(|l| l.value).sum::<f64>().is_finite()
+}
+
+impl EditCommand for SetSlabLoads {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(s) = model
+            .slabs
+            .get_mut(self.id.index())
+            .filter(|s| s.id == self.id)
+        else {
+            return Box::new(RejectedEdit("床板がありません".into()));
+        };
+        if !valid_loads(&self.loads) {
+            return Box::new(RejectedEdit(
+                "内訳名と非負の有限な面荷重を指定してください".into(),
+            ));
+        }
+        Box::new(Self {
+            id: self.id,
+            loads: std::mem::replace(&mut s.plate.loads, self.loads.clone()),
+        })
+    }
+    fn label(&self) -> &str {
+        "床板の固定荷重変更"
+    }
+}
+
+pub struct SetFloorLoadSet {
+    pub name: String,
+    pub set: Option<sepika_core::model::FloorLoadSet>,
+}
+impl EditCommand for SetFloorLoadSet {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let set = if let Some(set) = &self.set {
+            if self.name.trim().is_empty()
+                || !valid_loads(&set.loads)
+                || set.section.is_some_and(|id| model.section(id).is_none())
+            {
+                return Box::new(RejectedEdit(
+                    "床荷重の符号・内訳・断面を確認してください".into(),
+                ));
+            }
+            model.floor_load_sets.insert(self.name.clone(), set.clone())
+        } else {
+            model.floor_load_sets.remove(&self.name)
+        };
+        Box::new(Self {
+            name: self.name.clone(),
+            set,
+        })
+    }
+    fn label(&self) -> &str {
+        "床荷重の登録変更"
+    }
+}
+
 pub struct SetStandardFloorLoad {
     pub story: StoryId,
     pub load: Option<sepika_core::model::StandardFloorLoad>,

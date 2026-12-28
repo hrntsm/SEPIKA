@@ -32,7 +32,14 @@ pub enum MemberLoadDirection {
 /// 固定位置の荷重または、現在の材長に追従する全長等分布荷重。
 pub enum MemberLoading {
     Fixed(MemberLoadKind),
-    FullLengthUniform { w_n_per_mm: f64 },
+    Following {
+        start: sepika_core::model::LoadPosition,
+        end: Option<sepika_core::model::LoadPosition>,
+        kind: MemberLoadKind,
+    },
+    FullLengthUniform {
+        w_n_per_mm: f64,
+    },
 }
 
 pub enum ManualLoadInput {
@@ -135,6 +142,19 @@ impl EditCommand for EditManualLoad {
                             model.member_length(element),
                             *w_n_per_mm,
                         )
+                    }
+                    MemberLoading::Following { start, end, kind } => {
+                        let extent = sepika_core::model::MemberLoadExtent::Following {
+                            start: start.clone(),
+                            end: end.clone(),
+                        };
+                        match model.resolved_load_kind(*elem, &extent, kind) {
+                            Ok(kind) => MemberLoad {
+                                extent,
+                                ..MemberLoad::manual(*elem, dir, kind)
+                            },
+                            Err(msg) => return Box::new(RejectedEdit(msg)),
+                        }
                     }
                     MemberLoading::Fixed(kind) => {
                         let finite = match kind {

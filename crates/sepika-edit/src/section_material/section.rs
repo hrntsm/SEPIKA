@@ -525,6 +525,13 @@ impl DeleteSection {
     /// 参照中で削除できない場合は理由を返す。参照がなければ `None` を返す。
     /// 断面 ID の実在は検証しない。
     pub fn blocked_reason(&self, model: &Model) -> Option<&'static str> {
+        if model
+            .floor_load_sets
+            .values()
+            .any(|s| s.section == Some(self.id))
+        {
+            return Some("床荷重の組合せが参照しています");
+        }
         if model.edge_slabs.iter().any(|slab| slab.section == self.id) {
             return Some("張出し床板が参照しています");
         }

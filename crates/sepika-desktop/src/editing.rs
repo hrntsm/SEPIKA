@@ -14,6 +14,7 @@ pub mod attributes;
 pub mod brace;
 pub mod connections;
 pub mod edge;
+pub mod loads;
 pub mod profile;
 pub mod splice;
 pub mod wall;
@@ -21,6 +22,7 @@ use attributes::Property;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool {
+    Loads(loads::Kind),
     Repair,
     Crossing,
     Attachment(usize),
@@ -48,6 +50,7 @@ pub enum Tool {
 impl Tool {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Loads(k) => k.name(),
             Self::Attribute(p) => p.name(),
             Self::Crossing => "交差部の接続",
             Self::Attachment(_) => "取付位置",
@@ -2956,6 +2959,280 @@ mod tests {
         s.project.history(false).unwrap();
         assert_eq!(s.project.topology.segments[&pair[0]].len(), 1);
     }
+    mod load_input {
+        use super::*;
+        use crate::state::Selection;
+        use loads::{FloorMode, Form, Kind, Pick, Shape};
+        fn reaction(p: &Project, case: &str) -> [f64; 3] {
+            p.session.linear_preview_task(case.into())()
+                .unwrap()
+                .single
+                .response
+                .support_reactions
+                .unwrap()
+                .total_n
+        }
+        fn apply(s: &mut State, k: Kind, f: &Form, input: &str) {
+            let d = loads::edit(s, k, f, input).unwrap();
+            s.project.commit(d.ops, k.name()).unwrap();
+        }
+        fn girder() -> State {
+            let mut s = bay();
+            omit_plates(&mut s);
+            let i = s
+                .project
+                .members
+                .iter()
+                .position(|m| {
+                    m.kind == "大梁" && m.reference.iter().all(|p| p[1] == 0. && p[2] > 0.)
+                })
+                .unwrap();
+            s.select([i], Selection::Replace);
+            s
+        }
+        fn close(v: f64, x: f64) {
+            assert!((v - x).abs() < 1e-4, "{v} ≠ {x}");
+        }
+        #[test]
+        fn 部材荷重と節点荷重を編集しても自重と重複せず保存後も反力が一致する() {
+            let mut s = girder();
+            let node = loads::primary(&s).unwrap().nodes[0];
+            let base = reaction(&s.project, "DL");
+            let mut f = Form::begin(&s, Kind::Member).unwrap().0;
+            apply(&mut s, Kind::Member, &f, "1/3,8 設備");
+            f.shape = Shape::Distributed;
+            apply(&mut s, Kind::Member, &f, "i1000,j2000,2,4 間仕切");
+            f.shape = Shape::Uniform;
+            apply(&mut s, Kind::Member, &f, "1 手すり");
+            close(reaction(&s.project, "DL")[2] - base[2], 35000.);
+            let i = s.project.model().load_cases[f.case]
+                .manual_member()
+                .next()
+                .unwrap()
+                .0;
+            let text = f
+                .pick(&s, Kind::Member, Pick::Row(Some(i)))
+                .unwrap()
+                .unwrap();
+            assert!(text.ends_with("8 設備"));
+            apply(&mut s, Kind::Member, &f, "50%,6 設備");
+            close(reaction(&s.project, "DL")[2] - base[2], 33000.);
+            f.pick(&s, Kind::Member, Pick::Delete).unwrap();
+            apply(&mut s, Kind::Member, &f, "");
+            close(reaction(&s.project, "DL")[2] - base[2], 27000.);
+            s.project.history(false).unwrap();
+            let mut n = Form::begin(&s, Kind::Nodal).unwrap().0;
+            n.pick(&s, Kind::Nodal, Pick::Node(node)).unwrap();
+            apply(&mut s, Kind::Nodal, &n, "2,0,-5,0,3,0 機器");
+            let l = s.project.model().load_cases[n.case]
+                .manual_nodal()
+                .next()
+                .unwrap()
+                .1;
+            assert_eq!(l.values, [2000., 0., -5000., 0., 3e6, 0.]);
+            let path =
+                std::env::temp_dir().join(format!("sepika-load-{}.ovika", std::process::id()));
+            s.project.save(path.clone()).unwrap();
+            let p = Project::open(path.clone()).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let r = reaction(&p, "DL");
+            close(r[0] - base[0], -2000.);
+            close(r[2] - base[2], 38000.);
+            n.case = 3;
+            assert!(loads::edit(&s, Kind::Nodal, &n, "2,0,-5,0,3,0").is_err());
+        }
+
+        #[test]
+        fn 部材荷重の参照位置が長さ変更と履歴に追従し不成立なら編集全体を戻す() {
+            let mut s = girder();
+            let el = loads::primary(&s).unwrap();
+            let id = el.id;
+            let n = el.nodes[1];
+            let f = Form::begin(&s, Kind::Member).unwrap().0;
+            for text in ["1/3,1", "j2000,3", "i1200,2"] {
+                apply(&mut s, Kind::Member, &f, text);
+            }
+            let positions = |s: &State| {
+                s.project.model().load_cases[f.case]
+                    .manual_member()
+                    .map(|(_, l)| match l.kind {
+                        MemberLoadKind::Point { a, .. } => a,
+                        _ => panic!(),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let model = s.project.model();
+            let [a, b] = model.member_load_ends_mm(id).unwrap();
+            let at = |t: f64| SetNodeCoord {
+                node: n,
+                coord: std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t),
+            };
+            let other = model
+                .elements
+                .iter()
+                .find(|e| e.id != id && e.nodes.contains(&n) && e.is_member_load_target())
+                .unwrap()
+                .id;
+            close(
+                model
+                    .load_position_mm(id, &LoadPosition::Member(other))
+                    .unwrap(),
+                9000.,
+            );
+            close(
+                model.load_position_mm(id, &LoadPosition::Node(n)).unwrap(),
+                9000.,
+            );
+            close(
+                model
+                    .load_position_mm(id, &LoadPosition::Axis("X2".into()))
+                    .unwrap(),
+                if b[0] > a[0] { 9000. } else { 0. },
+            );
+            assert!(
+                model
+                    .load_position_mm(id, &LoadPosition::Axis("Y1".into()))
+                    .is_err()
+            );
+            assert!(loads::edit(&s, Kind::Member, &f, "1/0,1").is_err());
+            s.project
+                .commit(vec![Box::new(at(2. / 3.))], "短縮")
+                .unwrap();
+            assert_eq!(positions(&s), [2000., 4000., 1200.]);
+            assert!(s.project.commit(vec![Box::new(at(0.1))], "範囲外").is_err());
+            assert_eq!(positions(&s), [2000., 4000., 1200.]);
+            s.project.history(false).unwrap();
+            assert_eq!(positions(&s), [3000., 7000., 1200.]);
+            s.project.history(true).unwrap();
+            assert_eq!(positions(&s), [2000., 4000., 1200.]);
+        }
+
+        #[test]
+        fn 部材荷重が通りの改名と節点及び他部材の交点に追従する() {
+            let mut s = girder();
+            let model = s.project.model();
+            let el = loads::primary(&s).unwrap();
+            let n = el.nodes[1];
+            let other = model
+                .elements
+                .iter()
+                .find(|e| e.id != el.id && e.nodes.contains(&n) && e.is_member_load_target())
+                .unwrap()
+                .id;
+            let [a, b] = model.member_load_ends_mm(el.id).unwrap();
+            let name = if b[0] > a[0] { "X2" } else { "X1" };
+            let (group, axis) = model
+                .axes
+                .iter()
+                .enumerate()
+                .find_map(|(g, v)| v.axes.iter().position(|ax| ax.name == name).map(|i| (g, i)))
+                .unwrap();
+            let (f, _) = Form::begin(&s, Kind::Member).unwrap();
+            for t in [
+                format!("@{name},2"),
+                format!("N{},3", n.0),
+                format!("#{},4", other.0),
+            ] {
+                apply(&mut s, Kind::Member, &f, &t);
+            }
+            s.project
+                .commit(
+                    vec![Box::new(RenameAxis {
+                        group,
+                        axis,
+                        name: "X9".into(),
+                    })],
+                    "通り変更",
+                )
+                .unwrap();
+            let at = |s: &State| {
+                s.project.model().load_cases[f.case]
+                    .manual_member()
+                    .map(|(_, l)| loads::member_text(l).1)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(at(&s)[0], "@X9,2");
+            s.project.history(false).unwrap();
+            assert_eq!(at(&s)[0], format!("@{name},2"));
+            assert!(
+                s.project
+                    .commit(vec![Box::new(DeleteMember { id: other })], "参照先削除")
+                    .is_err()
+            );
+            let coord = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * 1.5);
+            s.project
+                .commit(vec![Box::new(SetNodeCoord { node: n, coord })], "延長")
+                .unwrap();
+            let xs = s.project.model().load_cases[f.case]
+                .manual_member()
+                .map(|(_, l)| match l.kind {
+                    MemberLoadKind::Point { a, .. } => a,
+                    _ => panic!(),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(xs, [9000., 13500., 13500.]);
+        }
+
+        #[test]
+        fn 床荷重は床板全面に載せ登録一式を再適用しても個別追加を一度だけ含める() {
+            let mut s = bay();
+            omit_plates(&mut s);
+            let r = regions(&s, View::Plan).into_iter().next().unwrap();
+            let op = plate(s.project.model(), &r, Some(SectionId(5)), 0).unwrap();
+            s.project.commit(vec![op], "床板").unwrap();
+            let i = s
+                .project
+                .members
+                .iter()
+                .position(|m| m.slab.is_some())
+                .unwrap();
+            s.select([i], Selection::Replace);
+            let id = s
+                .project
+                .model()
+                .stories
+                .iter()
+                .find(|v| v.elevation == Some(3500.))
+                .unwrap()
+                .id;
+            apply(
+                &mut s,
+                Kind::Floor,
+                &Form {
+                    floor: FloorMode::Level(id),
+                    ..Default::default()
+                },
+                "0",
+            );
+            let base = reaction(&s.project, "DL")[2];
+            let mut f = Form::begin(&s, Kind::Floor).unwrap().0;
+            apply(&mut s, Kind::Floor, &f, "仕上げ=0.4 天井=0.1");
+            f.floor = FloorMode::Extra;
+            apply(&mut s, Kind::Floor, &f, "設備=0.2");
+            f.floor = FloorMode::Usage;
+            f.usage = Some(SlabUsage::Office);
+            apply(&mut s, Kind::Floor, &f, "2.9,2.9,1.8,0.8");
+            f.floor = FloorMode::Save;
+            apply(&mut s, Kind::Floor, &f, "F1");
+            f.floor = FloorMode::Usage;
+            apply(&mut s, Kind::Floor, &f, "3,2,1,0.4");
+            f.floor = FloorMode::FinishOnly(0);
+            apply(&mut s, Kind::Floor, &f, "");
+            close(reaction(&s.project, "LL(架構用)")[2], 54000.);
+            f.floor = FloorMode::Apply(0);
+            apply(&mut s, Kind::Floor, &f, "");
+            let path = std::env::temp_dir()
+                .join(format!("sepika-floor-load-{}.ovika", std::process::id()));
+            s.project.save(path.clone()).unwrap();
+            let p = Project::open(path.clone()).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(p.model().floor_load_sets["F1"].loads.len(), 2);
+            assert_eq!(p.model().slabs[0].plate.loads.len(), 3);
+            close(reaction(&p, "DL")[2] - base, 37800.);
+            close(reaction(&p, "LL(架構用)")[2], 97200.);
+        }
+    }
+
     fn bay() -> State {
         let mut s = State::default();
         s.load(frame("9000 / 6000 / 3500", 0).unwrap());

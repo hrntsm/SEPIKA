@@ -90,6 +90,31 @@ fn fraction(a: [f64; 3], b: [f64; 3], q: [f64; 3]) -> Option<f64> {
 }
 
 impl Model {
+    pub(super) fn axis_fraction(
+        &self,
+        host: ElemId,
+        name: &str,
+        a: [f64; 3],
+        b: [f64; 3],
+    ) -> Result<f64, String> {
+        let mut axes = self.axes.iter().flat_map(|g| {
+            g.axes
+                .iter()
+                .filter(|axis| axis.name == name)
+                .map(move |axis| (&g.kind, axis))
+        });
+        let err = || format!("通り {name} と部材 #{} の交点が一意に定まりません", host.0);
+        let (kind, axis) = axes.next().ok_or_else(err)?;
+        if axes.next().is_some() {
+            return Err(err());
+        }
+        let da = kind.distance_of(a[0], a[1]).ok_or_else(err)?;
+        let db = kind.distance_of(b[0], b[1]).ok_or_else(err)?;
+        if da == db {
+            return Err(err());
+        }
+        Ok((axis.distance.ok_or_else(err)? - da) / (db - da))
+    }
     fn input_line(&self, id: ElemId, kind: ElementKind) -> Result<[[f64; 3]; 2], String> {
         let err = || format!("接続先 #{} の種別または両端節点が不正です", id.0);
         let e = self
@@ -133,22 +158,7 @@ impl Model {
                     .map(|_| fixed_mm)
                     .ok_or_else(invalid)
             }
-            AttachmentPosition::Axis(name) => {
-                let mut axes = self.axes.iter().flat_map(|g| {
-                    g.axes
-                        .iter()
-                        .filter(|axis| &axis.name == name)
-                        .map(move |axis| (&g.kind, axis))
-                });
-                let err = || format!("通り {name} と部材 #{} の交点が一意に定まりません", host.0);
-                let (kind, axis) = axes.next().ok_or_else(err)?;
-                if axes.next().is_some() {
-                    return Err(err());
-                }
-                let da = kind.distance_of(a[0], a[1]).ok_or_else(err)?;
-                let db = kind.distance_of(b[0], b[1]).ok_or_else(err)?;
-                (axis.distance.ok_or_else(err)? - da) / (db - da)
-            }
+            AttachmentPosition::Axis(name) => self.axis_fraction(host, name, a, b)?,
         };
         if !t.is_finite() || t * len <= EPS_MM || (1. - t) * len <= EPS_MM {
             return Err(invalid());

@@ -1,7 +1,7 @@
 use super::*;
 use crate::editing::attributes::{self, Fields, Property};
-use crate::editing::connections;
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
+use crate::editing::{connections, loads};
 use anyhow::{Result, anyhow, bail, ensure};
 use sepika_app::model::FrameConnection;
 use sepika_app::{
@@ -13,6 +13,7 @@ use sepika_app::{
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
     Begin(Tool),
+    Load(loads::Pick),
     SharedResize,
     ProfileEnd(usize),
     SpliceSpec(usize),
@@ -49,6 +50,7 @@ pub(super) enum Guard {
 #[derive(Default)]
 pub(super) struct Editor {
     pub tool: Option<Tool>,
+    loads: loads::Form,
     pub guard: Option<Guard>,
     section: Option<SectionId>,
     first: Option<Snap>,
@@ -123,6 +125,7 @@ impl Editor {
         self.draft = Draft::default();
     }
     pub(super) fn input_changed(&mut self) {
+        self.loads.delete = false;
         self.repairs.clear();
         if !self.draft.ops.is_empty() {
             self.reset_draft()
@@ -197,10 +200,53 @@ impl Editor {
         }
     }
     pub(super) fn drawing(&self) -> bool {
-        self.tool.is_some_and(|t| t.line() || t.area())
+        self.tool
+            .is_some_and(|t| t.line() || t.area() || t == Tool::Loads(loads::Kind::Nodal))
     }
     pub(super) fn overlay(&self, s: &State, view: View, sheet: &mut Sheet) {
         let Some(t) = self.tool else { return };
+        if t == Tool::Loads(loads::Kind::Member)
+            && let Ok(e) = loads::primary(s)
+            && let Ok([a, b]) = s.project.model().member_load_ends_mm(e.id)
+        {
+            for (pt, name) in [(a, "i"), (b, "j")] {
+                sheet.note(sheet.map(pt), name, false, None);
+            }
+            let length_mm = sepika_app::geometry::vec3::dist(a, b);
+            if length_mm > 0. {
+                let at = |x: f64| std::array::from_fn(|j| a[j] + (b[j] - a[j]) * x / length_mm);
+                let c = &s.project.model().load_cases[self.loads.case];
+                for (index, l) in c.manual_member().filter(|(_, l)| l.elem == e.id) {
+                    let color = if Some(index) == self.loads.row {
+                        ORANGE
+                    } else {
+                        0x207594
+                    };
+                    match l.kind {
+                        sepika_app::model::MemberLoadKind::Point { a, .. } => {
+                            sheet.marker(at(a), 11., color)
+                        }
+                        sepika_app::model::MemberLoadKind::Distributed { a, b, .. } => {
+                            sheet.trace(&[at(a), at(b)], color, 3.);
+                            sheet.marker(at(a), 7., color);
+                            sheet.marker(at(b), 7., color);
+                        }
+                    }
+                }
+            }
+        }
+        if t == Tool::Loads(loads::Kind::Nodal) {
+            for i in 0..sheet.sites.len() {
+                let a = sheet.sites[i];
+                if let SnapPoint::Node(n) = a.point {
+                    if self.loads.node == Some(n) {
+                        sheet.marker(a.mm, 14., ORANGE)
+                    } else {
+                        sheet.marker(a.mm, 6., 0x5393ad)
+                    }
+                }
+            }
+        }
         if t.line() {
             for i in 0..sheet.sites.len() {
                 let a = sheet.sites[i];
@@ -518,8 +564,16 @@ impl Shell {
                 self.editor.mode = 0;
                 return Ok("共有先すべての寸法を変更します。対象を確認してください".into());
             }
+            Load(pick) => {
+                let Some(Tool::Loads(k)) = self.editor.tool else {
+                    bail!("荷重を選んでください")
+                };
+                if let Some(input) = self.editor.loads.pick(&self.state, k, pick)? {
+                    self.command = input;
+                }
+            }
             Begin(t) => {
-                self.state.stage = 0;
+                self.state.stage = usize::from(matches!(t, Tool::Loads(_)));
                 self.state.inspect = true;
                 self.state.expanded = false;
                 self.state.dock = Dock::Command;
@@ -575,6 +629,9 @@ impl Shell {
                             editor.targets[1] = *buckling_restraint;
                         }
                     }
+                }
+                if let Tool::Loads(k) = t {
+                    (editor.loads, self.command) = loads::Form::begin(s, k)?;
                 }
                 if let Tool::Attribute(a) = t {
                     editor.fields = a.fields(s, 0)?;
@@ -743,6 +800,8 @@ impl Shell {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
             } else if let Tool::Attachment(index) = t {
                 connections::change_attachment(&self.state, index, &self.command, e.mode == 1)?
+            } else if let Tool::Loads(k) = t {
+                loads::edit(&self.state, k, &e.loads, &self.command)?
             } else if let Tool::Attribute(a) = t {
                 attributes::edit(&self.state, a, e.mode, e.fields.checked, &self.command)?
             } else if t == Tool::Edge {
@@ -924,6 +983,18 @@ impl Shell {
             .find(|sh| sh.rect.contains(pos))
             .ok_or_else(|| anyhow!("図面上を指定してください"))?;
         let t = self.editor.tool.unwrap();
+        if t == Tool::Loads(loads::Kind::Nodal) {
+            let n = sheet
+                .snap(pos)
+                .ok_or_else(|| anyhow!("節点を指定してください"))?
+                .node_id()?;
+            self.editor
+                .loads
+                .pick(&self.state, loads::Kind::Nodal, loads::Pick::Node(n))?;
+            self.command.clear();
+            self.editor.reset_draft();
+            return Ok(format!("節点 N{} を選択しました", n.0));
+        }
         if t.line() {
             let snap = sheet
                 .snap(pos)
@@ -1104,6 +1175,7 @@ impl Controls<'_, '_> {
             Tool::Attachment(_) => {
                 "i2400、j900、1/3、mid（中央）、X2、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
             }
+            Tool::Loads(k) => k.help(),
             Tool::Attribute(a) => a.help(),
             Tool::New => {
                 "下のコマンド欄に Xスパン / Yスパン / 階高 を mm で入力。複数はカンマ区切り。Ctrl＋A で入力を消去。"
@@ -1155,6 +1227,180 @@ impl Controls<'_, '_> {
                     .map(|(i, n)| btn(n, Choice(i), i == e.mode).flex_1()),
             )
         };
+        if let Tool::Loads(k) = t {
+            use loads::{FloorMode as F, Kind, Pick as P, Shape};
+            let form = &e.loads;
+            let model = p.model();
+            let button = |text: &str, pick, on| btn(text, Load(pick), on);
+            if k == Kind::Floor {
+                let mut tabs = row().flex_wrap();
+                for (name, mode) in [
+                    ("仕上げ", F::Finish),
+                    ("個別追加", F::Extra),
+                    ("積載", F::Usage),
+                    ("符号登録", F::Save),
+                ] {
+                    tabs = tabs.child(button(name, P::Floor(mode), form.floor == mode));
+                }
+                box_ = box_
+                    .child(bold(format!("床板 {} 枚", s.selection.len())))
+                    .child(tabs);
+                if let Some(slab) = s
+                    .selection
+                    .first()
+                    .and_then(|&i| p.members[i].slab)
+                    .and_then(|id| model.slab(id))
+                {
+                    box_ = box_.child(tip(&format!(
+                        "先頭の床板　{}　{}\n{}\n{}",
+                        model
+                            .stories
+                            .iter()
+                            .find(|v| Some(v.id) == slab.reference_story)
+                            .map_or("基準階未入力", |v| v.name.as_str()),
+                        slab.vertical_eccentricity_mm
+                            .map_or_else(|| "床上面未入力".into(), |mm| format!("FL {mm:+} mm")),
+                        loads::usage_label(slab.plate.usage),
+                        slab.plate
+                            .loads
+                            .iter()
+                            .map(|l| format!("{} {} kN/m²", l.kind, l.value * 1e3))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    )));
+                }
+                let mut stories = row().flex_wrap();
+                for story in &model.stories {
+                    let level = F::Level(story.id);
+                    stories =
+                        stories.child(button(&story.name, P::Floor(level), form.floor == level));
+                }
+                box_ = box_.child(bold("床上面の基準階")).child(stories);
+                match form.floor{
+                    F::Level(_)=>box_=box_.child(tip("床上面の FL からの鉛直偏心（mm）を入力。上向き正、FL と一致する場合は 0。")),
+                    F::Usage=>{
+                        let mut tabs=row().flex_wrap().child(button("なし",P::Usage(None),form.usage.is_none()));
+                        for &(label,u) in loads::USES{
+                            tabs=tabs.child(button(label,P::Usage(Some(u)),form.usage==Some(u)));
+                        }
+                        box_=box_.child(bold("床,小梁,架構,地震用")).child(tabs).child(tip("4値を直接変更すると任意入力になります。"));
+                    }
+                    F::Finish|F::Extra=>box_=box_.child(tip("内訳一覧を置換します。例　床材=0.45 天井=0.2　解除は clear")),
+                    F::Save=>box_=box_.child(tip("床断面・仕上げ・積載を登録。符号を入力してください。個別追加は各床に保持します。")),
+                    _=>{}
+                }
+                box_ = box_.child(bold("登録済みの床荷重"));
+                for (i, (key, set)) in model.floor_load_sets.iter().enumerate() {
+                    let section = set
+                        .section
+                        .and_then(|id| model.section(id))
+                        .map_or_else(|| "断面なし".into(), |s| s.display_name());
+                    box_ = box_.child(tip(&format!(
+                        "{key}　{section}\n{}\n{}",
+                        loads::usage_label(set.usage),
+                        set.loads
+                            .iter()
+                            .map(|l| format!("{} {}", l.kind, l.value * 1e3))
+                            .collect::<Vec<_>>()
+                            .join("　")
+                    )));
+                    let mut options = row().flex_wrap();
+                    for (label, mode) in [
+                        ("仕上げのみ", F::FinishOnly(i)),
+                        ("一式", F::Apply(i)),
+                        ("登録削除", F::Remove(i)),
+                    ] {
+                        options = options.child(button(label, P::Floor(mode), form.floor == mode));
+                    }
+                    box_ = box_.child(options);
+                }
+            } else {
+                let mut tabs = row().flex_wrap();
+                for (i, c) in model
+                    .load_cases
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| loads::available(c))
+                {
+                    tabs = tabs.child(button(&c.name, P::Case(i), i == form.case));
+                }
+                box_ = box_.child(bold("荷重ケース")).child(tabs);
+                let c = &model.load_cases[form.case];
+                let mut list = vec![];
+                if k == Kind::Nodal {
+                    if let Ok(el) = loads::primary(s) {
+                        let mut ends = row().flex_wrap();
+                        for (name, &n) in ["i", "j"].iter().zip(&el.nodes) {
+                            ends = ends.child(button(
+                                &format!("{name}端 N{}", n.0),
+                                P::Node(n),
+                                form.node == Some(n),
+                            ));
+                        }
+                        box_ = box_.child(ends);
+                    }
+                    if let Some(n) = form.node {
+                        box_ = box_.child(bold(format!("節点 N{}", n.0)));
+                        for (i, l) in c.manual_nodal().filter(|(_, l)| l.node == n) {
+                            list.push((i, loads::node_text(l)));
+                        }
+                    }
+                    box_ = box_.child(tip("例　0,0,-12,0,3,0 設備"));
+                } else if let Ok(el) = loads::primary(s) {
+                    box_ = box_.child(bold(format!(
+                        "部材 #{}　L = {:.1} mm",
+                        el.id.0,
+                        model.member_length(el)
+                    )));
+                    for (i, l) in c.manual_member().filter(|(_, l)| l.elem == el.id) {
+                        list.push((i, loads::member_text(l).1));
+                    }
+                    let mut tabs = row().flex_wrap();
+                    for (label, shape) in [
+                        ("集中", Shape::Point),
+                        ("全長等分布", Shape::Uniform),
+                        ("区間分布", Shape::Distributed),
+                    ] {
+                        tabs = tabs.child(button(label, P::Shape(shape), form.shape == shape));
+                    }
+                    box_ = box_.child(tabs);
+                    if el.kind == sepika_app::model::ElementKind::Brace {
+                        box_ = box_.child(tip("ブレースは材軸方向（i → j）"));
+                    } else {
+                        let mut dirs = row().flex_wrap();
+                        for (i, (label, _)) in loads::DIRECTIONS.iter().enumerate() {
+                            dirs = dirs.child(button(label, P::Direction(i), form.direction == i));
+                        }
+                        if let Some(l) = form.row.and_then(|i| c.member.get(i)) {
+                            let i = loads::DIRECTIONS.len();
+                            dirs = dirs.child(button(
+                                &format!("元の方向 {:?}", l.dir),
+                                P::Direction(i),
+                                form.direction == i,
+                            ));
+                        }
+                        box_ = box_.child(dirs);
+                    }
+                    box_ = box_.child(tip(match form.shape {
+                        Shape::Point => "位置,集中荷重（kN）　例　1/2,10 設備",
+                        Shape::Distributed => {
+                            "始点,終点,始端強度,終端強度（kN/m）　例　i500,j500,2,4"
+                        }
+                        Shape::Uniform => "強度（kN/m）　例　2.4 間仕切",
+                    }));
+                }
+                box_ = box_
+                    .child(bold("手入力荷重"))
+                    .child(button("＋ 新規", P::Row(None), form.row.is_none()).w_full());
+                for (i, text) in list {
+                    box_ = box_.child(button(&text, P::Row(Some(i)), form.row == Some(i)).w_full());
+                }
+                if form.row.is_some() {
+                    box_ = box_.child(button("選んだ荷重を削除", P::Delete, form.delete));
+                }
+            }
+            box_ = box_.child(tip(input));
+        }
         if t == Tool::Edge {
             if e.edge_row.is_none() {
                 for (i, r) in p.model().edge_slabs.iter().enumerate() {

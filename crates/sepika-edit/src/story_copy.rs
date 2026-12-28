@@ -1430,7 +1430,8 @@ fn copy_case_loads(
     let dst_elems: HashSet<ElemId> = elem_map.values().map(|(e, _)| *e).collect();
 
     let mut unfit = 0usize;
-    for lc in &mut model.load_cases {
+    for i in 0..model.load_cases.len() {
+        let lc = &model.load_cases[i];
         let mut add_nodal = Vec::new();
         for nl in lc.nodal.iter().filter(|l| !l.source.is_auto()) {
             if let Some(&n) = node_map.get(&nl.node) {
@@ -1445,15 +1446,35 @@ fn copy_case_loads(
             let Some(&(e, dst_len)) = elem_map.get(&ml.elem) else {
                 continue;
             };
-            match fit_member_load(ml, dst_len) {
+            use sepika_core::model::LoadPosition;
+            let mut copy = ml.clone();
+            let mapped = copy.extent.positions_mut().try_for_each(|pos| {
+                match pos {
+                    LoadPosition::Node(id) => *id = *node_map.get(id)?,
+                    LoadPosition::Member(id) => *id = elem_map.get(id)?.0,
+                    _ => {}
+                }
+                Some(())
+            });
+            let Ok(kind) = model.resolved_load_kind(e, &copy.extent, &copy.kind) else {
+                unfit += 1;
+                continue;
+            };
+            if mapped.is_none() {
+                unfit += 1;
+                continue;
+            }
+            copy.kind = kind;
+            match fit_member_load(&copy, dst_len) {
                 Some(kind) => add_member.push(sepika_core::model::MemberLoad {
                     elem: e,
                     kind,
-                    ..ml.clone()
+                    ..copy
                 }),
                 None => unfit += 1,
             }
         }
+        let lc = &mut model.load_cases[i];
         if cmd.overwrite {
             let before = lc.nodal.len() + lc.member.len();
             lc.nodal

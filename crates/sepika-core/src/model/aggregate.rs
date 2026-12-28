@@ -138,6 +138,8 @@ pub struct Model {
     pub floor_regions: Vec<FloorRegion>,
     pub constraints: Vec<Constraint>,
     pub load_cases: Vec<LoadCase>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub floor_load_sets: std::collections::BTreeMap<String, FloorLoadSet>,
     pub combinations: Vec<LoadCombination>,
     /// 終局需要と増分初期重力に用いる保存長期組合せの添字。未指定は未検定。
     pub ultimate_gravity_combination: Option<usize>,
@@ -1155,14 +1157,18 @@ impl Model {
             || self.node_referenced_by_regions_or_plates(id)
     }
 
-    /// 節点 `id` が床領域・床板・壁領域・壁版・二次部材・拘束・節点荷重の
+    /// 節点 `id` が床領域・床板・壁領域・壁版・二次部材・拘束・節点荷重・部材荷重位置の
     /// いずれかから参照されているか。
     /// 要素・階・節点自身の支点や質量は判定対象に含めない。
     pub fn node_referenced_by_regions_or_plates(&self, id: NodeId) -> bool {
-        self.load_cases
-            .iter()
-            .any(|lc| lc.nodal.iter().any(|nl| nl.node == id))
-            || self.floor_regions.iter().any(|r| r.boundary.contains(&id))
+        self.load_cases.iter().any(|lc| {
+            lc.nodal.iter().any(|nl| nl.node == id)
+                || lc
+                    .member
+                    .iter()
+                    .flat_map(|l| l.extent.positions())
+                    .any(|p| matches!(p,LoadPosition::Node(n) if *n==id))
+        }) || self.floor_regions.iter().any(|r| r.boundary.contains(&id))
             || self
                 .slabs
                 .iter()
@@ -1244,6 +1250,7 @@ impl Model {
             && self.floor_regions == other.floor_regions
             && self.slabs == other.slabs
             && self.constraints == other.constraints
+            && self.floor_load_sets == other.floor_load_sets
             && self.load_cases == other.load_cases
             && self.combinations == other.combinations
             && self.ultimate_gravity_combination == other.ultimate_gravity_combination
@@ -1384,6 +1391,11 @@ impl Model {
             }
         }
         for lc in &mut self.load_cases {
+            for pos in lc.member.iter_mut().flat_map(|l| l.extent.positions_mut()) {
+                if let LoadPosition::Node(id) = pos {
+                    f(id);
+                }
+            }
             for nl in &mut lc.nodal {
                 f(&mut nl.node);
             }
@@ -1450,6 +1462,11 @@ impl Model {
     /// モデル内の全ての `SectionId` 参照（断面自身の ID を含む）へ `f` を適用する
     /// （[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_section_ids(&mut self, mut f: impl FnMut(&mut crate::ids::SectionId)) {
+        for set in self.floor_load_sets.values_mut() {
+            if let Some(id) = &mut set.section {
+                f(id);
+            }
+        }
         for slab in &mut self.edge_slabs {
             f(&mut slab.section);
         }
@@ -1550,6 +1567,11 @@ impl Model {
         for lc in &mut self.load_cases {
             for ml in &mut lc.member {
                 f(&mut ml.elem);
+                for pos in ml.extent.positions_mut() {
+                    if let LoadPosition::Member(id) = pos {
+                        f(id);
+                    }
+                }
             }
         }
         self.visit_primary_support_elem_ids(&mut f);

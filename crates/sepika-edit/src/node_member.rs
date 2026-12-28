@@ -129,6 +129,12 @@ pub(crate) fn validate_coordinate_loads(before: &Model, after: &Model) -> Result
             }) {
                 continue;
             }
+            if matches!(
+                load.extent,
+                sepika_core::model::MemberLoadExtent::Following { .. }
+            ) {
+                continue;
+            }
             let length_mm = after.member_length(elem);
             if let Err(reason) = load.validate_extent(length_mm) {
                 return Err(format!(
@@ -748,6 +754,15 @@ impl EditCommand for DeleteMember {
             return Box::new(RejectedEdit(reason));
         }
         let idx = self.id.index();
+        if model
+            .load_cases
+            .iter()
+            .flat_map(|lc| &lc.member)
+            .flat_map(|l| l.extent.positions())
+            .any(|p| matches!(p,sepika_core::model::LoadPosition::Member(id) if *id==self.id))
+        {
+            return Box::new(RejectedEdit("部材荷重の位置指定を解除してください".into()));
+        }
         if idx >= model.elements.len() || model.elements[idx].id != self.id {
             return Box::new(Noop);
         }

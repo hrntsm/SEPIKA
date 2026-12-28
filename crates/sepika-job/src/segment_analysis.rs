@@ -444,6 +444,49 @@ mod tests {
     }
 
     #[test]
+    fn 追従荷重は元材上で一度だけ位置を解決して分割点とその両側に配分する() {
+        use sepika_core::model::{
+            LoadPosition::{FromJ, Ratio},
+            MemberLoadExtent::Following,
+        };
+        let mut m = cantilever();
+        m.load_cases[0].member = vec![
+            MemberLoad {
+                extent: Following {
+                    start: Ratio(0.4),
+                    end: None,
+                },
+                ..MemberLoad::manual(HOST, DOWN, MemberLoadKind::Point { a: 0., p: 10000. })
+            },
+            MemberLoad {
+                extent: Following {
+                    start: Ratio(0.25),
+                    end: Some(FromJ(1500.)),
+                },
+                ..MemberLoad::manual(
+                    HOST,
+                    DOWN,
+                    MemberLoadKind::Distributed {
+                        a: 0.,
+                        b: 6000.,
+                        w1: 0.,
+                        w2: 4.,
+                    },
+                )
+            },
+        ];
+        m.refresh_load_positions().unwrap();
+        let before = run(&m, "P");
+        cut(&mut m, 2400.);
+        let after = run(&m, "P");
+        // 三角形の合力は 6 kN、作用点は i 端から 3.5 m。
+        compare(&before, &after, 16000., -45e6);
+        let cut = after.member_cut_mm(HOST, 2400.).unwrap();
+        close(cut.forces[1], 15460., 1e-5);
+        close(cut.j_side.unwrap()[1], 5460., 1e-5);
+    }
+
+    #[test]
     fn 片持梁の分割点の集中荷重は一度だけ作用し同じ位置の左右でせん断力が異なる() {
         let mut m = cantilever();
         m.load_cases[0].member.push(MemberLoad::manual(

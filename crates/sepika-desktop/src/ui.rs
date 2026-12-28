@@ -312,6 +312,7 @@ impl Shell {
                     | Tool::Splice
                     | Tool::Edge
                     | Tool::Repair
+                    | Tool::Loads(_)
                     | Tool::Attribute(_)
                     | Tool::Crossing
                     | Tool::Attachment(_)
@@ -868,6 +869,16 @@ impl Shell {
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         if k.modifiers.control {
+            if k.key == "v" && matches!(self.editor.tool, Some(Tool::Loads(_))) {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.editor.input_changed();
+                    self.command
+                        .extend(text.trim().chars().filter(|c| !c.is_control()).take(2048));
+                    self.dirty = true;
+                    cx.notify();
+                }
+                return;
+            }
             let action = match k.key.as_str() {
                 "s" => Some(Build::Save(k.modifiers.shift)),
                 "n" => Some(Build::Begin(Tool::New)),
@@ -980,6 +991,15 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "girder" => Action::Build(Build::Begin(Tool::Girder)),
         "brace" => Action::Build(Build::Begin(Tool::Brace)),
         "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
+        "床荷重" | "floorload" => Action::Build(Build::Begin(Tool::Loads(
+            crate::editing::loads::Kind::Floor,
+        ))),
+        "部材荷重" | "memberload" => Action::Build(Build::Begin(Tool::Loads(
+            crate::editing::loads::Kind::Member,
+        ))),
+        "節点荷重" | "nodalload" => Action::Build(Build::Begin(Tool::Loads(
+            crate::editing::loads::Kind::Nodal,
+        ))),
         "post" => Action::Build(Build::Begin(Tool::Post)),
         "slab" => Action::Build(Build::Begin(Tool::Slab)),
         "wall" | "壁" => Action::Build(Build::Begin(Tool::Wall)),

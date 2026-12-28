@@ -104,11 +104,18 @@ impl MemberLoadKind {
     }
 }
 
+mod position;
+pub use position::*;
+
 /// 部材荷重の区間指定。既定は i 端からの固定距離 `[mm]`。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MemberLoadExtent {
     #[default]
     FixedDistance,
+    Following {
+        start: LoadPosition,
+        end: Option<LoadPosition>,
+    },
     /// 利用者入力の全長等分布。強度 [N/mm] を保持して現在材長へ追従する。
     FullLengthUniform,
 }
@@ -190,7 +197,10 @@ impl MemberLoad {
     /// 材長・位置 `[mm]` と作用区分を検証する。固定距離は支間内、分布は a < b が必要。
     /// 材長は有限かつ 1e-9 mm より大きく、全長追従は利用者入力の全長等分布に限る。
     pub fn validate_extent(&self, length_mm: f64) -> Result<(), String> {
-        if self.extent == MemberLoadExtent::FixedDistance {
+        if matches!(self.extent, MemberLoadExtent::Following { .. }) && self.source.is_auto() {
+            return Err("位置追従は手入力荷重に限ります".into());
+        }
+        if self.extent != MemberLoadExtent::FullLengthUniform {
             if !length_mm.is_finite() || length_mm <= 1e-9 {
                 return Err(format!("材長 L={length_mm} mm が非有限または 1e-9 mm 以下のため荷重区間を保持できません"));
             }
@@ -710,6 +720,14 @@ impl Model {
                 let length_mm = self
                     .element(load.elem)
                     .map_or(0.0, |e| self.member_length(e));
+                if matches!(load.extent, MemberLoadExtent::Following { .. })
+                    && self.resolved_load_kind(load.elem, &load.extent, &load.kind)? != load.kind
+                {
+                    return Err(format!(
+                        "{} 部材 #{} 荷重位置が参照先と一致しません",
+                        case.name, load.elem.0
+                    ));
+                }
                 load.validate_extent(length_mm).map_err(|reason| {
                     format!(
                         "荷重ケース {} ({}) member[{}] 部材 {}: {}",

@@ -179,6 +179,7 @@ impl Part {
         Some(MemberLoad {
             elem: self.id,
             kind,
+            extent: sepika_core::model::MemberLoadExtent::FixedDistance,
             ..source.clone()
         })
     }

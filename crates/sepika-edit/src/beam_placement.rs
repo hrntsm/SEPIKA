@@ -98,6 +98,9 @@ impl EditCommand for SetMemberEndOffsets {
                     if load.elem != id || load.source != LoadSource::Manual {
                         continue;
                     }
+                    if matches!(load.extent, MemberLoadExtent::Following { .. }) {
+                        continue;
+                    }
                     let mut next = load.clone();
                     if next.extent == MemberLoadExtent::FullLengthUniform {
                         if let MemberLoadKind::Distributed { a, b, .. } = &mut next.kind {

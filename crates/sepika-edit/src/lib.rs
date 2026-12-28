@@ -227,6 +227,9 @@ impl UndoStack {
             .validate_assignment_region_identity()
             .map_err(|reason| format!("{identity_prefix}{reason}"))?;
         candidate
+            .refresh_load_positions()
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
             .validate_frame_connections()
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
         candidate
@@ -283,6 +286,10 @@ impl UndoStack {
             let redo_cmd = cmd.apply(&mut candidate);
             if let Some(reason) = redo_cmd.rejection() {
                 self.last_error = Some(format!("モデル・履歴は未更新: {reason}"));
+                return;
+            }
+            if let Err(reason) = candidate.refresh_load_positions() {
+                self.last_error = Some(reason);
                 return;
             }
             self.affects_calculation = cmd.affects_calculation(model);
