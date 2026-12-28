@@ -31,7 +31,9 @@ RC耐力壁や指定したRC梁・柱のせん断破壊が許容変形量内で�
 
 柱の二方向同時作用では、日本建築学会『鉄筋コンクリート構造計算規準・同解説』第10版（2024年）15条解説 p.181 式(解15.17)の近似により、各方向のせん断力をその方向の終局せん断耐力で除した値の二乗和が1に達する時点を求めます。異なる断面の最大値を合成しないため、SEPIKAでは両方向とも実梁面間でせん断力が一定と確認できることを条件とします。
 
-耐力をまたいだときは直前の確定状態から同じ載荷経路で刻みを細分化し、耐力比と超過側との層せん断力差を照合します。初期重力で既に到達している場合、先に解析ばねが限界を超えた場合、破壊の先後や同時性を確認できない場合は、その破壊から設計用Quを求められません。保存結果も指定内容、解析実行、確定履歴と超過側の試行を照合します。
+線材のせん断ばねが完全塑性の場合、破壊荷重を超えると荷重制御で釣合いを求められないことがあります。また、降伏面に戻したせん断力では、丸めにより耐力比が1をわずかに下回ることがあります。通常の試行が解けない場合や指定部材のばねが降伏した場合には、指定したRC梁・柱のうち塑性すべりがまだ確定していないばねのすべりを固定して、耐力を超える側の荷重を探します。この試行は探索区間の上限だけに使います。変形制限や鉄骨部材の限界を先に超えた試行、壁もせん断耐力を超えた試行は、この方法で上限に採用しません。
+
+確定側は毎回、元のせん断ばねで解き直します。耐力をまたいだときは直前の確定状態から同じ載荷経路で刻みを細分化し、耐力比と超過側との層せん断力差を照合します。初期重力で既に到達している場合、先に解析ばねが限界を超えた場合、破壊の先後や同時性を確認できない場合は、その破壊から設計用Quを求められません。保存結果も指定内容、解析実行、確定履歴と超過側の試行を照合します。
 
 Dsに使うには、Ds判定用の解析を保存し、下記の「別途確認した他の崩壊形」で同時点の崩壊形と根拠を登録してください。先行する崩壊が確認された場合はその時点を用います。梁・柱の初到達だけでは崩壊形は確定しません。同解説書 pp.425–427 の壁の破壊時のβuの扱いをそのまま梁・柱には適用しません。[非崩壊階についての過小評価の注意](#非崩壊階の応力を用いる場合の注意)も確認してください。
 
@@ -107,6 +109,6 @@ RC梁・柱のせん断破壊を伴う部分・局部崩壊を別途確認した
 
 <div class="impl-ref">
 
-**実装参照**：指定部材の適用判定と耐力比は `brittle_shear_ratios`（`crates/sepika-design-jp/src/ultimate/brittle.rs`）、初到達の確認は `brittle_qu`（`crates/sepika-job/src/brittle.rs`）、`PushoverResult::brittle_qu`（`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`）。評価点の照合は `crates/sepika-job/src/holding/points.rs`、層別の比較と採用保留の判定は `DsEvaluation::compare_layers`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、応答の収集は `HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`）。結果の採用は `App::compute_holding_capacity`、`App::noncollapsed_story_design_ds`（`crates/sepika-app/src/app/actions/design/holding.rs`）、全体の採用保留の理由は `adoption_reasons`（`crates/sepika-design-jp/src/secondary/adoption.rs`）。
+**実装参照**：指定部材の適用判定と耐力比は `brittle_shear_ratios`（`crates/sepika-design-jp/src/ultimate/brittle.rs`）、荷重区間の探索は `try_load_step`（`crates/sepika-solver/src/nonlinear/pushover/driver.rs`）、初到達の確認は `brittle_qu`（`crates/sepika-job/src/brittle.rs`）、`PushoverResult::brittle_qu`（`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`）。評価点の照合は `crates/sepika-job/src/holding/points.rs`、層別の比較と採用保留の判定は `DsEvaluation::compare_layers`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、応答の収集は `HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`）。結果の採用は `App::compute_holding_capacity`、`App::noncollapsed_story_design_ds`（`crates/sepika-app/src/app/actions/design/holding.rs`）、全体の採用保留の理由は `adoption_reasons`（`crates/sepika-design-jp/src/secondary/adoption.rs`）。
 
 </div>

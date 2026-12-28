@@ -58,7 +58,7 @@ struct SolverState {
 }
 
 enum LoadStepOutcome {
-    Confirmed(Vec<SteelLimitCheck>, Option<WallFailure>),
+    Equilibrium(Vec<SteelLimitCheck>, Option<WallFailure>, Vec<f64>),
     NotConverged,
     TargetOver,
     SteelLimit(String),
@@ -582,7 +582,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
                     }),
                 }),
             ) {
-                Ok(LoadStepOutcome::Confirmed(checks, wall_break)) => {
+                Ok(LoadStepOutcome::Equilibrium(checks, wall_break, _)) => {
                     let response = recorder
                         .record(current_lambda, model, dofmap, &behaviors, &total_disp)
                         .map_err(PushoverError::Analysis)?;
@@ -995,7 +995,7 @@ fn apply_initial_load(
         steel_limits,
         None,
     ) {
-        Ok(LoadStepOutcome::Confirmed(checks, _)) => Ok(checks),
+        Ok(LoadStepOutcome::Equilibrium(checks, _, _)) => Ok(checks),
         Ok(LoadStepOutcome::SteelLimit(reason)) => Err(PushoverError::Analysis(reason)),
         Ok(LoadStepOutcome::TargetOver | LoadStepOutcome::WallOver(_)) => {
             unreachable!("初期載荷に超過区間はない")
@@ -1035,84 +1035,109 @@ fn try_load_step(
     wall_step: Option<WallStep<'_, '_>>,
 ) -> Result<LoadStepOutcome, ElementUpdateError> {
     let snapshot = StateSnapshot::capture(behaviors);
-    match newton_converge(
-        model,
-        dofmap,
-        reducer,
-        behaviors,
-        f_ext,
-        absolute_loads,
-        phase,
-        total_disp,
-        st,
-        wall_step.as_ref().is_some_and(|step| step.upper.is_none()),
-    ) {
-        Ok(Some(increment)) => {
-            if let Some(step) = wall_step.as_ref().filter(|s| s.target.is_enabled()) {
-                let trial: Vec<_> = total_disp
-                    .iter()
-                    .zip(&increment)
-                    .map(|(u, du)| u + du)
-                    .collect();
-                if step
-                    .recorder
-                    .exceeds_target(model, dofmap, &trial, step.target)
-                {
-                    snapshot.restore(behaviors);
-                    return Ok(LoadStepOutcome::TargetOver);
-                }
-            }
-            let checks = match steel_checks(model, behaviors, steel_limits) {
-                Ok(checks) => checks,
-                Err(error) => {
-                    snapshot.restore(behaviors);
-                    return Err(error);
-                }
-            };
-            if let Some(reason) =
-                steel_limits.and_then(|limits| limits.stop_reason(behaviors, &checks))
+    let mut trial = |behaviors: &mut [Box<dyn ElementBehavior>]| -> Result<_, ElementUpdateError> {
+        let Some(increment) = newton_converge(
+            model,
+            dofmap,
+            reducer,
+            behaviors,
+            f_ext,
+            absolute_loads,
+            phase,
+            total_disp,
+            st,
+            wall_step
+                .as_ref()
+                .is_some_and(|step| step.upper.is_none() || step.brittle.is_some()),
+        )?
+        else {
+            return Ok(LoadStepOutcome::NotConverged);
+        };
+        if let Some(step) = wall_step.as_ref().filter(|s| s.target.is_enabled()) {
+            let trial: Vec<_> = total_disp
+                .iter()
+                .zip(&increment)
+                .map(|(u, du)| u + du)
+                .collect();
+            if step
+                .recorder
+                .exceeds_target(model, dofmap, &trial, step.target)
             {
-                snapshot.restore(behaviors);
-                return Ok(LoadStepOutcome::SteelLimit(reason));
+                return Ok(LoadStepOutcome::TargetOver);
             }
-            if !st.rc_wall.trial_issues.is_empty() {
-                snapshot.restore(behaviors);
-                return Ok(LoadStepOutcome::WallOutsideRange(std::mem::take(
-                    &mut st.rc_wall.trial_issues,
-                )));
-            }
-            let wall_break = match wall_trial_outcome(
-                model,
-                dofmap,
-                behaviors,
-                total_disp,
-                &increment,
-                &st.rc_wall,
-                wall_step,
-            ) {
-                Ok(Ok(wall_break)) => wall_break,
-                Ok(Err(upper)) => {
-                    snapshot.restore(behaviors);
-                    return Ok(LoadStepOutcome::WallOver(upper));
-                }
-                Err(error) => {
-                    snapshot.restore(behaviors);
-                    return Err(ElementUpdateError::Other(error));
-                }
-            };
-            for behavior in behaviors.iter_mut() {
-                behavior.commit_state();
-            }
-            for (disp, delta) in total_disp.iter_mut().zip(increment) {
-                *disp += delta;
-            }
-            Ok(LoadStepOutcome::Confirmed(checks, wall_break))
         }
-        failed => {
+        let checks = steel_checks(model, behaviors, steel_limits)?;
+        if let Some(reason) = steel_limits.and_then(|limits| limits.stop_reason(behaviors, &checks))
+        {
+            return Ok(LoadStepOutcome::SteelLimit(reason));
+        }
+        if !st.rc_wall.trial_issues.is_empty() {
+            return Ok(LoadStepOutcome::WallOutsideRange(std::mem::take(
+                &mut st.rc_wall.trial_issues,
+            )));
+        }
+        match wall_trial_outcome(
+            model,
+            dofmap,
+            behaviors,
+            total_disp,
+            &increment,
+            &st.rc_wall,
+            wall_step.as_ref(),
+        )? {
+            Ok(event) => Ok(LoadStepOutcome::Equilibrium(checks, event, increment)),
+            Err(upper) => Ok(LoadStepOutcome::WallOver(upper)),
+        }
+    };
+
+    let mut outcome = trial(behaviors);
+    // 完全塑性の限界では荷重制御が収束しないか、耐力比が丸めで1をわずかに下回る。
+    // せん断すべりを固定した探索結果は超過側に限り、確定応答には採用しない。
+    if let Some((selection, _)) = wall_step.as_ref().and_then(|s| s.brittle) {
+        let selected = |id| selection.members.iter().any(|m| m.elem == id);
+        let yielded = matches!(outcome, Ok(LoadStepOutcome::Equilibrium(..)))
+            && model
+                .elements
+                .iter()
+                .zip(behaviors.iter())
+                .any(|(elem, b)| {
+                    selected(elem.id)
+                        && b.member_shear_status()
+                            .is_some_and(|s| s.ends.iter().flatten().flatten().any(|e| e.reached))
+                });
+        if yielded || matches!(outcome, Ok(LoadStepOutcome::NotConverged) | Err(_)) {
             snapshot.restore(behaviors);
-            failed.map(|_| LoadStepOutcome::NotConverged)
+            let mut predicting = false;
+            for (elem, behavior) in model.elements.iter().zip(behaviors.iter_mut()) {
+                if selected(elem.id) {
+                    predicting |= behavior.begin_shear_predictor();
+                }
+            }
+            if predicting {
+                let bound = trial(behaviors);
+                snapshot.restore(behaviors);
+                if let Ok(LoadStepOutcome::WallOver(upper)) = bound {
+                    if upper.walls.is_empty() {
+                        return Ok(LoadStepOutcome::WallOver(upper));
+                    }
+                }
+            }
+            if yielded {
+                outcome = trial(behaviors);
+            }
         }
     }
+    if let Ok(LoadStepOutcome::Equilibrium(_, _, increment)) = &outcome {
+        for behavior in behaviors.iter_mut() {
+            behavior.commit_state();
+        }
+        for (disp, delta) in total_disp.iter_mut().zip(increment) {
+            *disp += delta;
+        }
+    } else {
+        snapshot.restore(behaviors);
+    }
+    outcome
 }
 
 fn wall_trial_outcome(
@@ -1122,7 +1147,7 @@ fn wall_trial_outcome(
     total_disp: &[f64],
     increment: &[f64],
     shear: &RcWallShearSystem,
-    step: Option<WallStep<'_, '_>>,
+    step: Option<&WallStep<'_, '_>>,
 ) -> Result<Result<Option<WallFailure>, RcWallShearUpper>, String> {
     let walls = &shear.trial;
     let crossed: Vec<_> = walls

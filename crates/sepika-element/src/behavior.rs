@@ -590,6 +590,11 @@ pub trait ElementBehavior: Send + Sync {
         ))
     }
 
+    /// 次の試行でせん断塑性すべりを固定する。超過側の探索専用で、確定せずスナップショットを復元すること。
+    fn begin_shear_predictor(&mut self) -> bool {
+        false
+    }
+
     /// 同一試行状態の線材せん断応答。増分解析で復元力を評価する要素だけが返す。
     fn member_shear_status(&self) -> Option<&MemberShearStatus> {
         None
@@ -848,6 +853,11 @@ macro_rules! forward_element_behavior {
             $crate::forward_element_behavior!(@opt $m_state_frame_load_response
                 fn state_frame_load_response(&self) -> Result<Option<$crate::behavior::LoadedFrameResponse>, String> {
                     self.$inner.state_frame_load_response()
+                }
+            );
+            $crate::forward_element_behavior!(@opt $m_member_shear_status
+                fn begin_shear_predictor(&mut self) -> bool {
+                    self.$inner.begin_shear_predictor()
                 }
             );
             $crate::forward_element_behavior!(@opt $m_member_shear_status

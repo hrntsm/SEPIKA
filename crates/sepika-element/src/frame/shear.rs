@@ -132,6 +132,8 @@ struct Mechanics {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct State {
     displacement: [f64; 12],
+    #[serde(skip)]
+    predictor: bool,
     slip_mm: [f64; 2],
     loads: Vec<MemberLoad>,
     tangent: Option<Vec<f64>>,
@@ -142,6 +144,7 @@ impl State {
     fn new(is_rc: bool) -> Self {
         Self {
             displacement: [0.0; 12],
+            predictor: false,
             slip_mm: [0.0; 2],
             loads: Vec::new(),
             tangent: None,
@@ -474,7 +477,11 @@ impl Mechanics {
                     Some(status)
                 };
             }
-            let target = self.projected_slip(faces, delta_mm)?;
+            let target = if trial.predictor {
+                [0.; 2]
+            } else {
+                self.projected_slip(faces, delta_mm)?
+            };
             let residual: [f64; 2] = std::array::from_fn(|i| target[i] - delta_mm[i]);
             let converged = residual
                 .iter()
@@ -745,6 +752,13 @@ crate::behavior::forward_element_behavior!(ShearMember, inner, {
     steel_end_shear_bending: forward,
     set_time_step: forward,
 }, custom {
+    fn begin_shear_predictor(&mut self) -> bool {
+        if !self.trial.status.is_rc || self.mechanics.is_err() || self.committed.slip_mm != [0.; 2] {
+            return false;
+        }
+        self.trial.predictor = true;
+        true
+    }
     fn member_shear_status(&self) -> Option<&MemberShearStatus> {
         Some(&self.trial.status)
     }

@@ -2681,7 +2681,7 @@ mod tests {
         assert!(app.core.scoped.holding_capacity_source.is_none());
     }
 
-    fn short_column_brittle_app() -> App {
+    fn short_column_brittle_app(selected: std::ops::Range<u32>) -> App {
         use sepika_core::model::RcBrittleMember;
         let mut model = crate::app::rc_wall_side_column_tests::fixture::expanded_model();
         model.elements.pop();
@@ -2703,7 +2703,7 @@ mod tests {
         model.stories[1].weight_override = Some(24_000_000.);
         let sel = &mut model.stress_cfg.rc_brittle[0];
         sel.coverage = "全柱の照査".into();
-        sel.members = (0..4)
+        sel.members = selected
             .map(|i| RcBrittleMember {
                 elem: ElemId(i),
                 layer: 0,
@@ -2733,12 +2733,12 @@ mod tests {
 
     #[test]
     fn 短柱のせん断終局が指定脆性破壊に先行すればその後の応答は採用できない() {
-        let mut app = short_column_brittle_app();
+        let mut app = short_column_brittle_app(2..4);
         let run = app.displayed_pushover().unwrap();
         assert!(run
             .shear_yields
             .iter()
-            .any(|e| e.step < run.steps.len() as u32 - 1));
+            .any(|e| e.elem.0 < 2 && e.step < run.steps.len() as u32 - 1));
         assert!(app
             .adopt_holding_evaluation(EvaluationPurpose::Ds)
             .unwrap_err()
@@ -2749,18 +2749,12 @@ mod tests {
     fn brittle_qu_needs_a_separate_collapse_for_ds_and_survives_save() {
         use sepika_job::holding::points::OtherCollapseScope;
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
-        let mut app = short_column_brittle_app();
-        // 先行破壊のない記録を模擬し、別途確認した崩壊点の採否と保存だけを検証する。
-        let run = app
-            .core
-            .scoped
-            .results
-            .as_mut()
-            .unwrap()
-            .pushover_x
-            .as_mut()
-            .unwrap();
-        run.shear_yields.clear();
+        let mut app = short_column_brittle_app(0..4);
+        let run = app.displayed_pushover().unwrap();
+        assert!(run
+            .shear_yields
+            .iter()
+            .all(|e| e.step >= run.steps.len() as u32 - 1));
         let step = run.steps.len() as u32 - 1;
         app.adopt_holding_evaluation(Ds).unwrap();
         assert!(app
