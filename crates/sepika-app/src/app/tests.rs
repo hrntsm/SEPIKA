@@ -2114,7 +2114,12 @@ fn steel_ds_門形架構は柱だけの耐力で判定し保存点の確認を�
     }
     let reasons = app.holding_reasons(&[]).join("");
     assert!(!reasons.contains("S非ヒンジ柱"));
-    assert!(reasons.contains("柱脚の有無"));
+    assert!(!reasons.contains("柱脚の有無"));
+    assert!(app.holding_report_rows().group_warnings.iter().any(|d| {
+        d.code == "D08014"
+            && d.severity == sepika_core::diagnostic::DiagSeverity::Warning
+            && d.message.contains("柱脚・アンカーボルト")
+    }));
     app.edit_steel_ds_checks(|_, _, check| check.frame_connections = Some(false));
     assert_eq!(ds(&mut app), 0.40);
     assert!(app.compute_holding_capacity().is_err());
