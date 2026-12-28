@@ -14,36 +14,29 @@ pub(super) fn values<const N: usize>(values: [f64; N], precision: usize) -> Stri
         .join(" / ")
 }
 
-fn constraint_rows(
-    frame: &sepika_app::app::frame_review::PreparedFrame,
-    nodes: &std::collections::BTreeSet<sepika_app::ids::NodeId>,
-) -> Vec<String> {
+fn components(mask: sepika_app::model::Dof6Mask) -> String {
     use sepika_app::model::{Dof, Dof6Mask};
-    let mut rows = Vec::new();
-    for d in &frame.diaphragms {
-        for n in nodes {
-            if d.slaves.binary_search(n).is_ok() {
-                rows.push(format!("節点 #{}　剛床代表 #{}", n.0, d.master.0));
-            }
-        }
+    if mask == Dof6Mask::FREE {
+        return "なし".into();
     }
-    for link in &frame.links {
-        if link.dofs == Dof6Mask::FREE {
-            continue;
-        }
-        for n in &link.slaves {
-            if nodes.contains(n) || nodes.contains(&link.master) {
-                let dofs = [Dof::Ux, Dof::Uy, Dof::Uz, Dof::Rx, Dof::Ry, Dof::Rz]
-                    .into_iter()
-                    .filter(|&d| link.dofs.is_fixed(d))
-                    .map(|d| format!("{d:?}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                rows.push(format!("剛体連結 #{} → #{}　{dofs}", link.master.0, n.0));
-            }
-        }
-    }
-    rows
+    [Dof::Ux, Dof::Uy, Dof::Uz, Dof::Rx, Dof::Ry, Dof::Rz]
+        .into_iter()
+        .filter(|&d| mask.is_fixed(d))
+        .map(|d| format!("{d:?}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn constraint_row(
+    label: String,
+    specified: sepika_app::model::Dof6Mask,
+    adopted: sepika_app::model::Dof6Mask,
+) -> Div {
+    div()
+        .text_size(px(12.))
+        .child(label)
+        .child(div().child(format!("指定　{}", components(specified))))
+        .child(div().child(format!("採用　{}", components(adopted))))
 }
 
 impl Controls<'_, '_> {
@@ -265,9 +258,12 @@ impl Controls<'_, '_> {
         }
         let segments = p.segments(m);
         if let Some(frame) = s.prepared() {
-            let mut nodes = std::collections::BTreeSet::new();
-            if let Some(wall) = m.wall.and_then(|id| frame.walls.get(&id)) {
-                nodes.extend(wall.nodes);
+            use sepika_app::app::frame_review::{PreparedTarget, RelatedConstraint};
+            let mut target = None;
+            if let Some(id) = m.wall
+                && let Some(wall) = frame.walls.get(&id)
+            {
+                target = Some(PreparedTarget::Wall(id));
                 box_ = box_
                     .child(bold(format!("壁要素 #{}", wall.id.0)))
                     .child(div().text_size(px(12.)).child(format!(
@@ -279,14 +275,19 @@ impl Controls<'_, '_> {
                             .text_size(px(12.))
                             .child(format!("壁偏心 XYZ (mm)　{}", values(wall.arm_mm, 2))),
                     );
-            } else if let Some(parts) = s.prepared_parts(m) {
+            } else if let Some(parts) = s.prepared_parts(m)
+                && let Some(first) = parts.first()
+            {
+                let id = first.segment.member;
+                target = Some(if s.segment {
+                    PreparedTarget::Segment(id, s.part)
+                } else {
+                    PreparedTarget::Member(id)
+                });
                 box_ = box_.child(bold(format!("建物 1本 ／ 準備後 {} 区間", parts.len())));
                 for (j, part) in parts.iter().enumerate() {
                     let [a, b] = part.segment.range_mm;
                     let [u, v] = part.segment.nodes;
-                    if !s.segment || s.part == j {
-                        nodes.extend([u, v]);
-                    }
                     box_ = box_
                         .child(
                             self.button(
@@ -322,29 +323,51 @@ impl Controls<'_, '_> {
             } else {
                 box_ = box_.child("この部材に対応する軸材・壁要素はありません");
             }
-            if !nodes.is_empty() {
+            if let (Some(target), Some(review)) = (target, &p.review) {
                 box_ = box_.child(
                     div()
                         .text_size(px(12.))
                         .child("要素番号は今回の準備計算内のみ有効"),
                 );
-                for (index, mpc) in frame.mpcs.iter().enumerate() {
-                    if nodes.contains(&mpc.target)
-                        || mpc.specified.iter().any(|(n, _)| nodes.contains(n))
-                        || mpc.reduced.iter().any(|(n, _, _)| nodes.contains(n))
-                    {
-                        box_ = box_.child(
-                            self.button(
-                                format!("多点拘束 {}　#{} {:?}", index + 1, mpc.target.0, mpc.dof),
-                                Action::Mpc(Some(index)),
-                                s.mpc == Some(index),
+                for constraint in review.related_constraints(target) {
+                    box_ = match constraint {
+                        RelatedConstraint::Mpc(index) => {
+                            let mpc = &frame.mpcs[index];
+                            box_.child(
+                                self.button(
+                                    format!(
+                                        "多点拘束 {}　#{} {:?}",
+                                        index + 1,
+                                        mpc.target.0,
+                                        mpc.dof
+                                    ),
+                                    Action::Mpc(Some(index)),
+                                    s.mpc == Some(index),
+                                )
+                                .w_full(),
                             )
-                            .w_full(),
-                        );
-                    }
-                }
-                for text in constraint_rows(frame, &nodes) {
-                    box_ = box_.child(div().text_size(px(12.)).child(text));
+                        }
+                        RelatedConstraint::Diaphragm {
+                            master,
+                            node,
+                            specified,
+                            adopted,
+                        } => box_.child(constraint_row(
+                            format!("節点 #{}　剛床代表 #{}", node.0, master.0),
+                            specified,
+                            adopted,
+                        )),
+                        RelatedConstraint::Link {
+                            master,
+                            node,
+                            specified,
+                            adopted,
+                        } => box_.child(constraint_row(
+                            format!("剛体連結 #{} → #{}", master.0, node.0),
+                            specified,
+                            adopted,
+                        )),
+                    };
                 }
             }
         } else if segments.len() > 1 {

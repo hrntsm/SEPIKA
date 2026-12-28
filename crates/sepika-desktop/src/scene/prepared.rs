@@ -104,11 +104,12 @@ impl Sheet {
         let view = self.key.view;
         if self.key.constraints {
             for link in &frame.links {
-                if link.dofs == Dof6Mask::FREE {
-                    continue;
-                }
                 let master = frame.nodes_mm[link.master.index()];
-                for &n in &link.slaves {
+                for target in &link.slaves {
+                    if target.adopted == Dof6Mask::FREE {
+                        continue;
+                    }
+                    let n = target.node;
                     let slave = frame.nodes_mm[n.index()];
                     let visible = match view {
                         View::Orbit => true,
@@ -149,8 +150,11 @@ impl Sheet {
             }
             let [x, y] = self.map(mm);
             if self.key.constraints {
-                for &slave in &d.slaves {
-                    let q = frame.nodes_mm[slave.index()];
+                for slave in &d.slaves {
+                    if slave.adopted == Dof6Mask::FREE {
+                        continue;
+                    }
+                    let q = frame.nodes_mm[slave.node.index()];
                     if view != View::Elevation || axis.is_none_or(|a| a.contains(q)) {
                         self.line([x, y], self.map(q), 1.35, FLOOR, 0.55);
                         self.marker(q, 7., FLOOR);

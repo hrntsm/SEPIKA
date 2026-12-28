@@ -3783,7 +3783,9 @@ mod tests {
             assert_eq!(mesh.links.len(), 1);
             let link = &mesh.links[0];
             assert_eq!(link.master.index(), n);
-            assert_eq!(link.slaves, [center]);
+            assert_eq!(link.slaves.len(), 1);
+            assert_eq!(link.slaves[0].node, center);
+            assert_eq!(link.slaves[0].adopted, Dof6Mask::FIXED);
             assert_eq!(link.dofs, Dof6Mask::FIXED);
             let r = reactions(&s.project);
             assert!((r.total_n[2] - before.total_n[2]).abs() < 1e-4);

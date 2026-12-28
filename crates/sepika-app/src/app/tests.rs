@@ -258,6 +258,55 @@ fn test_load_model_resets_model_bound_core_state() {
 }
 
 #[test]
+fn 準備後の部材から主従両側の拘束を重複なく参照する() {
+    use frame_review::{PreparedTarget, RelatedConstraint};
+    use sepika_core::{
+        dof::{Dof, Dof6Mask},
+        model::Constraint,
+    };
+    let mut app = App::default();
+    let mut model = aligned_portal_frame();
+    model.constraints.extend([
+        Constraint::RigidLink {
+            master: NodeId(1),
+            slaves: vec![NodeId(2)],
+            dofs: Dof6Mask::PINNED,
+        },
+        Constraint::Mpc {
+            master: NodeId(2),
+            terms: vec![(NodeId(1), Dof::Uz, 2.)],
+        },
+    ]);
+    assert!(app.load_model(model));
+    let review = app.frame_review_task(None, 1., true)();
+    let frame = review.prepared.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(frame.mpcs[0].source, frame_review::MpcSource::RigidLink);
+    for id in [ElemId(0), ElemId(1), ElemId(2)] {
+        let rows = review.related_constraints(PreparedTarget::Member(id));
+        assert_eq!(
+            rows.iter()
+                .filter(|r| **r == RelatedConstraint::Mpc(0))
+                .count(),
+            1
+        );
+        let links = rows.iter().filter(|r| {
+            matches!(
+                r,
+                RelatedConstraint::Link {
+                    master: NodeId(1),
+                    node: NodeId(2),
+                    ..
+                }
+            )
+        });
+        assert_eq!(links.count(), 1);
+    }
+    assert!(review
+        .related_constraints(PreparedTarget::Segment(ElemId(1), 1))
+        .is_empty());
+}
+
+#[test]
 fn test_run_linear_static_applies_auto_rigid_zones() {
     let mut app = App::default();
     app.load_model(aligned_portal_frame());

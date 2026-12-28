@@ -3,7 +3,7 @@ use super::{
     solve_static_case, superpose_static, DofMap, Reducer, StaticOnce, StaticStiffness,
     SupportReactions,
 };
-use sepika_core::ids::{ElemId, LoadCaseId, NodeId, StoryId, WallPlateId};
+use sepika_core::ids::{ElemId, LoadCaseId, NodeId, WallPlateId};
 use sepika_core::model::NodalLoad;
 use sepika_core::model::{
     ElementData, ElementKind, EndCondition, FrameSegment, LoadCase, MemberLoad, MemberLoadKind,
@@ -19,7 +19,7 @@ use sepika_math::solver::SolveError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-pub use crate::common::constraint::{MpcSource, PreparedMpc};
+pub use crate::common::constraint::{MpcSource, PreparedDiaphragm, PreparedLink, PreparedMpc};
 mod girder;
 pub use girder::GirderCase;
 
@@ -489,21 +489,6 @@ pub struct PreparedWall {
     pub arm_mm: [f64; 3],
 }
 
-#[derive(Debug)]
-pub struct PreparedDiaphragm {
-    pub story: StoryId,
-    pub master: NodeId,
-    /// 所属節点を節点番号の昇順で保持する。
-    pub slaves: Vec<NodeId>,
-}
-
-#[derive(Debug)]
-pub struct PreparedLink {
-    pub master: NodeId,
-    pub slaves: Vec<NodeId>,
-    pub dofs: sepika_core::dof::Dof6Mask,
-}
-
 /// 準備後の全節点座標（mm）、剛床と剛体連結、壁エレメント、元材ごとに i 端から並べた解析区間。
 #[derive(Debug)]
 pub struct PreparedFrame {
@@ -541,7 +526,6 @@ impl SegmentSolver {
     /// 求解前の区間モデルから軸材・壁と剛床・剛体連結を取り出す。
     /// 壁の境界節点または偏心位置を解決できなければ理由を返す。
     pub fn into_prepared_frame(self) -> Result<PreparedFrame, String> {
-        use sepika_core::model::Constraint;
         let model = self.mesh.model;
         let mut walls = BTreeMap::new();
         let mut eccentric_ends_mm = HashMap::new();
@@ -567,41 +551,12 @@ impl SegmentSolver {
                 eccentric_ends_mm.insert(e.id, ends);
             }
         }
-        let mpcs = Reducer::prepared_mpcs(&model);
-        let mut diaphragms = Vec::new();
-        let mut links = Vec::new();
-        for constraint in model.constraints {
-            match constraint {
-                Constraint::RigidDiaphragm {
-                    story,
-                    master,
-                    mut slaves,
-                    ..
-                } => {
-                    slaves.sort_unstable();
-                    diaphragms.push(PreparedDiaphragm {
-                        story,
-                        master,
-                        slaves,
-                    });
-                }
-                Constraint::RigidLink {
-                    master,
-                    slaves,
-                    dofs,
-                } => links.push(PreparedLink {
-                    master,
-                    slaves,
-                    dofs,
-                }),
-                Constraint::Mpc { .. } => {}
-            }
-        }
+        let constraints = Reducer::prepared_constraints(&model);
         Ok(PreparedFrame {
             nodes_mm: model.nodes.into_iter().map(|node| node.coord).collect(),
-            diaphragms,
-            links,
-            mpcs,
+            diaphragms: constraints.diaphragms,
+            links: constraints.links,
+            mpcs: constraints.mpcs,
             walls,
             eccentric_ends_mm,
             segment_count: self.mesh.parts.values().map(Vec::len).sum(),

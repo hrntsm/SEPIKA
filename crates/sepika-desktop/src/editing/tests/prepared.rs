@@ -3,6 +3,7 @@ use crate::{
     scene::{Key, Sheet},
     state::{Layer, Rect, Selection},
 };
+use sepika_app::app::frame_review::{PreparedTarget, RelatedConstraint};
 
 const RECT: Rect = Rect {
     x: 0.,
@@ -100,6 +101,16 @@ fn 準備後の壁は四隅の節点を保ち偏心した壁面から元の壁�
     let w = &frame.walls[&WallPlateId(0)];
     assert_eq!(w.id.index(), s.project.model().elements.len());
     assert_eq!(w.arm_mm, [0., 125., 0.]);
+    let wall_rows = s
+        .project
+        .review
+        .as_ref()
+        .unwrap()
+        .related_constraints(PreparedTarget::Wall(WallPlateId(0)));
+    for point in [[0., 0., 3500.], [9000., 0., 3500.]] {
+        assert!(wall_rows.iter().any(|row| matches!(row,
+            RelatedConstraint::Diaphragm { node, .. } if frame.nodes_mm[node.index()] == point)));
+    }
     for p in [
         [0., 0., 0.],
         [9000., 0., 0.],
@@ -159,6 +170,29 @@ fn 多点拘束は縮約後の参照先だけを描き部材選択と図の切�
     assert_eq!(rows[1].source, MpcSource::Diaphragm);
     assert_eq!(rows[2].specified, [(b, 3.)]);
     assert_eq!(rows[2].reduced, [(a, Dof::Uz, -1.5)]);
+    let model = s.project.model();
+    let column = |n| {
+        model
+            .elements
+            .iter()
+            .find(|e| {
+                e.nodes.contains(&n)
+                    && e.nodes
+                        .iter()
+                        .any(|id| model.nodes[id.index()].coord[2] == 0.)
+            })
+            .unwrap()
+            .id
+    };
+    for node in [a, b, c] {
+        let rows = s
+            .project
+            .review
+            .as_ref()
+            .unwrap()
+            .related_constraints(PreparedTarget::Member(column(node)));
+        assert!(rows.contains(&RelatedConstraint::Mpc(2)));
+    }
     s.layer = Layer::Building;
     s.show_mpc(2);
     assert_eq!(s.mpc, Some(2));
@@ -196,6 +230,54 @@ fn 多点拘束は縮約後の参照先だけを描き部材選択と図の切�
 }
 
 #[test]
+fn 剛床が全成分を上書きした剛体連結は指定を参照でき対応線を描かない() {
+    use sepika_app::model::{Constraint, Dof, Dof6Mask};
+    let mut s = bay();
+    omit_plates(&mut s);
+    let mut model = s.project.model().clone();
+    let [a, b] = [[0., 0., 3500.], [9000., 6000., 3500.]]
+        .map(|p| point_at(&model, p).unwrap().node_id().unwrap());
+    let member = model
+        .elements
+        .iter()
+        .find(|e| e.nodes.contains(&b))
+        .unwrap()
+        .id;
+    let mut ux = Dof6Mask::FREE;
+    ux.set_fixed(Dof::Ux);
+    model.constraints.push(Constraint::RigidLink {
+        master: a,
+        slaves: vec![b],
+        dofs: ux,
+    });
+    assert!(s.project.session.load_model(model));
+    s.project.refresh();
+    prepare(&mut s);
+    s.set_level(1);
+    let rows = s
+        .project
+        .review
+        .as_ref()
+        .unwrap()
+        .related_constraints(PreparedTarget::Member(member));
+    assert!(rows.contains(&RelatedConstraint::Link {
+        master: a,
+        node: b,
+        specified: ux,
+        adopted: Dof6Mask::FREE
+    }));
+    let sheet = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+    let [x, y] = sheet.map([0., 0., 3500.]);
+    let [u, v] = sheet.map([9000., 6000., 3500.]);
+    assert!(
+        !sheet
+            .lines
+            .iter()
+            .any(|line| line.vertices([RECT.w, RECT.h])[..4] == [x, y, u, v])
+    );
+}
+
+#[test]
 fn 準備後の剛床は表示階の所属節点だけを結び対応線は選択されない() {
     let mut s = bay();
     omit_plates(&mut s);
@@ -211,12 +293,12 @@ fn 準備後の剛床は表示階の所属節点だけを結び対応線は選�
     assert!(
         d.slaves
             .iter()
-            .all(|n| frame.nodes_mm[n.index()][2] == 3500.)
+            .all(|n| frame.nodes_mm[n.node.index()][2] == 3500.)
     );
     let key = Key::new(&s, View::Plan, RECT, 0);
     let sheet = Sheet::new(&s, key, 0);
     let master = frame.nodes_mm[d.master.index()];
-    let slave = frame.nodes_mm[d.slaves[0].index()];
+    let slave = frame.nodes_mm[d.slaves[0].node.index()];
     let mid = sheet.map(sepika_app::geometry::vec3::midpoint(master, slave));
     assert!(crate::pick::point(&sheet.shapes, mid, true).is_empty());
     assert_eq!(
@@ -308,6 +390,17 @@ fn 準備後の軸材は三図で取付区間を元材に対応させ取消後�
     let part = &frame.segments(host).unwrap()[1];
     assert_eq!(part.segment.nodes[0], node);
     assert_eq!(part.segment.range_mm, [2400., 9000.]);
+    let review = s.project.review.as_ref().unwrap();
+    let end = part.segment.nodes[1];
+    let at_end = |target| {
+        review
+            .related_constraints(target)
+            .iter()
+            .any(|row| matches!(row, RelatedConstraint::Diaphragm {node, ..} if *node == end))
+    };
+    assert!(at_end(PreparedTarget::Member(host)));
+    assert!(!at_end(PreparedTarget::Segment(host, 0)));
+    assert!(at_end(PreparedTarget::Segment(host, 1)));
     for view in View::ALL {
         let mut sheet = Sheet::new(&s, Key::new(&s, view, RECT, 0), 0);
         sheet.highlight(&s);
@@ -363,7 +456,7 @@ fn 準備後の交差ブレースは剛床の代表節点と異なる解析節�
         frame
             .diaphragms
             .iter()
-            .all(|d| d.master != crossing && !d.slaves.contains(&crossing))
+            .all(|d| d.master != crossing && !d.slaves.iter().any(|s| s.node == crossing))
     );
     assert_eq!(frame.nodes_mm[crossing.index()], [4500., 0., 1750.]);
     assert_eq!(

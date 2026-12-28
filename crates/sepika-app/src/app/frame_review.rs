@@ -2,6 +2,7 @@
 use super::App;
 use sepika_core::{
     diagnostic::{DiagSeverity, DiagTarget, Diagnostic},
+    dof::Dof6Mask,
     ids::{ElemId, NodeId, WallPlateId},
     model::{FrameConnection, FrameInspection, Model},
 };
@@ -53,6 +54,93 @@ impl Finding {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum PreparedTarget {
+    Member(ElemId),
+    Segment(ElemId, usize),
+    Wall(WallPlateId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelatedConstraint {
+    Mpc(usize),
+    Diaphragm {
+        master: NodeId,
+        node: NodeId,
+        specified: Dof6Mask,
+        adopted: Dof6Mask,
+    },
+    Link {
+        master: NodeId,
+        node: NodeId,
+        specified: Dof6Mask,
+        adopted: Dof6Mask,
+    },
+}
+
+#[derive(Debug, Default)]
+struct ConstraintIndex {
+    rows: Vec<RelatedConstraint>,
+    by_node: BTreeMap<NodeId, Vec<usize>>,
+}
+
+impl ConstraintIndex {
+    fn new(frame: &PreparedFrame) -> Self {
+        let mut index = Self::default();
+        for (i, mpc) in frame.mpcs.iter().enumerate() {
+            let nodes = std::iter::once(mpc.target)
+                .chain(mpc.specified.iter().map(|t| t.0))
+                .chain(mpc.reduced.iter().map(|t| t.0));
+            index.add(RelatedConstraint::Mpc(i), nodes);
+        }
+        for d in &frame.diaphragms {
+            for slave in &d.slaves {
+                index.add(
+                    RelatedConstraint::Diaphragm {
+                        master: d.master,
+                        node: slave.node,
+                        specified: d.dofs,
+                        adopted: slave.adopted,
+                    },
+                    [slave.node],
+                );
+            }
+        }
+        for link in &frame.links {
+            for slave in &link.slaves {
+                index.add(
+                    RelatedConstraint::Link {
+                        master: link.master,
+                        node: slave.node,
+                        specified: link.dofs,
+                        adopted: slave.adopted,
+                    },
+                    [link.master, slave.node],
+                );
+            }
+        }
+        index
+    }
+
+    fn add(&mut self, row: RelatedConstraint, nodes: impl IntoIterator<Item = NodeId>) {
+        for n in nodes {
+            self.by_node.entry(n).or_default().push(self.rows.len());
+        }
+        self.rows.push(row);
+    }
+
+    fn related(&self, nodes: impl IntoIterator<Item = NodeId>) -> Vec<RelatedConstraint> {
+        nodes
+            .into_iter()
+            .filter_map(|n| self.by_node.get(&n))
+            .flatten()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|&i| self.rows[i])
+            .collect()
+    }
+}
+
 #[derive(Debug)]
 pub struct FrameReview {
     pub findings: Vec<Finding>,
@@ -60,8 +148,31 @@ pub struct FrameReview {
     pub nodes: usize,
     pub segments: usize,
     pub prepared: Option<Result<PreparedFrame, String>>,
+    constraints: ConstraintIndex,
 }
 impl FrameReview {
+    /// 準備後の節点に対応する拘束を重複なく返す。区間と多点拘束の番号は 0 始まり。
+    pub fn related_constraints(&self, target: PreparedTarget) -> Vec<RelatedConstraint> {
+        let Some(Ok(frame)) = &self.prepared else {
+            return vec![];
+        };
+        match target {
+            PreparedTarget::Wall(id) => frame
+                .walls
+                .get(&id)
+                .map(|wall| self.constraints.related(wall.nodes)),
+            PreparedTarget::Member(id) => frame.segments(id).map(|parts| {
+                self.constraints
+                    .related(parts.iter().flat_map(|p| p.segment.nodes))
+            }),
+            PreparedTarget::Segment(id, i) => frame
+                .segments(id)
+                .and_then(|parts| parts.get(i))
+                .map(|p| self.constraints.related(p.segment.nodes)),
+        }
+        .unwrap_or_default()
+    }
+
     pub fn counts(&self) -> [usize; 3] {
         [
             DiagSeverity::Error,
@@ -247,6 +358,7 @@ impl App {
                 nodes: 0,
                 segments: 0,
                 prepared: None,
+                constraints: ConstraintIndex::default(),
             };
             let valid = m
                 .validate_reference_ids()
@@ -287,6 +399,7 @@ impl App {
                                     .into_iter()
                                     .map(|d| Finding::diagnostic(Stage::Preparation, d, &m)),
                             );
+                            result.constraints = ConstraintIndex::new(&frame);
                             Ok(frame)
                         }
                         Err(e) => {
