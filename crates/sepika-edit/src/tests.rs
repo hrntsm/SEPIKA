@@ -8658,3 +8658,164 @@ fn column_offsets_validate_candidate_and_undo_can_restore_zero_after_a_wall_is_a
         .is_some_and(|reason| reason.contains("柱 ID 0") && reason.contains("壁要素 ID 3")));
     assert_eq!(model.elements[0].end_offsets_mm, [[0.0; 3]; 2]);
 }
+
+#[test]
+fn story_transfer_holds_whole_load_group_and_only_mirror_can_remove_missing_input() {
+    use crate::{CopyMode, CopyModes, StoryTransfer};
+    use sepika_core::frame_gen::{frame_model, FrameSpec};
+    use sepika_core::ids::StoryId;
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    let mut m = frame_model(&FrameSpec::default()).unwrap();
+    assign_node_stories(&mut m);
+    let column = |story| {
+        m.elements
+            .iter()
+            .find(|e| {
+                m.member_story(e) == Some(StoryId(story))
+                    && e.nodes
+                        .iter()
+                        .all(|n| m.nodes[n.index()].coord[..2] == [0., 0.])
+            })
+            .unwrap()
+            .id
+    };
+    let src = column(1);
+    let dst = column(2);
+    let load = |id, a| MemberLoad::manual(id, [1., 0., 0.], MemberLoadKind::Point { a, p: 100. });
+    let op = |loads| {
+        StoryTransfer::new(
+            StoryId(1),
+            vec![StoryId(2)],
+            CopyModes {
+                loads,
+                ..Default::default()
+            },
+        )
+        .only_members([src])
+    };
+    let mut stack = UndoStack::new();
+    m.load_cases[0].member = vec![load(src, 1000.), load(src, 3800.), load(dst, 2200.)];
+    let preview = op(CopyMode::Mirror).preview(&m);
+    assert!(!preview.changed());
+    assert!(preview.details.iter().any(|d| d.reason.contains("保留")));
+    m.load_cases[0].member.remove(1);
+    assert!(!op(CopyMode::Empty).preview(&m).changed());
+    assert!(stack.run(&mut m, Box::new(op(CopyMode::Update))));
+    assert_eq!(
+        m.load_cases[0].member,
+        vec![load(src, 1000.), load(dst, 1000.)]
+    );
+    assert!(!op(CopyMode::Update).preview(&m).changed());
+    stack.undo(&mut m);
+    assert_eq!(m.load_cases[0].member.pop(), Some(load(dst, 2200.)));
+    m.load_cases[0].member = vec![load(dst, 2200.)];
+    assert!(!op(CopyMode::Update).preview(&m).changed());
+    assert!(stack.run(&mut m, Box::new(op(CopyMode::Mirror))));
+    assert!(m.load_cases[0].member.is_empty());
+    stack.undo(&mut m);
+    assert_eq!(m.load_cases[0].member, vec![load(dst, 2200.)]);
+}
+
+#[test]
+fn story_transfer_no_plate_is_not_an_empty_region() {
+    use crate::{CopyMode, CopyModes, StoryTransfer};
+    use sepika_core::frame_gen::{frame_model, FrameSpec};
+    use sepika_core::ids::StoryId;
+    use sepika_core::model::PlateAssignment;
+    let mut m = frame_model(&FrameSpec::default()).unwrap();
+    remove_third_floor_slabs(&mut m);
+    assign_node_stories(&mut m);
+    let ids: Vec<_> = m
+        .floor_assignment_regions
+        .regions
+        .iter()
+        .filter(|region| {
+            region.assignment.is_unset()
+                && m.floor_assignment_region_nodes(region.id)
+                    .is_some_and(|nodes| {
+                        nodes
+                            .iter()
+                            .all(|n| m.nodes[n.index()].story == Some(StoryId(2)))
+                    })
+        })
+        .map(|r| r.id)
+        .collect();
+    assert!(!ids.is_empty());
+    for id in &ids {
+        m.floor_assignment_regions.get_mut(*id).unwrap().assignment = PlateAssignment::NoPlate;
+    }
+    let op = |slabs| {
+        StoryTransfer::new(
+            StoryId(1),
+            vec![StoryId(2)],
+            CopyModes {
+                slabs,
+                ..Default::default()
+            },
+        )
+    };
+    assert!(!op(CopyMode::Empty).preview(&m).changed());
+    let count = m.slabs.len();
+    let mut stack = UndoStack::new();
+    assert!(stack.run(&mut m, Box::new(op(CopyMode::Update))));
+    assert_eq!(m.slabs.len(), count + ids.len());
+    m.validate().unwrap();
+    stack.undo(&mut m);
+    assert_eq!(m.slabs.len(), count);
+    for id in ids {
+        assert_eq!(
+            m.floor_assignment_regions.get_mut(id).unwrap().assignment,
+            PlateAssignment::NoPlate
+        );
+    }
+}
+
+#[test]
+fn story_transfer_reversed_ends_across_two_stories_keep_factors_and_undo_together() {
+    use crate::{CopyMode, CopyModes, StoryTransfer};
+    use sepika_core::frame_gen::{frame_model, FrameSpec};
+    use sepika_core::ids::StoryId;
+    use sepika_core::model::{ElasticMember, EndCondition};
+    let mut m = frame_model(&FrameSpec::default()).unwrap();
+    assign_node_stories(&mut m);
+    let [a, b, c] = [1, 2, 3].map(|story| {
+        m.elements
+            .iter()
+            .find(|e| {
+                m.member_story(e) == Some(StoryId(story))
+                    && e.nodes
+                        .iter()
+                        .all(|n| m.nodes[n.index()].story == Some(StoryId(story)))
+            })
+            .unwrap()
+            .id
+    });
+    m.elements[b.index()].nodes.reverse();
+    let mut source = ElasticMember::new(a);
+    source.rotations[0][2] = Some(EndCondition::Pinned);
+    let mut target = ElasticMember::new(b);
+    target.factors[0] = 1.5;
+    m.elastic_members = vec![source, target];
+    let op = StoryTransfer::new(
+        StoryId(1),
+        vec![StoryId(2), StoryId(3)],
+        CopyModes {
+            ends: CopyMode::Empty,
+            ..Default::default()
+        },
+    )
+    .only_members([a]);
+    let preview = op.preview(&m);
+    assert_eq!(preview.ends_changed, 2, "{preview:?}");
+    assert_eq!(m.elastic_members, vec![source, target]);
+    let mut stack = UndoStack::new();
+    assert!(stack.run(&mut m, Box::new(op)));
+    assert_eq!(m.elastic_member(b).factors[0], 1.5);
+    assert_eq!(
+        m.elastic_member(b).rotations,
+        [[None; 3], [None, None, Some(EndCondition::Pinned)]]
+    );
+    assert_eq!(m.elastic_member(c).rotations, source.rotations);
+    stack.undo(&mut m);
+    assert_eq!(m.elastic_members, vec![source, target]);
+}
