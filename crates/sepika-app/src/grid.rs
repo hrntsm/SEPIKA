@@ -5,7 +5,7 @@
 //! 「列はみ出し」「値パース失敗」の 2 種だけになる。
 
 /// セル参照（0 始まりの行・データ列）
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct CellRef {
     pub row: usize,
     pub col: usize,
@@ -30,6 +30,7 @@ impl SelRect {
 /// anchor と cursor の対で矩形選択を表し、editing が Some の間は編集モード。
 /// anchor が「アクティブセル」（Excel の枠付きセル。編集・通常移動の基準）で、
 /// cursor は Shift 拡張・ドラッグで伸びていく側の端。
+#[derive(Default)]
 pub struct GridState {
     pub rows: usize,
     pub cols: usize,
