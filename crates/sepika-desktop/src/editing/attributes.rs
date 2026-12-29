@@ -477,7 +477,8 @@ pub fn edit(
                 .section(id)
                 .and_then(|section| field.steel_shear_area_mm2(section))
                 .ok_or_else(|| anyhow!("変更後のせん断有効断面積を確認できません"))?;
-            d.lines = shared_section_lines(&s.project, id);
+            d.lines.clear();
+            d.mark_section_targets(&s.project, id, None)?;
             format!(
                 "{}　{label}　{area_mm2} → {source} {after_mm2} mm²　共有 {} 件",
                 section.display_name(),

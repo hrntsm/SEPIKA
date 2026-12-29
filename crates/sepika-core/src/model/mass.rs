@@ -217,7 +217,8 @@ pub fn validate_section_materials(
     Ok(())
 }
 
-fn validate_section_geometry(section: &Section) -> Result<(), String> {
+/// 断面の寸法と板厚の関係を検証する。形状がない場合は断面積と断面二次モーメントを確認する。
+pub fn validate_section_geometry(section: &Section) -> Result<(), String> {
     let Some(shape) = section.shape.as_ref() else {
         for (name, value) in [
             ("断面積", section.area),

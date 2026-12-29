@@ -123,7 +123,10 @@ impl Controls<'_, '_> {
                 MouseButton::Left,
                 self.cx.listener(move |shell, e: &MouseDownEvent, _, cx| {
                     let start = xy(e.position);
-                    if shell.loading || shell.editor.guard.is_some() {
+                    if shell.loading
+                        || shell.editor.guard.is_some()
+                        || shell.editor.tool == Some(Tool::Sections)
+                    {
                         return;
                     }
                     if shell.editor.drawing() {

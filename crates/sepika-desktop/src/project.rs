@@ -722,6 +722,27 @@ impl Project {
             "—".into()
         }
     }
+    pub fn section_summary(&self, m: &Member) -> String {
+        let mut text = format!("{}　{}", self.story(m), self.material(m));
+        for (i, label) in ["i端", "中央", "j端"].into_iter().enumerate() {
+            if i != 1 && m.plate() {
+                continue;
+            }
+            if let Some(sec) = self.section(m, i) {
+                text.push_str(&format!(
+                    "\n{label}　{}　{}",
+                    sec.display_name(),
+                    self.size(m, i)
+                ));
+            }
+        }
+        if let Some(sh) = self.section(m, 1).and_then(|s| s.shape.as_ref())
+            && let Some((main, shear)) = sh.rebar_sizes()
+        {
+            text.push_str(&format!("\n主筋 {main}　せん断補強筋 {shear}"));
+        }
+        text
+    }
     pub fn on_axis(&self, m: &Member, a: &Axis) -> bool {
         let listed = &self.model().axes[a.group].axes[a.index].nodes;
         m.reference.iter().enumerate().all(|(j, &p)| {

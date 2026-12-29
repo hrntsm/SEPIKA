@@ -23,6 +23,7 @@ pub mod levels;
 pub mod loads;
 pub mod materials;
 pub mod profile;
+pub mod sections;
 pub mod splice;
 pub mod transform;
 pub mod wall;
@@ -62,6 +63,7 @@ pub enum Tool {
     Move,
     Transform(transform::Kind),
     Geometry,
+    Sections,
     Copy,
     Grid,
 }
@@ -104,6 +106,7 @@ impl Tool {
             Self::New => "架構作成",
             Self::Move => "節点移動",
             Self::Transform(k) => k.name(),
+            Self::Sections => "断面登録・詳細編集",
             Self::Geometry => "通り芯・作図拘束",
             Self::Copy => "階複製",
             Self::Grid => "表入力",
@@ -1002,15 +1005,6 @@ fn edited_shape(sec: &Section, input: &str) -> Result<SectionShape> {
         .map_err(anyhow::Error::msg)?;
     Ok(new_shape)
 }
-fn shared_section_lines(project: &Project, id: SectionId) -> Vec<Vec<Coord>> {
-    project
-        .members
-        .iter()
-        .filter(|m| m.sections.contains(&Some(id)))
-        .map(|m| m.actual.clone())
-        .collect()
-}
-
 pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
     let (sec, _, _) = dimensions(s)?;
     let new_shape = edited_shape(sec, input)?;
@@ -1026,17 +1020,7 @@ pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
             .ok_or_else(|| anyhow!("柱・大梁・ブレースのいずれかを選んでください"))?;
         let plan = StorySectionEdit::plan(s.project.model(), id, new_shape.clone())
             .map_err(anyhow::Error::msg)?;
-        for m in &s.project.members {
-            if let Some(SupportMemberId::Primary(id)) = m.support
-                && plan.members.contains(&id)
-            {
-                d.lines.push(m.actual.clone());
-            }
-        }
-        ensure!(
-            d.lines.len() == plan.members.len(),
-            "変更対象の全てを図面で確認できません"
-        );
+        d.mark_section_targets(&s.project, sec.id, Some(&plan))?;
         d.text = format!(
             "{} の {}　{} 本のみ　{} → {}　{}",
             plan.floor,
@@ -1051,9 +1035,10 @@ pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
             }
         );
         d.ops.push(Box::new(plan.command));
+        d.preview_section(&s.project, plan.target)?;
         return Ok(d);
     }
-    d.lines = shared_section_lines(&s.project, sec.id);
+    d.mark_section_targets(&s.project, sec.id, None)?;
     d.text = format!(
         "{}　{} → {}　共有 {} 件",
         sec.display_name(),
@@ -1066,6 +1051,7 @@ pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
         new_shape,
         frame_use: sec.frame_use,
     }));
+    d.preview_section(&s.project, sec.id)?;
     Ok(d)
 }
 

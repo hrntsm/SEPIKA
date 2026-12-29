@@ -1087,12 +1087,37 @@ impl Controls<'_, '_> {
             box_ = box_.child(
                 row()
                     .mb(px(6.))
-                    .child(
-                        self.button("寸法変更", Action::Build(Build::Begin(Tool::Resize)), false)
+                    .when(
+                        p.section(m, 1).is_some_and(|s| {
+                            s.shape.is_some()
+                                && s.frame_use != Some(sepika_app::model::FrameSectionUse::Wall)
+                        }),
+                        |r| {
+                            r.child(
+                                self.button(
+                                    "詳細・規格",
+                                    Action::Build(Build::Library(
+                                        crate::editing::sections::Pick::Change,
+                                    )),
+                                    false,
+                                )
+                                .flex_1()
+                                .px(px(3.)),
+                            )
+                        },
+                    )
+                    .when(crate::editing::dimensions(s).is_ok(), |r| {
+                        r.child(
+                            self.button(
+                                "寸法変更",
+                                Action::Build(Build::Begin(Tool::Resize)),
+                                false,
+                            )
                             .bg(rgb(c.mint))
                             .flex_1()
                             .px(px(3.)),
-                    )
+                        )
+                    })
                     .when(m.element.is_some() && m.sections[1].is_some(), |d| {
                         d.child(
                             self.button(
