@@ -2153,7 +2153,7 @@ impl Controls<'_, '_> {
                         }),
                     ));
                     box_ = box_.child(tip(
-                        "検定スパンで短手を決定（同寸法はX）。RC規準は内法、梁芯間は略算です。",
+                        "選択したスパンで短手を決めます。同寸法の場合はXが短手です。",
                     ));
                     box_ = box_.child(btn("全箇所", Choice(6), e.mode == 6).w_full());
                     for (i, name) in FixedSlabReinforcement::POSITIONS.iter().enumerate() {

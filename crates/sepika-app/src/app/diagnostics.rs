@@ -779,6 +779,7 @@ impl App {
                     let mut row = DiagnosticSection::new(Scope::Floor, Status::Current);
                     row.rows = sepika_design_jp::floor::secondary_diagnostics(&b.beam_checks)
                         .into_iter()
+                        .chain(sepika_design_jp::floor::slab_diagnostics(&b.slab_checks))
                         .map(Into::into)
                         .collect();
                     sections.push(row);

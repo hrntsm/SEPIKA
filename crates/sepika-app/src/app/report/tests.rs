@@ -3166,6 +3166,19 @@ fn 床配筋の六位置を伏図と明細に出力し再読込後の変更で�
     for name in sepika_core::model::FixedSlabReinforcement::POSITIONS {
         assert!(plan.contains(name) && html.contains(name), "{name}");
     }
+    let span_info = "床配筋の検定スパンには、内法寸法に代えて梁芯間寸法を使用しました。";
+    let diagnostics = &files["html/13_計算診断.html"];
+    assert_eq!(diagnostics.matches(span_info).count(), 1);
+    let rows = app.recorded_diagnostics();
+    let mut spans = rows
+        .iter()
+        .flat_map(|s| &s.rows)
+        .filter(|g| g.diagnostic.code == "D07049");
+    let info = spans.next().unwrap();
+    assert_eq!(info.level(), "INFO");
+    assert_eq!(info.diagnostic.position, Some(format!("床板 #{}", id.0)));
+    assert_eq!(info.diagnostic.message, span_info);
+    assert!(spans.next().is_none());
     assert!(html.contains("梁芯間 X 6000.0") && html.contains("内法 X 5800.0"));
     let second = &files["figures/slab-plan/slab-plan-002.svg"];
     assert!(second.contains("短手 Y") && second.contains("内法"));
@@ -3212,6 +3225,11 @@ fn 床配筋の六位置を伏図と明細に出力し再読込後の変更で�
     loaded.require_design_input().unwrap();
     let checked = &loaded.core.scoped.results.as_ref().unwrap().slab_checks;
     assert_eq!(checked[0].1.flexure, checked[1].1.flexure);
+    assert!(!loaded
+        .recorded_diagnostics()
+        .iter()
+        .flat_map(|s| &s.rows)
+        .any(|g| g.diagnostic.code == "D07049"));
 }
 
 fn floor_example() -> App {
