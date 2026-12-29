@@ -708,7 +708,7 @@ impl Shell {
                     self.command = input;
                 }
             }
-            Grid(pick) => return self.grid_pick(pick),
+            Grid(pick) => return self.grid_pick(pick, cx),
             CopyMode(k, i) => self.editor.transfer.modes[k] = editing::batch::MODES[i],
             CopyTo(i) => {
                 self.editor.transfer.focus = i;

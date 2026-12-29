@@ -2,6 +2,8 @@ use super::*;
 use sepika_app::grid::{self, CellRef, GridState};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+mod keyed;
+
 pub const ITEMS: [&str; 5] = [
     "断面割当",
     "材端の個別回転",
@@ -203,6 +205,8 @@ pub enum Pick {
     Column(usize),
     Reference,
     Fill,
+    CopyList,
+    ImportList,
 }
 #[derive(Default)]
 pub struct Sheet {
@@ -488,6 +492,14 @@ impl Sheet {
         for (r, c, v) in plan.set {
             changes.entry(r).or_default().push((c, v));
         }
+        self.preview_changes(s, changes)
+    }
+
+    fn preview_changes(
+        &mut self,
+        s: &State,
+        changes: BTreeMap<usize, Vec<(usize, String)>>,
+    ) -> Result<Draft> {
         let m = s.project.model();
         let mut d = Draft::default();
         let mut elastic = m
@@ -823,11 +835,15 @@ fn section(
         .input_member_story(&m.elements[id.index()], stories)
         .and_then(|i| m.stories.get(i.index()));
     for floor in [story.map(|st| st.name.as_str()), None] {
-        if let Some(sec) = m
+        let mut candidates = m
             .sections
             .iter()
-            .find(|s| s.name == v && s.floor.as_deref() == floor)
-        {
+            .filter(|s| s.name == v && s.floor.as_deref() == floor);
+        if let Some(sec) = candidates.next() {
+            ensure!(
+                candidates.next().is_none(),
+                "同じ符号の断面が複数あります。断面番号を指定してください"
+            );
             return Ok(Some(sec.id));
         }
     }

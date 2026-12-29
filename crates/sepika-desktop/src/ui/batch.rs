@@ -5,7 +5,7 @@ use gpui::{ClipboardItem, uniform_list};
 use sepika_app::grid::CellRef;
 
 impl Shell {
-    pub(super) fn grid_pick(&mut self, pick: P) -> Result<String> {
+    pub(super) fn grid_pick(&mut self, pick: P, cx: &mut Context<Self>) -> Result<String> {
         self.editor.reset_draft();
         self.command.clear();
         self.state.dock = Dock::Command;
@@ -36,6 +36,19 @@ impl Shell {
                     self.state.locate(j);
                 }
                 self.sheets.clear();
+            }
+            P::CopyList => {
+                let text = f.keyed_tsv(&self.state)?;
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                return Ok("選択範囲を階・符号・断面位置・部材番号付きでコピーしました。割当断面列を編集してください".into());
+            }
+            P::ImportList => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|v| v.text())
+                    .ok_or_else(|| anyhow::anyhow!("クリップボードに一覧がありません"))?;
+                self.editor.draft = f.import_list(&self.state, &text)?;
+                return Ok(format!("{}　Enter で一括確定", self.editor.draft.text));
             }
             P::Reference => {
                 ensure!(!f.rows.is_empty(), "表示行がありません");
@@ -232,6 +245,17 @@ impl Controls<'_, '_> {
                 ));
             }
             p = p.child(ends);
+        }
+        if f.page == Page::Sections {
+            p = p
+                .child(
+                    row()
+                        .child(btn("一覧コピー", P::CopyList, false))
+                        .child(btn("一覧取込", P::ImportList, false)),
+                )
+                .child(div().child(
+                    "選択範囲をキー付きでコピー。取込は表の行順に関係なく表示行に照合します。",
+                ));
         }
         let help = match f.page {
             Page::Nodes => {
