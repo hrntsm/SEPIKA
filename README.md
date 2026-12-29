@@ -3,7 +3,7 @@
 Integrated Structural Analysis
 
 <div align="center">
-<img src="./crates/sepika-gui/assets/squid.png" width="25%" alt="SEPIKA ロゴ">
+<img src="./assets/squid.png" width="25%" alt="SEPIKA ロゴ">
 </div>
 
 ## 概要
@@ -17,6 +17,8 @@ SEPIKA（セピカ）は、Rust で開発する日本の建築構造計算一貫
 現在は開発中です。RC造・S造を対象に機能の実装・検証と GUI の整備を進めており、
 一般利用向けの完成した正式リリースとして案内する段階ではありません。
 開発参加やソースコードからの検証は [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
+
+Windows 版は MSVC、Windows SDK、DirectX 12 が使える環境で、リポジトリのルートから `cargo run --locked -p sepika-desktop` で起動します。[画面と基本操作](docs/guide/model/workspace/index.md)を参照してください。
 
 ## ドキュメント
 

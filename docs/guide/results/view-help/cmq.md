@@ -1,5 +1,7 @@
 # CMQ 図（表示モード）
 
+> 工程タブ、ドック、ナビゲータに関する記述は旧画面のものです。Windows 版の操作は[画面と基本操作](../../model/workspace/index.md)を参照してください。
+
 [結果の表示（3D ビューア）](../index.md)の項目一覧
 
 3D ビューアには、大梁の C（端部固定値）・M（荷重込み曲げモーメント）・
@@ -34,6 +36,6 @@ CMQ図は空（部材荷重なし）のまま表示されることがありま�
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_gui::viewer::controls::primary::primary_controls_with_view`（`crates/sepika-gui/src/viewer/controls/primary.rs`）、`sepika_gui::app::result_evidence`（`crates/sepika-gui/src/app/result_evidence.rs`）。
+**実装参照**：`crates/sepika-app/src/diagram_view.rs`。
 
 </div>

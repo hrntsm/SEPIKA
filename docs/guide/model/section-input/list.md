@@ -2,7 +2,7 @@
 
 [断面の符号と階](../02_断面の符号と階.md)の項目一覧
 
-下ドックの「モデル」タブ→「断面」に、モデルが持つ全断面を一覧で表示します。
+断面リストでは、部材の種類と階、符号を確認します。
 
 | 列 | 内容 |
 |---|---|
@@ -53,20 +53,13 @@
 
 <div class="impl-ref">
 
-**実装参照**：断面編集は `shear_area_fields`（`crates/sepika-gui/src/section_editor.rs`）、新UIの属性編集は `Property::ShearArea`（`crates/sepika-desktop/src/editing/attributes.rs`）、指定と自動への切替は `SetSectionField`・`ResetSectionShearArea`（`crates/sepika-edit/src/section_material/section.rs`）です。
+**実装参照**：新UIの属性編集は `Property::ShearArea`（`crates/sepika-desktop/src/editing/attributes.rs`）、指定と自動への切替は `SetSectionField`・`ResetSectionShearArea`（`crates/sepika-edit/src/section_material/section.rs`）です。
 
 </div>
 
-### ナビゲータの断面一覧
+### 断面リストの確認
 
-左ドックのナビゲータには「断面一覧」があり、断面を階ごとにグループ化して表示します。
-断面の階名が利用者が入力した階定義と一致する場合は、上階から下階の順で見出しが並び、各階に属する断面がその下に並びます。
-階定義にない階名の断面は、その階名を見出しとしたグループで、階定義のグループの後に並びます。
-階名がある断面は、二次部材・床から参照されていてもその階のグループに残ります。
-階が未設定（空欄）の断面は、用途によってさらに分かれます。間柱・小梁・床（スラブ）のいずれかに割り当てられている断面は「二次部材」グループへ、それ以外は末尾の「（階なし）」グループへ入ります。
-
-断面の行をクリックすると、下ドックの「モデル」タブ→「断面」一覧へ移動して、その断面の ID 行が選択状態になります。
-グループの既定状態は閉じているため、見通しを保ちながら必要な階だけを開いて確認できます。
+階と符号を照合します。梁では i 端・中央・j 端の構成と、端部断面長・ハンチ長を確認してください。
 
 ### 材料は断面が持つ
 

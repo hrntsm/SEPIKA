@@ -12,10 +12,7 @@
 
 梁上端は、その床板が接する区間で上端が一定の場合に使えます。支持梁が失われた場合、上端の高さが変化する場合、上端揃えでない変断面区間などで一定の上端を確認できない場合は理由を表示します。高さを確認し、必要に応じて FL・SL 基準へ変更します。
 
-旧UIでは床板一覧の「床板の鉛直配置（FL基準・上面）」を開きます。
-偏心は基準階のFLから床板上面までの差をmmで与え、上向きを正とします。
-「0を指定」は上面をFLへ合わせ、「未入力」は配置を未解決に戻します。
-新規に個別割当した床板は基準階・偏心とも未入力です。架構生成で作る床板は各生成階を基準とし、偏心0を明示します。
+基準階と鉛直偏心の未入力は、偏心 0 の指定と区別します。
 
 \\[ z_{s,top}=z_{ref}+e_s,\qquad z_{s,bottom}=z_{s,top}-t_s \\]
 
@@ -37,6 +34,6 @@ FL=0mm、実厚150mmでは、偏心0、+100、−100mmの順に、上面Zは0、
 
 <div class="impl-ref">
 
-**実装参照**：実配置は `sepika_core::model::Model::resolved_slab_placement`（`crates/sepika-core/src/model/slab_placement.rs`）、新UIの入力は `SetSlabDatum`（`crates/sepika-edit/src/wall_misc.rs`）、旧UIの入力は `sepika_gui::tables::slabs::slab_placements`（`crates/sepika-gui/src/tables/slabs.rs`）が扱います。
+**実装参照**：実配置は `sepika_core::model::Model::resolved_slab_placement`（`crates/sepika-core/src/model/slab_placement.rs`）、新UIの入力は `SetSlabDatum`（`crates/sepika-edit/src/wall_misc.rs`）が扱います。
 
 </div>

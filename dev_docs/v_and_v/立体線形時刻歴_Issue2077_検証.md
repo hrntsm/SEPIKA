@@ -15,7 +15,7 @@ S造ポータル架構（`sepika_app::sample::portal_frame`、仕口パネルな
 ## 回帰試験
 
 - ソルバーでは[初期釣合い・全区間の独立値](../../crates/sepika-solver/src/dynamic/timehistory/tests/timeline.rs)と[間引き前の正負軸力極値](../../crates/sepika-solver/src/dynamic/timehistory/recording.rs)を照合する。
-- [GUI の保存・表示試験](../../crates/sepika-gui/src/app/time_history_tests.rs)では時刻0から0.10 sまでの代表応答6点、詳細記録3点（0、0.06、0.10 s）、節点変位の最大値、軸力極値の記録、完了結果の `.ovika` 保存・再読込後の応答と部材履歴を照合する。
+- [GUI の保存・表示試験](https://github.com/hrntsm/SEPIKA/blob/f433be4260fdf3d19e0120d566f0082f56a8b3f4/crates/sepika-gui/src/app/time_history_tests.rs)では時刻0から0.10 sまでの代表応答6点、詳細記録3点（0、0.06、0.10 s）、節点変位の最大値、軸力極値の記録、完了結果の `.ovika` 保存・再読込後の応答と部材履歴を照合する。
   本番の時刻歴パネルを egui で描画し、通常実行が表示され、途中保存・読込・再開の操作がないことを確認する。
 - [アプリの読込試験](../../crates/sepika-app/src/app/time_history_tests.rs)では、旧途中状態を `.sepika-th` のまま開いても `.ovika` に改名して開いても、通常の ZIP 形式エラーで拒否し、保持していた完了結果が変わらないことを確認する。
 

@@ -54,6 +54,6 @@ Redo 時にも不正入力を検査し、拒否された場合はモデル・Und
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-gui/src/viewer/space_grid.rs`、`crates/sepika-edit/src/secondary.rs`。
+**実装参照**：`crates/sepika-edit/src/secondary.rs`。
 
 </div>

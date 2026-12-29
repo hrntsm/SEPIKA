@@ -22,10 +22,10 @@
 
 床板一覧の削除ボタン（「この床板を削除」）を押すと、床板割当領域は残り、「未設定」（赤）に戻ります。取り消すと床板と割当が戻ります。
 
-床板を置かないと決めた領域では「版なし」（灰）を選びます。割当済みの床板があれば取り除かれます。[小梁の配置で分割した場合](../../model/slab-input/joist.md#旧uiで小梁を追加したとき)は、新しい領域ごとに割当を確認してください。
+床板を置かないと決めた領域では「版なし」（灰）を選びます。割当済みの床板があれば取り除かれます。[小梁の配置で分割した場合](../../model/slab-input/joist.md)は、新しい領域ごとに割当を確認してください。
 
 <div class="impl-ref">
 
-**実装参照**：床板一覧と割当の操作は `crates/sepika-gui/src/tables/slabs.rs`、削除と「版なし」の指定は `DeleteSlab`・`SetFloorPlateRegionNoPlate`（`crates/sepika-edit/src/load_case.rs`）が扱います。
+**実装参照**：削除と「版なし」の指定は `DeleteSlab`・`SetFloorPlateRegionNoPlate`（`crates/sepika-edit/src/load_case.rs`）が扱います。画面は `crates/sepika-desktop/src/editing/floors.rs` を参照してください。
 
 </div>

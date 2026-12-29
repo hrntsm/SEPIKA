@@ -1,10 +1,14 @@
 # 使い方
 
-初めて計算する場合は、[架構作成ウィザード](model/03_架構作成ウィザード.md)、[荷重の入力](model/loads/index.md)、[準備計算](preparation/index.md)、[解析の実行](analysis/index.md)、[結果の表示](results/index.md)の順に参照してください。
+> 工程タブ、ドック、ナビゲータに関する記述は旧画面のものです。Windows 版の操作は[画面と基本操作](model/workspace/index.md)を参照してください。
+
+Windows 版では、[画面と基本操作](model/workspace/index.md)を確認し、[架構作成](model/03_架構作成ウィザード.md)、[荷重の入力](model/loads/index.md)、[準備計算](preparation/index.md)、[解析の実行](analysis/index.md)、[結果の表示](results/index.md)の順に参照してください。
+
+計算機能の説明には、保存された結果を参照する手順や共通 API で扱う条件も含みます。Windows 版から実行できる機能と、計算書に使える記録は各章の適用範囲を確認してください。
 
 ## 画面と基本操作
 
-- [画面構成と工程タブ](model/workspace/index.md)
+- [Windows 版の画面と基本操作](model/workspace/index.md)
 - [テーブル編集とグリッド操作](model/07_テーブル編集とグリッド操作.md)
 - [文字と状態表示](model/15_文字と状態表示.md)
 
@@ -13,7 +17,7 @@
 - [基本操作・モデル入力](model/index.md)
 - [通り芯](model/01_通り芯.md)
 - [断面の符号と階](model/02_断面の符号と階.md)
-- [架構作成ウィザード](model/03_架構作成ウィザード.md)
+- [架構作成](model/03_架構作成ウィザード.md)
 - [立体グリッドとスナップ](model/04_立体グリッドとスナップ.md)
 - [階への複製](model/05_階への複製.md)
 - [断面用途](model/08_断面用途.md)
@@ -60,8 +64,8 @@
 - [時刻歴アニメーションの表示](results/10_時刻歴アニメーションの表示.md)
 - [層応答分布グラフの表示](results/11_層応答分布グラフの表示.md)
 - [構面の表示（軸組図・伏図）](results/12_構面の表示.md)
-- [質点系の 3D 表示](results/13_質点系の3D表示.md)
-- [ナビゲータの解析結果ツリー](results/14_ナビゲータの解析結果ツリー.md)
+- [質点系の 3D 表示（旧画面）](results/13_質点系の3D表示.md)
+- [解析結果の切り替え](results/14_ナビゲータの解析結果ツリー.md)
 - [床板・壁版の表示](results/15_床板・壁版の表示.md)
 - [壁の確定ステップ応答](results/16_壁の確定ステップ応答.md)
 

@@ -32,6 +32,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_core::frame::build_frame`（`crates/sepika-core/src/frame.rs`）、`sepika_gui::viewer::frame_view`（`crates/sepika-gui/src/viewer/frame_view.rs`）。
+**実装参照**：`sepika_core::frame::build_frame`（`crates/sepika-core/src/frame.rs`）。
 
 </div>
