@@ -98,28 +98,15 @@ pub fn fields(s: &State, row: Option<usize>) -> Result<Form> {
 
 pub fn edit(s: &State, form: &Form) -> Result<Draft> {
     let model = s.project.model();
-    let mut rows = model.edge_slabs.clone();
-    let mut targets = vec![];
-    let ids: Vec<_> = if let Some(row) = form.row {
-        let first = rows
-            .get(row)
-            .ok_or_else(|| anyhow!("編集対象を選択し直してください"))?;
-        let group = first.group;
-        if form.whole {
-            ensure!(
-                group.is_some() && form.mode == 1,
-                "同時に配置したバルコニーを選択してください"
-            );
-            targets = rows
-                .iter()
-                .enumerate()
-                .filter_map(|(i, r)| (r.group == group).then_some(i))
-                .collect();
-            targets.iter().map(|&i| rows[i].beam).collect()
-        } else {
-            targets.push(row);
-            first.supports().collect()
-        }
+    let targets = match form.row {
+        Some(row) => SetEdgeSlabs::targets(model, row, form.whole).map_err(anyhow::Error::msg)?,
+        None => vec![],
+    };
+    let ids: Vec<_> = if form.row.is_some() {
+        targets
+            .iter()
+            .flat_map(|&i| model.edge_slabs[i].supports())
+            .collect()
     } else {
         beams(s)?
     };
@@ -127,11 +114,9 @@ pub fn edit(s: &State, form: &Form) -> Result<Draft> {
         let i = form
             .row
             .ok_or_else(|| anyhow!("解除する張出し床板を選択してください"))?;
-        for &idx in targets.iter().rev() {
-            rows.remove(idx);
-        }
+        let remove = SetEdgeSlabs::remove(model, &targets).map_err(anyhow::Error::msg)?;
         return Ok(Draft {
-            ops: vec![Box::new(SetEdgeSlabs(rows))],
+            ops: vec![Box::new(remove)],
             text: format!("CS{} を含む {} 枚を解除します", i + 1, targets.len()),
             ..Default::default()
         });
@@ -165,24 +150,12 @@ pub fn edit(s: &State, form: &Form) -> Result<Draft> {
         form.row.is_none() || form.whole || corner == (ids.len() == 2),
         "支持梁を変更する場合はいったん解除してください"
     );
-    let group = if form.mode == 1 && ids.len() > 1 {
-        Some(
-            rows.iter()
-                .filter_map(|r| r.group)
-                .max()
-                .unwrap_or(0)
-                .checked_add(1)
-                .ok_or_else(|| anyhow!("バルコニーのグループ数が上限です"))?,
-        )
-    } else {
-        None
-    };
+    ensure!(
+        !form.whole || form.mode == 1,
+        "一括編集はバルコニーを指定してください"
+    );
     let keep = form.whole && form.row.is_some() && geometry == "*";
     let continuous = if form.whole && !keep {
-        ensure!(
-            form.mode == 1,
-            "一続きの支持区間はバルコニーを指定してください"
-        );
         let length_mm = ids
             .iter()
             .map(|id| model.member_length(&model.elements[id.index()]))
@@ -199,15 +172,14 @@ pub fn edit(s: &State, form: &Form) -> Result<Draft> {
     } else {
         None
     };
-    let mut changed = vec![];
+    let mut input = vec![];
     for (k, &beam) in ids
         .iter()
         .take(if corner { 1 } else { ids.len() })
         .enumerate()
     {
-        let index = targets.get(k).copied();
         let plan = if keep {
-            rows[targets[k]].plan.clone()
+            model.edge_slabs[targets[k]].plan.clone()
         } else if let Some(spans) = &continuous {
             spans
                 .iter()
@@ -231,12 +203,8 @@ pub fn edit(s: &State, form: &Form) -> Result<Draft> {
                 balcony: form.mode == 1,
             }
         };
-        let slab = EdgeSlab {
-            group: if form.mode == 1 {
-                index.map_or(group, |i| rows[i].group)
-            } else {
-                None
-            },
+        input.push(EdgeSlab {
+            group: None,
             beam,
             section,
             plan,
@@ -246,24 +214,18 @@ pub fn edit(s: &State, form: &Form) -> Result<Draft> {
             finish_n_mm2: finish.parse::<f64>()? / 1000.,
             frame_n_mm2: frame.parse::<f64>()? / 1000.,
             seismic_n_mm2: seismic.parse::<f64>()? / 1000.,
-        };
-        if let Some(index) = index {
-            rows[index] = slab;
-            changed.push(index);
-        } else {
-            changed.push(rows.len());
-            rows.push(slab);
-        }
+        });
     }
-    ensure!(rows != model.edge_slabs, "変更がありません");
-    let mut candidate = model.clone();
-    candidate.edge_slabs = rows;
-    let shapes = candidate.resolve_edge_slabs().map_err(anyhow::Error::msg)?;
+    let (command, changed) =
+        SetEdgeSlabs::change(model, targets, input).map_err(anyhow::Error::msg)?;
+    let shapes = model
+        .resolve_edge_slab_rows(command.rows())
+        .map_err(anyhow::Error::msg)?;
     let mut d = Draft::default();
     let mut messages = vec![];
     for i in changed {
         let shape = &shapes[i];
-        let r = &candidate.edge_slabs[i];
+        let r = &command.rows()[i];
         let mut outline = shape.outline.clone();
         outline.push(outline[0]);
         d.lines.push(outline);
@@ -290,7 +252,7 @@ pub fn edit(s: &State, form: &Form) -> Result<Draft> {
         }
     }
     d.text = messages.join(" ／ ");
-    d.ops.push(Box::new(SetEdgeSlabs(candidate.edge_slabs)));
+    d.ops.push(Box::new(command));
     Ok(d)
 }
 

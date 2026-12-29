@@ -263,15 +263,20 @@ impl Model {
 
     /// 保存順の支持区間と自由辺。重複や解決できない支持条件があれば全件を拒否する。
     pub fn resolve_edge_slabs(&self) -> Result<Vec<EdgeShape>, String> {
+        self.resolve_edge_slab_rows(&self.edge_slabs)
+    }
+
+    /// 張出し床板の候補一式から形状と支持条件を入力順に解決する。
+    pub fn resolve_edge_slab_rows(&self, rows: &[EdgeSlab]) -> Result<Vec<EdgeShape>, String> {
         let mut shapes: Vec<EdgeShape> = vec![];
-        if self.edge_slabs.is_empty() {
+        if rows.is_empty() {
             return Ok(shapes);
         }
         let perimeter = perimeter_slab::perimeter_slabs_matching(self, |q| {
             q.dead != 0. || q.frame != 0. || q.seismic != 0.
         })
         .map_err(|e| e.to_string())?;
-        for slab in &self.edge_slabs {
+        for slab in rows {
             let sec = self
                 .section(slab.section)
                 .filter(|s| s.slab_section_selectable())

@@ -507,6 +507,7 @@ mod axis;
 mod beam_layout;
 mod beam_placement;
 mod edge_profile;
+pub use edge_profile::SetEdgeSlabs;
 pub mod grid_member;
 mod load_case;
 mod node_member;

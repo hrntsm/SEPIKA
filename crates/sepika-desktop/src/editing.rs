@@ -1068,15 +1068,18 @@ pub fn selected(
     let model = p.model();
     ensure!(!s.selection.is_empty(), "対象の部材を選択してください");
     if tool == Tool::Delete && s.selection.iter().any(|&i| p.members[i].edge.is_some()) {
-        let mut rows = model.edge_slabs.clone();
-        for &i in s.selection.iter().rev() {
-            let index = p.members[i]
-                .edge
-                .ok_or_else(|| anyhow!("張出し床板は他の部材と分けて削除してください"))?;
-            rows.remove(index);
-        }
+        let indices = s
+            .selection
+            .iter()
+            .map(|&i| {
+                p.members[i]
+                    .edge
+                    .ok_or_else(|| anyhow!("張出し床板は他の部材と分けて削除してください"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let remove = SetEdgeSlabs::remove(model, &indices).map_err(anyhow::Error::msg)?;
         return Ok(Draft {
-            ops: vec![Box::new(SetEdgeSlabs(rows))],
+            ops: vec![Box::new(remove)],
             text: format!("張出し床板 {} 枚を解除", s.selection.len()),
             ..Default::default()
         });

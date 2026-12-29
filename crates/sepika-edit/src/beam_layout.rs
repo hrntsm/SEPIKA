@@ -36,6 +36,7 @@ pub(crate) fn release(m: &mut Model, id: BeamId, all: bool) {
     });
 }
 
+#[derive(Clone)]
 struct FloorState {
     floors: Vec<FloorRegion>,
     free: Vec<SecondaryMember>,
@@ -55,21 +56,21 @@ impl FloorState {
             slabs: std::mem::take(&mut m.slabs),
         }
     }
-    fn replace(&self, m: &mut Model) -> Box<dyn EditCommand> {
+    fn replace(self, m: &mut Model) -> Box<dyn EditCommand> {
         let old = Self::take(m);
-        m.floor_regions = self.floors.clone();
-        m.unassigned_beams = self.free.clone();
+        m.floor_regions = self.floors;
+        m.unassigned_beams = self.free;
         m.next_secondary_member_id = self.next;
-        m.beam_layouts = self.layouts.clone();
-        m.floor_assignment_regions = self.regions.clone();
-        m.slabs = self.slabs.clone();
+        m.beam_layouts = self.layouts;
+        m.floor_assignment_regions = self.regions;
+        m.slabs = self.slabs;
         Box::new(old)
     }
 }
 
 impl EditCommand for FloorState {
     fn apply(&self, m: &mut Model) -> Box<dyn EditCommand> {
-        self.replace(m)
+        self.clone().replace(m)
     }
     fn label(&self) -> &str {
         "小梁と床板の復元"
