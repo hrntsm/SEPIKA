@@ -23,7 +23,7 @@ pub enum EdgeTip {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum EdgePlan {
-    /// 各点は i 端からの距離と出 [mm]。距離の昇順。
+    /// 各点は i 端からの距離と出 [mm]。自由辺の段差は同じ距離に2点を置く。
     Strip {
         left: bool,
         balcony: bool,
@@ -36,6 +36,9 @@ pub enum EdgePlan {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EdgeSlab {
+    /// 同時に編集する張出し床板群。荷重伝達は個々の支持区間で解決する。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
     pub beam: ElemId,
     pub section: SectionId,
     pub plan: EdgePlan,
@@ -123,7 +126,12 @@ impl Model {
                     .and_then(|story| self.stories.get(story.index()))
                     .and_then(Story::sl_mm)
                     .is_some_and(|z| (z - a[2]).abs() < 1e-6)
-                    && inner.vertical_eccentricity_mm == Some(0.)
+                    && inner
+                        .reference_story
+                        .and_then(|story| self.stories.get(story.index()))
+                        .and_then(Story::fl_mm)
+                        .zip(self.slab_top_z_mm(id).ok())
+                        .is_some_and(|(fl, z)| (fl - z).abs() < 1e-6)
                     && self.slab_section(inner).and_then(|s| s.material)
                         == self.section(slab.section).and_then(|s| s.material);
                 if slab.continuity == EdgeContinuity::Confirmed
@@ -180,8 +188,12 @@ impl Model {
                 if p.len() < 2
                     || p.iter()
                         .any(|&[x, d]| !(0.0..=l).contains(&x) || !d.is_finite() || d < 0.)
-                    || p.windows(2)
-                        .any(|pair| pair[0][0] >= pair[1][0] || pair[0][1] + pair[1][1] <= 0.)
+                    || p.windows(2).enumerate().any(|(i, pair)| {
+                        let [[s, d], [t, e]] = [pair[0], pair[1]];
+                        s > t
+                            || d + e <= 0.
+                            || s == t && (d == e || i == 0 || i + 2 == p.len() || p[i - 1][0] == s)
+                    })
                     || p[1..p.len() - 1].iter().any(|pt| pt[1] == 0.)
                 {
                     return Err(format!("支持区間を0～{l:.1} mm の昇順、出を正の値で入力してください（両端は0も可）"));
@@ -327,7 +339,8 @@ impl Model {
                     EdgePlan::Strip { profile_mm: p, .. } => p.windows(2).all(|w| {
                         let [[s, d], [t, e]] = [w[0], w[1]];
                         let depth = |x: f64| d + (e - d) * (x - s) / (t - s);
-                        t <= start
+                        t == s
+                            || t <= start
                             || s >= end
                             || depth(start.max(s)).min(depth(end.min(t))) >= auto.extent_mm
                     }),

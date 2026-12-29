@@ -16,6 +16,7 @@ pub mod brace;
 pub mod column_base;
 pub mod connections;
 pub mod edge;
+pub mod floors;
 pub mod foundation;
 pub mod frame;
 pub mod layout;
@@ -670,22 +671,39 @@ pub fn plate(model: &Model, r: &Region, section: Option<SectionId>, mode: usize)
     })
 }
 
+#[cfg(test)]
 pub fn divide(
-    m: &Model,
+    p: &Project,
     r: &Region,
     section: Option<SectionId>,
     divisions: usize,
     x_direction: bool,
 ) -> Result<Draft> {
-    divide_members(m, r, section, divisions, x_direction, false, None)
+    if let RegionId::Floor(id) = r.id {
+        floors::preview(
+            p,
+            EditBeamLayout::Place {
+                regions: vec![id],
+                divisions,
+                direction: if x_direction {
+                    BeamDirection::X
+                } else {
+                    BeamDirection::Y
+                },
+                section,
+            },
+            "",
+        )
+    } else {
+        divide_posts(p.model(), r, section, divisions, false, None)
+    }
 }
 
-pub fn divide_members(
+pub fn divide_posts(
     m: &Model,
     r: &Region,
     section: Option<SectionId>,
     divisions: usize,
-    x_direction: bool,
     frame_post: bool,
     distance_mm: Option<f64>,
 ) -> Result<Draft> {
@@ -694,14 +712,11 @@ pub fn divide_members(
         r.points.len() == 4 && r.edges.len() == 4,
         "等分配置は四辺の領域を選択してください"
     );
-    let post = matches!(r.id, RegionId::Wall(_));
-    let dir = if post {
-        2
-    } else if x_direction {
-        0
-    } else {
-        1
-    };
+    ensure!(
+        matches!(r.id, RegionId::Wall(_)),
+        "間柱は壁版割当領域に配置してください"
+    );
+    let dir = 2;
     let along = |i: usize| {
         (r.points[(i + 1) % 4][dir] - r.points[i][dir]).abs()
             / dist(r.points[(i + 1) % 4], r.points[i]).max(1.)
@@ -713,18 +728,12 @@ pub fn divide_members(
     );
     let j = i + 2;
     let center = std::array::from_fn(|k| r.points.iter().map(|p| p[k]).sum::<f64>() / 4.);
-    let parent = if post {
-        m.wall_regions
-            .iter()
-            .map(|a| SecondaryParent::Wall(a.id))
-            .find(|p| p.contains_point(m, center))
-    } else {
-        m.floor_regions
-            .iter()
-            .map(|a| SecondaryParent::Floor(a.id))
-            .find(|p| p.contains_point(m, center))
-    }
-    .unwrap_or(SecondaryParent::Unassigned);
+    let parent = m
+        .wall_regions
+        .iter()
+        .map(|a| SecondaryParent::Wall(a.id))
+        .find(|p| p.contains_point(m, center))
+        .unwrap_or(SecondaryParent::Unassigned);
     let anchor = |k: usize, t: f64| {
         let (support, [a, b]) = r.edges[k];
         SecondaryMemberAnchor {
@@ -738,7 +747,6 @@ pub fn divide_members(
         .map(|n| n as f64 / divisions as f64)
         .collect::<Vec<_>>();
     if let Some(offset_mm) = distance_mm {
-        ensure!(post, "距離指定は間柱用です");
         let [a, b] = [r.points[i], r.points[(i + 1) % 4]];
         let width_mm = dist(a, b);
         ensure!(
@@ -761,7 +769,7 @@ pub fn divide_members(
         let (q, end) = at(anchors[1])?;
         let mut pts = vec![p, q];
         let mut post_distances = distance_mm.map(|_| [start, end]);
-        if post && pts[0][2] > pts[1][2] {
+        if pts[0][2] > pts[1][2] {
             anchors.reverse();
             if let Some(pair) = &mut post_distances {
                 pair.reverse();
@@ -770,7 +778,7 @@ pub fn divide_members(
         }
         if let Some(work) = &mut trial {
             ensure!(
-                post && section
+                section
                     .and_then(|id| m.section(id))
                     .is_some_and(|s| s.frame_use == Some(FrameSectionUse::Column)),
                 "柱断面を指定してください"
@@ -830,11 +838,7 @@ pub fn divide_members(
         d.ops.push(Box::new(PlaceSecondaryMember {
             post_distances,
             parent,
-            kind: if post {
-                SecondaryMemberKind::Post
-            } else {
-                SecondaryMemberKind::Beam
-            },
+            kind: SecondaryMemberKind::Post,
             ends: SecondaryMemberEnds::Supported(anchors),
             section,
             name: String::new(),
@@ -842,14 +846,12 @@ pub fn divide_members(
     }
     let support = |id| match id {
         SupportMemberId::Primary(id) => format!("#{}", id.0),
-        SupportMemberId::Secondary(id) => format!("{}{}", if post { "P" } else { "B" }, id.0),
+        SupportMemberId::Secondary(id) => format!("P{}", id.0),
     };
     let role = if frame_post {
         "柱として解析・両端剛接　"
-    } else if post {
-        "荷重のみ伝達　"
     } else {
-        ""
+        "荷重のみ伝達　"
     };
     let positions = distance_mm
         .map(|v| format!("始端から {v:.1} mm"))
@@ -1258,7 +1260,7 @@ mod tests {
         s.load(frame("9000 / 6000 / 3500", 0).unwrap());
         let rs = regions(&s, View::Plan);
         assert_eq!(rs.len(), 1);
-        let d = divide(s.project.model(), &rs[0], Some(SectionId(2)), 3, false).unwrap();
+        let d = divide(&s.project, &rs[0], Some(SectionId(2)), 3, false).unwrap();
         s.project.commit(d.ops, "小梁").unwrap();
         let mut xs: Vec<_> = s
             .project
@@ -2067,7 +2069,7 @@ mod tests {
     fn 小梁を三等分配置した大梁の検定に両取付点を含む() {
         let mut s = bay();
         let rs = regions(&s, View::Plan);
-        let d = divide(s.project.model(), &rs[0], Some(SectionId(2)), 3, false).unwrap();
+        let d = divide(&s.project, &rs[0], Some(SectionId(2)), 3, false).unwrap();
         s.project.commit(d.ops, "小梁").unwrap();
         omit_plates(&mut s);
         assert!(
@@ -2138,10 +2140,17 @@ mod tests {
             assert!(r.peak.detail.contains("lb=9000 mm"), "{r:?}");
         }
         let rs = regions(&s, View::Plan);
-        let d = divide(s.project.model(), &rs[0], Some(SectionId(2)), 3, false).unwrap();
+        let d = divide(&s.project, &rs[0], Some(SectionId(2)), 3, false).unwrap();
         s.project.commit(d.ops, "小梁").unwrap();
         s.project.beam_bolts("bolts B1 F10T M20 1 3").unwrap();
-        omit_plates(&mut s);
+        assert!(
+            s.project
+                .model()
+                .floor_assignment_regions
+                .regions
+                .iter()
+                .all(|r| r.assignment.is_no_plate())
+        );
         let combined = s.project.session.ratio_preview_task()().unwrap();
         for p in [&combined.long, &combined.short] {
             assert!(p.failures.is_empty(), "{:?}", p.failures);
@@ -3975,7 +3984,7 @@ mod tests {
         fn 小梁の付加重量は支持大梁のフェース間だけを伝達し削除と取消で割当を復元する() {
             let mut s = bay();
             let r = regions(&s, View::Plan);
-            let d = divide(s.project.model(), &r[0], Some(SectionId(2)), 2, false).unwrap();
+            let d = divide(&s.project, &r[0], Some(SectionId(2)), 2, false).unwrap();
             s.project.commit(d.ops, "小梁").unwrap();
             s.project.beam_bolts("bolts B1 F10T M20 1 3").unwrap();
             omit_plates(&mut s);
@@ -4478,7 +4487,7 @@ mod tests {
             use sepika_app::analysis::{FloorAction, GravityBasis, GravitySource, TransferTarget};
             let mut s = bay();
             let r = regions(&s, View::Plan);
-            let d = divide(s.project.model(), &r[0], Some(SectionId(2)), 2, false).unwrap();
+            let d = divide(&s.project, &r[0], Some(SectionId(2)), 2, false).unwrap();
             s.project.commit(d.ops, "小梁").unwrap();
             s.project.beam_bolts("bolts B1 F10T M20 1 3").unwrap();
             let id = place_slabs(&mut s, 2);
@@ -4783,12 +4792,11 @@ mod tests {
                 let mut s = bay();
                 let region = regions(&s, View::Elevation).remove(0);
                 let section = SectionId(if frame_post { 1 } else { 3 });
-                let d = divide_members(
+                let d = divide_posts(
                     s.project.model(),
                     &region,
                     Some(section),
                     2,
-                    false,
                     frame_post,
                     offset,
                 )
@@ -4871,7 +4879,7 @@ mod tests {
         let id = ElemId(m.elements.len() as u32);
         let nodes = m.nodes.len();
         let r = regions(&s, View::Elevation).remove(0);
-        let d = divide_members(m, &r, Some(SectionId(1)), 2, false, true, Some(2800.)).unwrap();
+        let d = divide_posts(m, &r, Some(SectionId(1)), 2, true, Some(2800.)).unwrap();
         s.project.commit(d.ops, "柱として解析").unwrap();
         let m = s.project.model();
         assert_eq!(m.nodes.len(), nodes + 2);
@@ -4965,7 +4973,7 @@ mod tests {
         let m = s.project.model();
         let n = m.nodes.len();
         let r = regions(&s, View::Elevation).remove(0);
-        let d = divide_members(m, &r, Some(SectionId(1)), 3, false, true, None).unwrap();
+        let d = divide_posts(m, &r, Some(SectionId(1)), 3, true, None).unwrap();
         s.project.commit(d.ops, "三等分").unwrap();
         let m = s.project.model();
         assert_eq!(m.nodes.len(), n + 4);
@@ -4999,7 +5007,7 @@ mod tests {
     fn 間柱を通る全量と壁版から間柱への中継分を別々に追跡する() {
         let mut s = bay();
         let r = regions(&s, View::Elevation).remove(0);
-        let draft = divide(s.project.model(), &r, Some(SectionId(3)), 2, false).unwrap();
+        let draft = divide(&s.project, &r, Some(SectionId(3)), 2, false).unwrap();
         s.project.commit(draft.ops, "間柱").unwrap();
         omit_plates(&mut s);
         let i = s
@@ -5061,7 +5069,7 @@ mod tests {
         let m = s.project.model();
         let nodes = m.nodes.len();
         let r = regions(&s, View::Elevation).remove(0);
-        let d = divide_members(m, &r, Some(SectionId(3)), 2, false, false, Some(2800.)).unwrap();
+        let d = divide_posts(m, &r, Some(SectionId(3)), 2, false, Some(2800.)).unwrap();
         s.project.commit(d.ops, "荷重のみ").unwrap();
         let i = s
             .project
@@ -5143,7 +5151,7 @@ mod tests {
         s.project.commit(vec![op], "壁").unwrap();
         assert_eq!(s.project.model().wall_plates.len(), 1);
         s.project.history(false).unwrap();
-        let d = divide(s.project.model(), &rs[0], Some(SectionId(3)), 2, false).unwrap();
+        let d = divide(&s.project, &rs[0], Some(SectionId(3)), 2, false).unwrap();
         s.project.commit(d.ops, "間柱").unwrap();
         let post = s.project.members.iter().find(|m| m.kind == "間柱").unwrap();
         assert_eq!(post.reference, [[4500., 0., 0.], [4500., 0., 3500.]]);
@@ -5179,12 +5187,20 @@ mod tests {
             s.project.commit(vec![op], label).unwrap();
             assert_eq!(regions(&s, View::Plan)[0].state, label);
         }
-        let d = divide(s.project.model(), &r, Some(SectionId(2)), 2, true).unwrap();
-        let result = s.project.commit(d.ops, "小梁");
-        assert!(!s.project.model().slabs.is_empty());
-        if result.is_err() {
-            assert_eq!(s.project.model().beams().count(), 0)
-        }
+        let d = divide(&s.project, &r, Some(SectionId(2)), 2, true).unwrap();
+        assert!(d.text.contains("継承元"));
+        s.project.commit(d.ops, "小梁").unwrap();
+        assert_eq!(s.project.model().slabs.len(), 2);
+        assert!(
+            s.project
+                .model()
+                .slabs
+                .iter()
+                .all(|sl| sl.section() == Some(SectionId(5)))
+        );
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.model().slabs.len(), 1);
+        assert_eq!(s.project.model().beams().count(), 0);
     }
     #[test]
     fn 既存の物件を別名保存してから入力を再度取得する() {

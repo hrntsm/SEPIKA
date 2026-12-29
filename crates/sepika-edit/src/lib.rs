@@ -286,6 +286,16 @@ impl UndoStack {
             .validate_section_uses()
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
 
+        for slab in &candidate.slabs {
+            if matches!(slab.plate.datum, sepika_core::model::SlabDatum::Beam(_))
+                && slab.reference_story.is_some()
+                && slab.vertical_eccentricity_mm.is_some()
+            {
+                candidate
+                    .slab_top_z_mm(slab.id)
+                    .map_err(|e| format!("{rejection_prefix}床板 {} の基準梁　{e}", slab.id.0))?;
+            }
+        }
         let combinations_changed = model.combinations != candidate.combinations;
         Ok(Some((
             candidate,
@@ -494,12 +504,15 @@ macro_rules! id_indexed_delete_insert {
 }
 
 mod axis;
+mod beam_layout;
 mod beam_placement;
+mod edge_profile;
 pub mod grid_member;
 mod load_case;
 mod node_member;
 mod refs;
 mod secondary;
+pub use beam_layout::*;
 pub use beam_placement::*;
 mod column_base;
 pub use column_base::*;

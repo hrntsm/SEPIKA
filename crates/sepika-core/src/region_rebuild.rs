@@ -302,6 +302,7 @@ mod tests {
 
     fn plate(section: Option<SectionId>, loads: Vec<AreaLoad>) -> SlabPlate {
         SlabPlate {
+            datum: Default::default(),
             fixed_reinforcement: None,
             top_reinforcement: None,
             section,

@@ -69,6 +69,7 @@ impl SlabDraft {
         };
         let kind = self.load_kind.trim();
         Ok(sepika_app::model::SlabPlate {
+            datum: Default::default(),
             fixed_reinforcement: None,
             top_reinforcement: None,
             section: self.section,
@@ -780,6 +781,13 @@ fn slab_placements(ui: &mut egui::Ui, app: &mut App) {
         );
         for slab in &app.session.state().model.slabs {
             ui.push_id(("slab_placement", slab.id), |ui| {
+                if !slab.plate.datum.is_fl() {
+                    ui.label(format!(
+                        "床板 ID {}　SL・梁上端基準の高さは新UIで編集してください",
+                        slab.id.0
+                    ));
+                    return;
+                }
                 let mut reference_story = slab.reference_story;
                 let mut eccentricity = slab.vertical_eccentricity_mm;
                 ui.horizontal(|ui| {

@@ -1525,6 +1525,7 @@ mod tests {
             });
         model.rebuild_floor_assignment_regions();
         let plate = SlabPlate {
+            datum: Default::default(),
             fixed_reinforcement: None,
             top_reinforcement: None,
             section: Some(sid),

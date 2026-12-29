@@ -697,6 +697,7 @@ mod tests {
             mk_beam(3, 3, 0),
         ];
         let plate = SlabPlate {
+            datum: Default::default(),
             fixed_reinforcement: None,
             top_reinforcement: None,
             section: None,

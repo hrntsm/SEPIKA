@@ -547,7 +547,8 @@ impl Project {
             plate(
                 format!("S{}", slab.id.0),
                 "床板",
-                slab.boundary_coords(model),
+                slab.surface_coords(model)
+                    .or_else(|| slab.boundary_coords(model)),
                 slab.plate.section,
                 slab.reference_story
                     .or_else(|| slab_stories.get(&slab.id).copied())

@@ -13,7 +13,89 @@ pub struct ResolvedSlabPlacement {
 }
 
 impl Model {
-    /// FLと個別偏心から床板実配置を解決する。欠落・参照切れ・不正値は床板ID付きエラー。
+    /// 指定基準と偏心から床板上面の Z 座標 [mm] を解決する。
+    pub fn slab_top_z_mm(&self, id: SlabId) -> Result<f64, String> {
+        let slab = self.slab(id).ok_or("床板がありません")?;
+        let reference = slab.reference_story.ok_or("基準階: 未入力です")?;
+        let story = self
+            .stories
+            .iter()
+            .find(|s| s.id == reference)
+            .ok_or("基準階: 参照先がありません")?;
+        let base = match slab.plate.datum {
+            SlabDatum::Fl => story.fl_mm().ok_or("FL: 未入力または非有限です")?,
+            SlabDatum::Sl => story.sl_mm().ok_or("SL: 未入力または非有限です")?,
+            SlabDatum::Beam(support) => self.slab_beam_top_mm(id, support)?,
+        };
+        let dz = slab
+            .vertical_eccentricity_mm
+            .filter(|v| v.is_finite())
+            .ok_or("鉛直偏心: 未入力または非有限です")?;
+        let top = base + dz;
+        if !top.is_finite() {
+            return Err("上面・下面Z: 導出座標が非有限です".into());
+        }
+        Ok(top)
+    }
+
+    fn slab_beam_top_mm(&self, id: SlabId, support: SupportMemberId) -> Result<f64, String> {
+        let region = self
+            .slab_assignment_region(id)
+            .ok_or("床板割当領域がありません")?;
+        let (beam, _) = self.slab_contact_placement(support)?;
+        let length = crate::geom::vec3::dist(beam.actual_ends[0], beam.actual_ends[1]);
+        if let SupportMemberId::Primary(member) = support {
+            let profiles = self.resolve_girder_profiles()?;
+            let ends = self.member_end_sections(member);
+            for (side, section) in ends.iter().enumerate() {
+                let rule = profiles.get(&member).and_then(|p| p[side]);
+                let different =
+                    section.is_some_and(|s| Some(s) != self.elements[member.index()].section);
+                let Some(end) = rule else {
+                    if different {
+                        return Err("梁上端基準には端部の断面長さが必要です".into());
+                    }
+                    continue;
+                };
+                let rule = &self.girder_profiles[end.rule];
+                if rule.alignment == ProfileAlignment::Top || (!different && rule.shape.is_none()) {
+                    continue;
+                }
+                if region
+                    .boundary
+                    .iter()
+                    .filter(|e| e.support == support)
+                    .any(|e| {
+                        let [a, b] = e.span;
+                        let offset = if side == 0 { a.min(b) } else { 1. - a.max(b) };
+                        offset * length < end.extent_mm()
+                    })
+                {
+                    return Err("上端揃えでない変断面区間の梁上端を確認できません。FL または SL を指定してください".into());
+                }
+            }
+        }
+        let mut result: Option<f64> = None;
+        for edge in region.boundary.iter().filter(|e| e.support == support) {
+            let [a, b] = edge.span;
+            let (lo, hi) = (a.min(b) * length, a.max(b) * length);
+            let mut cuts = beam.top_surface_breaks_mm()?;
+            cuts.retain(|x| *x > lo && *x < hi);
+            cuts.insert(0, lo);
+            cuts.push(hi);
+            for w in cuts.windows(2) {
+                for z in beam.top_surface_on_interval_mm([w[0], w[1]])? {
+                    if result.is_some_and(|v| (v - z).abs() > 1e-6) {
+                        return Err("支持区間内の梁上端が一定ではありません".into());
+                    }
+                    result.get_or_insert(z);
+                }
+            }
+        }
+        result.ok_or_else(|| "指定した梁が床板を支持していません".into())
+    }
+
+    /// 指定基準と個別偏心から床板実配置を解決する。欠落・参照切れ・不正値は床板ID付きエラー。
     pub fn resolved_slab_placement(&self, id: SlabId) -> Result<ResolvedSlabPlacement, String> {
         let fail = |field: &str, reason: &str| format!("床板 {}: {field}: {reason}", id.0);
         let slab = self
@@ -22,18 +104,9 @@ impl Model {
         let reference_story = slab
             .reference_story
             .ok_or_else(|| fail("基準階", "未入力です"))?;
-        let story = self
-            .stories
-            .iter()
-            .find(|s| s.id == reference_story)
-            .ok_or_else(|| fail("基準階", "参照先がありません"))?;
-        let fl_mm = story
-            .fl_mm()
-            .ok_or_else(|| fail("FL", "未入力または非有限です"))?;
-        let eccentricity_mm = slab
-            .vertical_eccentricity_mm
-            .filter(|v| v.is_finite())
-            .ok_or_else(|| fail("鉛直偏心", "未入力または非有限です"))?;
+        let top_z_mm = self
+            .slab_top_z_mm(id)
+            .map_err(|e| format!("床板 {}: {e}", id.0))?;
         let section_id = slab.section().ok_or_else(|| fail("床断面", "未割当です"))?;
         let section = self
             .sections
@@ -44,7 +117,6 @@ impl Model {
             .thickness
             .filter(|v| v.is_finite() && *v > 0.0)
             .ok_or_else(|| fail("実板厚", "未入力、非有限または0以下です"))?;
-        let top_z_mm = fl_mm + eccentricity_mm;
         let bottom_z_mm = top_z_mm - thickness_mm;
         if !top_z_mm.is_finite() || !bottom_z_mm.is_finite() {
             return Err(fail("上面・下面Z", "導出座標が非有限です"));

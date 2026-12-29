@@ -630,6 +630,7 @@ mod perimeter_tests {
             profile_mm: vec![[1500., depth_mm], [4500., depth_mm]],
         };
         model.edge_slabs.push(EdgeSlab {
+            group: None,
             beam: ElemId(0),
             section: SectionId(2),
             plan: strip(1800.),

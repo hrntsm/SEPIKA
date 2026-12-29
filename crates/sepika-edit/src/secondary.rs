@@ -106,7 +106,7 @@ impl EditCommand for RemoveDetectedPlacementRegions {
     }
 }
 
-fn duplicate_boundary_error(
+pub(crate) fn duplicate_boundary_error(
     model: &Model,
     member: &SecondaryMember,
 ) -> Option<crate::RejectedEdit> {
@@ -799,7 +799,7 @@ impl EditCommand for SetSecondaryMemberEndSupport {
 /// 対象は [`SecondaryMemberEnds::Supported`] の 2 端と [`SecondaryMemberEnds::Cantilever`] の
 /// 支持端で、支持端を持たない [`SecondaryMemberEnds::Detached`] は `false`。片持ちの
 /// 自由端は親領域の内外を判定しない。
-fn support_ends_in_parent(
+pub(crate) fn support_ends_in_parent(
     model: &Model,
     parent: SecondaryParent,
     ends: &SecondaryMemberEnds,
@@ -820,7 +820,7 @@ fn support_ends_in_parent(
 
 /// 安定 ID で二次部材が属する親領域。どの領域にも属さなければ
 /// [`SecondaryParent::Unassigned`]。
-fn secondary_parent_of(model: &Model, id: SecondaryMemberId) -> SecondaryParent {
+pub(crate) fn secondary_parent_of(model: &Model, id: SecondaryMemberId) -> SecondaryParent {
     if let Some(region) = model.floor_region_of_beam(id) {
         return SecondaryParent::Floor(region.id);
     }
@@ -836,7 +836,7 @@ fn secondary_parent_of(model: &Model, id: SecondaryMemberId) -> SecondaryParent 
 
 /// 取付き位置表現が `Model::validate` を通るか。`Detached`（支持未解決）は配置を
 /// 拒否する対象なので常に不適とする。
-fn secondary_ends_ok(model: &Model, candidate: &SecondaryMember) -> bool {
+pub(crate) fn secondary_ends_ok(model: &Model, candidate: &SecondaryMember) -> bool {
     if matches!(candidate.ends, SecondaryMemberEnds::Detached(_)) {
         return false;
     }
@@ -1023,6 +1023,7 @@ enum SecondaryAction {
 /// 割当領域の再構築と孤児版の除去で変化するモデル部分（undo 用）。
 #[derive(Clone)]
 struct SecondarySnapshot {
+    layouts: Vec<sepika_core::model::BeamLayout>,
     weight_assignments: Vec<sepika_core::model::WeightAssignment>,
     secondary_line_weights: Vec<sepika_core::model::SecondaryLineWeight>,
     post_design_inputs: Vec<sepika_core::model::PostDesignInput>,
@@ -1039,6 +1040,7 @@ struct SecondarySnapshot {
 
 fn snapshot_secondary(model: &Model) -> SecondarySnapshot {
     SecondarySnapshot {
+        layouts: model.beam_layouts.clone(),
         weight_assignments: model.weight_settings.assignments.clone(),
         secondary_line_weights: model.secondary_line_weights.clone(),
         post_design_inputs: model.post_design_inputs.clone(),
@@ -1055,6 +1057,7 @@ fn snapshot_secondary(model: &Model) -> SecondarySnapshot {
 }
 
 fn restore_secondary(model: &mut Model, snapshot: SecondarySnapshot) {
+    model.beam_layouts = snapshot.layouts;
     model.weight_settings.assignments = snapshot.weight_assignments;
     model.secondary_line_weights = snapshot.secondary_line_weights;
     model.post_design_inputs = snapshot.post_design_inputs;
@@ -1100,6 +1103,25 @@ fn remove_secondary(model: &mut Model, id: SecondaryMemberId) -> bool {
 }
 
 fn apply_secondary_action(model: &mut Model, action: &SecondaryAction) -> bool {
+    if let SecondaryAction::Delete(id) | SecondaryAction::SetEnds(id, _) = action {
+        if model.slabs.iter().any(|s| {
+            s.plate.datum
+                == sepika_core::model::SlabDatum::Beam(
+                    sepika_core::model::SupportMemberId::Secondary(*id),
+                )
+        }) {
+            return false;
+        }
+        if matches!(action, SecondaryAction::Delete(_))
+            && model.beam_layouts.iter().any(|g| {
+                g.supports()
+                    .any(|s| s == sepika_core::model::SupportMemberId::Secondary(*id))
+            })
+        {
+            return false;
+        }
+        crate::beam_layout::release(model, *id, false);
+    }
     match action {
         SecondaryAction::Place { parent, member } => {
             let id = member.id;

@@ -11,6 +11,7 @@ use crate::editing::attributes::{self, Fields, Property};
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
 use crate::editing::{connections, foundation, loads, weights};
 mod column_base_panel;
+mod floor_panel;
 mod frame_panel;
 mod levels_panel;
 use crate::editing::frame as frame_edit;
@@ -59,6 +60,9 @@ pub(super) enum Command {
     ProfileEnd(usize),
     SpliceSpec(usize),
     EdgeRow(usize),
+    EdgeWhole,
+    EdgeVertex(usize),
+    EdgeDelete(usize),
     NewEdge(usize),
     OpeningMark(usize, usize),
     SpliceOrigin(&'static str),
@@ -71,6 +75,10 @@ pub(super) enum Command {
     FloorPreset(SlabBars),
     Choice(usize),
     Direction(bool),
+    BeamMode(usize),
+    BeamDir(usize),
+    BeamLevel(usize),
+    Sample,
     PostMode(bool),
     PostPreset([bool; 6]),
     Continuous,
@@ -123,6 +131,7 @@ pub(super) struct Editor {
     continuous: bool,
     y_direction: bool,
     frame_post: bool,
+    floors: editing::floors::Form,
     targets: [bool; 4],
     target: usize,
     pub(super) draft: Draft,
@@ -131,12 +140,16 @@ pub(super) struct Editor {
     pub(super) profile_preview: Option<editing::profile::Preview>,
     profile_field: Option<(usize, bool)>,
     edge_row: Option<usize>,
+    edge_vertex: Option<usize>,
+    edge_whole: bool,
     pub(super) repairs: Vec<connections::Repair>,
     fields: Fields,
 }
 impl Editor {
     fn edge_fields(&mut self, form: editing::edge::Form) -> String {
         self.edge_row = form.row;
+        self.edge_whole = false;
+        self.edge_vertex = None;
         self.mode = form.mode;
         self.target = form.continuity;
         self.targets[0] = form.replace;
@@ -302,6 +315,7 @@ impl Editor {
         }
         self.tool.is_some_and(|t| {
             t.line()
+                || t == Tool::Edge && self.edge_vertex.is_some()
                 || t.area()
                 || t == Tool::Loads(loads::Kind::Nodal)
                 || t == Tool::Levels && self.levels.field.picking()
@@ -811,6 +825,43 @@ impl Shell {
                     self.editor.mode = mode;
                 }
             }
+            EdgeVertex(i) => {
+                self.editor.edge_vertex = if self.editor.edge_vertex == Some(i) {
+                    None
+                } else {
+                    Some(i)
+                };
+            }
+            EdgeDelete(i) => {
+                self.command = editing::edge::change_vertex(
+                    &self.state,
+                    self.editor.edge_row,
+                    &self.command,
+                    self.editor.y_direction,
+                    i,
+                    None,
+                )?;
+                self.editor.edge_vertex = None;
+            }
+            EdgeWhole => {
+                let e = &mut self.editor;
+                e.edge_vertex = None;
+                e.edge_whole = !e.edge_whole;
+                if let Some(i) = e.edge_row {
+                    if e.edge_whole {
+                        self.command = format!(
+                            "* {}",
+                            self.command
+                                .split_whitespace()
+                                .skip(1)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        )
+                    } else {
+                        self.command = e.edge_fields(editing::edge::fields(&self.state, Some(i))?)
+                    }
+                }
+            }
             EdgeRow(i) => {
                 self.command = self
                     .editor
@@ -932,6 +983,11 @@ impl Shell {
                 }
                 if matches!(t, Tool::Beam | Tool::Post) {
                     editor.mode = 2
+                }
+                if t == Tool::Beam {
+                    self.command = editor
+                        .floors
+                        .begin(s, &mut editor.mode, &mut editor.section);
                 }
                 if t == Tool::Copy {
                     editor.transfer.from = s.level;
@@ -1067,7 +1123,42 @@ impl Shell {
                 self.command.clear();
                 return Ok("入力点を解除しました".into());
             }
-            Section(id) => self.editor.section = id,
+            BeamMode(i) => {
+                self.editor.floors.action = i;
+                self.command.clear();
+                self.editor.continuous = false;
+                if i == 0 && self.editor.floors.member.is_some() {
+                    self.editor.floors.reference = self
+                        .editor
+                        .floors
+                        .member
+                        .map(sepika_app::model::SupportMemberId::Secondary);
+                    self.editor.floors.direction = 0;
+                }
+            }
+            BeamDir(i) => {
+                self.editor.floors.direction = i;
+                self.editor.floors.vector.clear();
+                self.command.clear();
+            }
+            BeamLevel(i) => {
+                let list = &mut self.editor.floors.levels;
+                if list.contains(&i) {
+                    list.retain(|v| *v != i)
+                } else {
+                    list.push(i)
+                }
+            }
+            Sample => {
+                self.editor.floors.eyedropper = !self.editor.floors.eyedropper;
+                self.editor.floors.sample = None;
+                self.editor.mode = 0;
+            }
+            Section(id) => {
+                self.editor.section = id;
+                self.editor.floors.sample = None;
+                self.editor.floors.eyedropper = false;
+            }
             FloorSpan(basis) => self.editor.fields.slab_span = basis,
             FloorPreset(bars) => {
                 let f = &mut self.editor.fields;
@@ -1078,6 +1169,14 @@ impl Shell {
                 }
             }
             Choice(i) => {
+                if self.editor.tool == Some(Tool::Edge) {
+                    self.editor.edge_whole = false;
+                    self.editor.edge_vertex = None;
+                }
+                if self.editor.tool == Some(Tool::Slab) {
+                    self.editor.floors.eyedropper = false;
+                    self.editor.floors.sample = None;
+                }
                 if self.editor.tool == Some(Tool::Splice) {
                     self.command = editing::splice::fields(&self.state, i)?;
                 }
@@ -1207,8 +1306,14 @@ impl Shell {
                 self.editor.geometry = layout::Form::begin(&self.state, index);
             }
             let e = &self.editor;
-            ensure!(!t.line() && !t.area(), "図面で配置位置を指定してください");
-            let draft = if t == Tool::Geometry {
+            ensure!(
+                !t.line() && (!t.area() || t == Tool::Beam && e.floors.action != 0),
+                "図面で配置位置を指定してください"
+            );
+            let draft = if t == Tool::Beam {
+                e.floors
+                    .beam(&self.state, None, e.section, e.mode, &self.command)?
+            } else if t == Tool::Geometry {
                 match e.geometry.prepare(&self.state, &self.command) {
                     Ok(d) => d,
                     Err(err) => {
@@ -1245,6 +1350,7 @@ impl Shell {
                     &self.state,
                     &editing::edge::Form {
                         row: e.edge_row,
+                        whole: e.edge_whole,
                         mode: e.mode,
                         continuity: e.target,
                         replace: e.targets[0],
@@ -1305,12 +1411,19 @@ impl Shell {
                 bail!("モデルが変わりました。入力を開き直してください");
             }
         }
+        if t == Tool::Beam {
+            ensure!(
+                self.editor.floors.revision == editing::batch::revision(&self.state),
+                "モデルが変わりました。小梁を選び直してください"
+            );
+        }
         let draft = std::mem::take(&mut self.editor.draft);
-        let proceed = self.editor.continuous;
+        let proceed = self.editor.continuous && (t != Tool::Beam || self.editor.floors.action == 0);
         let last = self.editor.end;
         self.editor.reset_draft();
         let result = self.state.project.commit(draft.ops, t.name());
         result?;
+        self.editor.floors.revision = editing::batch::revision(&self.state);
         if t == Tool::Grid {
             let sheet = &self.editor.sheet;
             let (page, filtered, end, pos) =
@@ -1506,6 +1619,24 @@ impl Shell {
             .find(|sh| sh.rect.contains(pos))
             .ok_or_else(|| anyhow!("図面上を指定してください"))?;
         let t = self.editor.tool.unwrap();
+        if t == Tool::Edge
+            && let Some(i) = self.editor.edge_vertex
+        {
+            ensure!(view == View::Plan, "伏図で自由辺を指定してください");
+            let (snap, _) = sheet.drawing_point(&self.state, pos, None)?;
+            let e = &mut self.editor;
+            self.command = editing::edge::change_vertex(
+                &self.state,
+                e.edge_row,
+                &self.command,
+                e.y_direction,
+                i,
+                Some(snap.mm),
+            )?;
+            e.edge_vertex = None;
+            e.reset_draft();
+            return Ok("自由辺を変更しました。形状・荷重を確認してください".into());
+        }
         if t == Tool::Geometry {
             let pick = geometry::pick_at(
                 &self.state,
@@ -1606,6 +1737,31 @@ impl Shell {
             "{}の領域を指定してください",
             if floor { "伏図" } else { "軸組図" }
         );
+        if t == Tool::Beam {
+            let form = &mut self.editor.floors;
+            if form.action < 2 && form.direction == 5 && form.vector.len() < 2 {
+                let (snap, _) = sheet.drawing_point(&self.state, pos, None)?;
+                if let Some(first) = form.vector.first() {
+                    ensure!(
+                        (first[0] - snap.mm[0]).hypot(first[1] - snap.mm[1]) > 1e-6,
+                        "異なる2点を指定してください"
+                    )
+                }
+                form.vector.push(snap.mm);
+                return Ok(if form.vector.len() == 1 {
+                    "方向の2点目を指定してください"
+                } else if form.action == 0 {
+                    "配置範囲を指定してください"
+                } else {
+                    "Enter で変更を確認してください"
+                }
+                .into());
+            }
+            ensure!(
+                form.action == 0,
+                "グループ変更は Enter、新規配置は「新規」を選んでください"
+            );
+        }
         let rs = editing::regions(&self.state, view);
         let matches = rs
             .iter()
@@ -1628,11 +1784,18 @@ impl Shell {
                 let distance = (!self.command.trim().is_empty())
                     .then(|| self.command.trim().parse::<f64>())
                     .transpose()?;
-                editing::divide_members(m, r, e.section, e.mode, false, e.frame_post, distance)?
+                editing::divide_posts(m, r, e.section, e.mode, e.frame_post, distance)?
             } else {
-                editing::divide(m, r, e.section, e.mode, !e.y_direction)?
+                e.draft = Draft::default();
+                e.floors
+                    .beam(&self.state, Some(r), e.section, e.mode, &self.command)?
             };
         } else {
+            if t == Tool::Slab && e.floors.eyedropper {
+                e.section = e.floors.sample(m, r)?;
+                e.reset_draft();
+                return Ok("床板仕様を取得しました。割当先を選択してください".into());
+            }
             let mut areas = e.areas.clone();
             if let Some(i) = areas.iter().position(|&a| a == r.id) {
                 areas.remove(i);
@@ -1646,9 +1809,16 @@ impl Shell {
                     .iter()
                     .find(|r| r.id == *a)
                     .ok_or_else(|| anyhow!("表示領域が変わりました。選び直してください"))?;
-                draft
-                    .ops
-                    .push(editing::plate(m, region, e.section, e.mode)?);
+                if let (RegionId::Floor(id), Some(sample)) = (region.id, &e.floors.sample) {
+                    draft.ops.push(Box::new(sepika_app::edit::ApplySlabSpec {
+                        region: id,
+                        plate: sample.clone(),
+                    }));
+                } else {
+                    draft
+                        .ops
+                        .push(editing::plate(m, region, e.section, e.mode)?);
+                }
                 assigned += usize::from(region.state == "割当済");
                 draft.lines.push(region.points.clone());
             }
@@ -1799,7 +1969,9 @@ impl Controls<'_, '_> {
                 }
                 _ => "既存節点・柱梁途中を指定。配置後のX形は2本を選んで交差部を設定。",
             },
-            Tool::Beam => "伏図で閉じた四辺の床領域を選択。選んだ方向に等分配置します。",
+            Tool::Beam => {
+                "伏図で配置範囲を選択。配置済みの小梁を選んで開始すると等分規則を編集できます。"
+            }
             Tool::Post => "軸組図で上下の支持梁に囲まれた四辺の領域を選択。",
             Tool::Slab => "伏図で床領域を選択。再クリックで除外。版なしと未設定を区別します。",
             Tool::Wall => {
@@ -1893,8 +2065,10 @@ impl Controls<'_, '_> {
                             .iter()
                             .find(|v| Some(v.id) == slab.reference_story)
                             .map_or("基準階未入力", |v| v.name.as_str()),
-                        slab.vertical_eccentricity_mm
-                            .map_or_else(|| "床上面未入力".into(), |mm| format!("FL {mm:+} mm")),
+                        slab.vertical_eccentricity_mm.map_or_else(
+                            || "床上面未入力".into(),
+                            |mm| format!("{} {mm:+} mm", loads::datum_label(slab.plate.datum))
+                        ),
                         loads::usage_label(slab.plate.usage),
                         slab.plate
                             .loads
@@ -1912,7 +2086,18 @@ impl Controls<'_, '_> {
                 }
                 box_ = box_.child(bold("床上面の基準階")).child(stories);
                 match form.floor{
-                    F::Level(_)=>box_=box_.child(tip("床上面の FL からの鉛直偏心（mm）を入力。上向き正、FL と一致する場合は 0。")),
+                    F::Level(_)=>{
+                        use sepika_app::model::SlabDatum;
+                        let mut list=vec![SlabDatum::Fl,SlabDatum::Sl];
+                        if let Some(region)=s.selection.first().and_then(|&i|p.members[i].slab).and_then(|id|model.slab_assignment_region(id)){
+                            for edge in &region.boundary{
+                                let option=SlabDatum::Beam(edge.support);
+                                if !list.contains(&option){list.push(option)}
+                            }
+                        }
+                        box_=box_.child(row().flex_wrap().children(list.into_iter().map(|v|button(&loads::datum_label(v),P::Datum(v),form.datum==v))))
+                            .child(tip("基準から床上面までの偏心（mm）。上向き正、一致する場合は 0。梁は支持区間の上端が一定のものを選択。"));
+                    },
                     F::Usage=>{
                         let mut tabs=row().flex_wrap().child(button("なし",P::Usage(None),form.usage.is_none()));
                         for &(label,u) in loads::USES{
@@ -2037,74 +2222,7 @@ impl Controls<'_, '_> {
             box_ = box_.child(tip(input));
         }
         if t == Tool::Edge {
-            if e.edge_row.is_none() {
-                for (i, r) in p.model().edge_slabs.iter().enumerate() {
-                    if r.supports().any(|id| {
-                        s.selection
-                            .iter()
-                            .any(|&k| p.members[k].element == Some(id.index()))
-                    }) {
-                        box_ = box_.child(
-                            btn(
-                                &format!("CS{} {}を編集", i + 1, r.name()),
-                                EdgeRow(i),
-                                false,
-                            )
-                            .w_full(),
-                        );
-                    }
-                }
-            }
-            box_ = box_
-                .child(bold(e.edge_row.map_or_else(
-                    || "新規配置".into(),
-                    |i| format!("CS{} を編集", i + 1),
-                )))
-                .child(choices(&["片持ち", "バルコニー", "出隅"]));
-            if e.mode == 2 {
-                let ids = if let Some(row) = e.edge_row {
-                    p.model().edge_slabs[row]
-                        .supports()
-                        .map(|id| id.0.to_string())
-                        .collect::<Vec<_>>()
-                } else {
-                    s.selection
-                        .iter()
-                        .filter_map(|&k| p.members[k].element.map(|id| id.to_string()))
-                        .collect()
-                };
-                box_ = box_.child(tip(&format!(
-                    "共有節点からの支持長 mm　#{} の順　例 3000,2000",
-                    ids.join(" → #")
-                )));
-            } else {
-                box_ = box_
-                    .child(bold("i 端から j 端を見た張出し側"))
-                    .child(
-                        row()
-                            .child(btn("左", Direction(true), e.y_direction).flex_1())
-                            .child(btn("右", Direction(false), !e.y_direction).flex_1()),
-                    )
-                    .child(tip(
-                        "出 mm または i端からの距離:出　例 0:1500,3000:1900,6000:1500",
-                    ));
-            }
-            let continuity = ["自動", "連続", "非連続"]
-                .into_iter()
-                .enumerate()
-                .map(|(i, text)| btn(text, Target(i), e.target == i).flex_1());
-            let example = if e.mode == 2 { "3000,2000" } else { "1800" };
-            box_ = box_
-                .child(tip("仕上げ・大梁用積載・地震用積載は kN/m²。先端は kN/m または立上り幅×高さ mm（床と同材）"))
-                .child(tip(&format!("例 {example} 0.6 1.8 0.6 120x900")))
-                .child(tip(input))
-                .child(btn("入力を消去", Clear, false))
-                .child(bold("内側床板の連続"))
-                .child(row().children(continuity))
-                .child(btn("重複区間の外周スラブを置換", Toggle(0), e.targets[0]).w_full());
-            if e.edge_row.is_some() {
-                box_ = box_.child(btn("この床板を解除", RemoveSetting, input == "clear"));
-            }
+            box_ = box_.child(self.floor_fields(t, input));
         }
         if t == Tool::Splice {
             if e.mode != editing::splice::GROUP {
@@ -2426,7 +2544,21 @@ impl Controls<'_, '_> {
               .child(tip("見本断面は鋼材、S1（Fc21・150 mm）、EW1（Fc21・180 mm、縦横 SD295 D10@200 単筋）です。"));
         }
         if matches!(t, Tool::Slab | Tool::Wall) {
-            box_ = box_.child(choices(&["割当", "版なし", "未設定"]))
+            box_ = box_.child(choices(&["割当", "版なし", "未設定"]));
+            if t == Tool::Slab {
+                box_ = box_.child(btn("スポイト", Sample, e.floors.eyedropper));
+                if e.floors.eyedropper {
+                    box_ = box_.child(tip("取得元の床板を選択"))
+                }
+                if let Some(p) = &e.floors.sample {
+                    box_ = box_.child(tip(&format!(
+                        "取得済　{}　仕上げ {} kN/m²　{}　高さ・配筋は複写しません",
+                        loads::usage_label(p.usage),
+                        p.finish_intensity() * 1e3,
+                        editing::floors::distribution(p)
+                    )));
+                }
+            }
         }
         if matches!(t, Tool::Ends | Tool::Offset | Tool::Profile) {
             box_ = box_.child(choices(&["i 端", "j 端", "両端"]));
@@ -2550,20 +2682,7 @@ impl Controls<'_, '_> {
                 (2..=5).map(|n| btn(&format!("1/{n}"), Choice(n), e.mode == n).flex_1()),
             ));
             if t == Tool::Beam {
-                box_ = box_.child(tip(
-                    "配置後の高力ボルト入力　bolts 符号 種類 径 摩擦面数 片端本数",
-                ));
-                box_ = box_.child(
-                    row()
-                        .my(px(6.))
-                        .child("架ける方向")
-                        .child(spacer())
-                        .child(
-                            btn("X", Direction(false), !e.y_direction)
-                                .when(!e.y_direction, |d| d.opacity(0.9)),
-                        )
-                        .child(btn("Y", Direction(true), e.y_direction)),
-                )
+                box_ = box_.child(self.floor_fields(t, input));
             }
         }
         if t == Tool::Copy {

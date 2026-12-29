@@ -144,9 +144,25 @@ pub struct SlabStraightBar {
     pub bond_yield_strength_n_mm2: Option<f64>,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SlabDatum {
+    #[default]
+    Fl,
+    Sl,
+    Beam(SupportMemberId),
+}
+
+impl SlabDatum {
+    pub fn is_fl(&self) -> bool {
+        *self == Self::Fl
+    }
+}
+
 /// 床板の版（仕様）。
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SlabPlate {
+    #[serde(default, skip_serializing_if = "SlabDatum::is_fl")]
+    pub datum: SlabDatum,
     /// 周辺固定を指定しない場合は未検定。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_reinforcement: Option<FixedSlabReinforcement>,
@@ -199,7 +215,7 @@ pub struct Slab {
     pub plate: SlabPlate,
     /// 床上面の基準階。未入力は未解決。
     pub reference_story: Option<StoryId>,
-    /// 階FLから床上面への鉛直差 `[mm]`。上向き正、未入力と0を区別する。
+    /// 指定基準から床上面への鉛直差 `[mm]`。上向き正、未入力と0を区別する。
     pub vertical_eccentricity_mm: Option<f64>,
 }
 
@@ -883,6 +899,7 @@ mod tests {
         let slab = Slab {
             id: crate::ids::SlabId(0),
             plate: SlabPlate {
+                datum: Default::default(),
                 fixed_reinforcement: None,
                 top_reinforcement: None,
                 section: None,

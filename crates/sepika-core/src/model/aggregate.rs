@@ -271,6 +271,8 @@ pub struct Model {
     pub brace_joints: Vec<BraceJoints>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edge_slabs: Vec<EdgeSlab>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beam_layouts: Vec<BeamLayout>,
     /// RC柱・大梁の主筋打切り長さの明示指定 [mm]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_member_cutoffs: Vec<RcMemberCutoff>,
@@ -491,6 +493,39 @@ impl Model {
         }
         use crate::error::CoreError;
 
+        for slab in &self.slabs {
+            if let SlabDatum::Beam(support) = slab.plate.datum {
+                if self
+                    .slab_assignment_region(slab.id)
+                    .is_none_or(|r| !r.boundary.iter().any(|e| e.support == support))
+                {
+                    return Err(CoreError::DanglingRef(format!(
+                        "床板 {} の基準梁が支持辺にありません",
+                        slab.id.0
+                    )));
+                }
+            }
+        }
+        let mut grouped = std::collections::HashSet::new();
+        for layout in &self.beam_layouts {
+            if !(1..=11).contains(&layout.slots.len())
+                || layout.slots.iter().all(Option::is_none)
+                || layout.boundary.len() < 3
+                || layout
+                    .supports()
+                    .any(|s| self.support_member_axis(s).is_none())
+                || layout.slots.iter().flatten().any(|&id| {
+                    !grouped.insert(id)
+                        || self
+                            .secondary_member(id)
+                            .is_none_or(|b| b.kind != SecondaryMemberKind::Beam)
+                })
+            {
+                return Err(CoreError::DanglingRef(
+                    "小梁の等分グループの位置または支持先".into(),
+                ));
+            }
+        }
         for slab in &self.edge_slabs {
             if self.section(slab.section).is_none()
                 || slab.supports().any(|id| self.element(id).is_none())
@@ -1322,6 +1357,10 @@ impl Model {
     /// 通り芯・保存波形設定を除いた計算入力照合用モデルを返す。
     pub fn calculation_model(&self) -> Self {
         let mut model = self.clone();
+        model.beam_layouts.clear();
+        for edge in &mut model.edge_slabs {
+            edge.group = None;
+        }
         for sm in model
             .unassigned_beams
             .iter_mut()
@@ -1424,6 +1463,7 @@ impl Model {
             && self.layout_rules == other.layout_rules
             && self.frame_connections == other.frame_connections
             && self.edge_slabs == other.edge_slabs
+            && self.beam_layouts == other.beam_layouts
             && self.section_splices == other.section_splices
             && self.rc_member_cutoffs == other.rc_member_cutoffs
             && self.elastic_members == other.elastic_members
@@ -1743,6 +1783,23 @@ impl Model {
         for link in &mut self.story_links {
             f(&mut link.source);
             f(&mut link.target);
+        }
+        for slab in &mut self.slabs {
+            if let SlabDatum::Beam(SupportMemberId::Primary(id)) = &mut slab.plate.datum {
+                f(id)
+            }
+        }
+        for layout in &mut self.beam_layouts {
+            for edge in &mut layout.boundary {
+                if let SupportMemberId::Primary(id) = &mut edge.support {
+                    f(id);
+                }
+            }
+            if let BeamDirection::Parallel(SupportMemberId::Primary(id))
+            | BeamDirection::Perpendicular(SupportMemberId::Primary(id)) = &mut layout.direction
+            {
+                f(id);
+            }
         }
         for slab in &mut self.edge_slabs {
             f(&mut slab.beam);
