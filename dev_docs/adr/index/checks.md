@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0352](../0352-approved-main-rebar.md) | 大臣認定主筋の長期・短期の許容応力度とRC梁・柱のQD1 | — |
 | [0259](../0259-combination-checks.md) | 一括検定の対象と支配組合せの集約。結果の保持・照合と設計案比較は後続へ | [0261](../0261-design-execution.md)、[0260](../0260-single-project-model.md) |
 | [0199](../0199-explicit-section-force-availability.md) | 通常の断面検定は有限な断面力と理由付きの欠落を区別する | — |
 | [0198](../0198-section-check-point-load-sides.md) | 集中荷重点と一致する検定断面では断面力が存在する各側を検定する（変更部分：主架構での切断側の採用単位） | [0262](../0262-section-selection-and-reuse.md) |
