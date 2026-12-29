@@ -35,6 +35,11 @@
 - 4-3、4-4 は[詳細編集](../../crates/sepika-desktop/src/ui/build/sections_panel.rs)と[形状別入力](../../crates/sepika-desktop/src/editing/sections/shape.rs)を分けた。図面形式と詳細編集は[共通の断面図](../../crates/sepika-desktop/src/ui/section_figure.rs)を使う。補強筋は指定内容を欄に表示し、図は主筋までとする。
 - 4-5 は[断面の試験](../../crates/sepika-desktop/src/editing/sections/tests.rs)で、3階の17本、共有先と通り側の端部、材料、保存・取消と再計算を照合する。実際のウィンドウ配置と描画の目視確認は別に行う。
 
+### 責務と確認範囲
+
+- 断面の登録・変更は[編集コマンド](../../crates/sepika-edit/src/section_material/section.rs)で形状・配筋の成立を確認する。符号と階の重複、材料の再適用と割当の確認を共通化した。入力画面を経由しない登録・更新でも、主筋が納まらないときは変更を拒否する。
+- [アプリケーションの変更確認](../../crates/sepika-app/src/app/actions/mod.rs)で、階別の分離を含む一連の操作を仮適用し、断面用途と接続条件を確認する。簡易寸法変更と詳細編集は[対象の表示と確認](../../crates/sepika-desktop/src/editing/sections.rs)を共用する。選択階と共有先のそれぞれについて、両画面で対象部材・確定後の断面・割当が一致することを試験する。
+
 ## 実装時に参照する処理
 
 | 対象 | 既存の処理と確認事項 |
