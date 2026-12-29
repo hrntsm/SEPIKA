@@ -186,20 +186,39 @@ impl Controls<'_, '_> {
         }
         p = p
             .child(levels)
-            .child("柱・大梁の配置と断面定義は維持します。");
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(btn("既存へ反映", Build::CopyPlacement(false), !f.placement))
+                    .child(btn("配置を複製", Build::CopyPlacement(true), f.placement)),
+            )
+            .child(if f.placement {
+                "空きに節点・主架構を新設。階全体では壁版も対象。新設材の断面は下で選択します。"
+            } else {
+                "柱・大梁の配置と断面定義は維持します。"
+            });
         for (k, label) in edit::ITEMS.iter().enumerate() {
             p = p.child(bold(*label).mt(px(6.))).child(
                 row().flex_wrap().children(
-                    ["対象外", "空きだけ", "値を更新", "元に揃える"]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, name)| {
-                            btn(name, Build::CopyMode(k, i), f.modes[k] == edit::MODES[i])
-                        }),
+                    [
+                        "対象外",
+                        "空きだけ",
+                        "値を更新",
+                        "元に揃える",
+                        "連動・再連動",
+                        "個別にする",
+                    ]
+                    .into_iter()
+                    .take(if k < 3 { 6 } else { 4 })
+                    .enumerate()
+                    .map(|(i, name)| {
+                        btn(name, Build::CopyMode(k, i), f.modes[k] == edit::MODES[i])
+                    }),
                 ),
             );
         }
-        p.child("選択範囲では主架構の断面・回転・部材荷重が対象。床板は領域の対応が必要です。")
+        p.child("連動は主架構の断面割当・個別回転・部材荷重が対象です。元に揃えた後、先で変更した項目だけ個別になります。")
+        .child("床板・二次部材の配置は階全体で指定してください。")
     }
     pub(super) fn grid_fields(&self) -> Div {
         let f = &self.editor.sheet;

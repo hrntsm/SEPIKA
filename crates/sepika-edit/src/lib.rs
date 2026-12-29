@@ -242,6 +242,11 @@ impl UndoStack {
         }
         let inverse = node_member::prune_unused_attachments(model, &mut candidate, inverse)
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        let inverse = if matches!(request, EditRequest::New) {
+            story_copy::follow_story_links(model, &mut candidate, inverse)?
+        } else {
+            inverse
+        };
         candidate
             .validate_assignment_region_identity()
             .map_err(|reason| format!("{identity_prefix}{reason}"))?;

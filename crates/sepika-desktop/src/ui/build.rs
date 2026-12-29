@@ -26,6 +26,7 @@ pub(super) enum Command {
     CopyMode(usize, usize),
     CopyTo(usize),
     CopyScoped(bool),
+    CopyPlacement(bool),
     LocateCopy(usize),
     Grid(editing::batch::Pick),
     Load(loads::Pick),
@@ -716,6 +717,7 @@ impl Shell {
                     self.editor.transfer.to.remove(&i);
                 }
             }
+            CopyPlacement(enabled) => self.editor.transfer.placement = enabled,
             CopyScoped(scoped) => self.editor.transfer.scoped = scoped,
             LocateCopy(i) => {
                 let detail = &self.editor.transfer.details[i];
@@ -1537,7 +1539,9 @@ impl Controls<'_, '_> {
             Tool::Offset => "コマンド欄に X,Y,Z 偏心量を mm で入力。現在値を置き換えます。",
             Tool::Delete => "対象と支持関係を確認してください。削除は一度の Undo で戻せます。",
             Tool::Move => "既存節点と移動先を指定。接続する部材も移動します。",
-            Tool::Copy => "複製先と項目ごとの方式を選びます。元に揃えると解除・削除も行います。",
+            Tool::Copy => {
+                "「元に揃える」「連動」は解除・削除を含みます。確定前に変更一覧を確認してください。"
+            }
             Tool::Grid => "セルを選択し、F2 または直接入力。Shift で範囲選択。Enter で確認・確定。",
         };
         box_ = box_

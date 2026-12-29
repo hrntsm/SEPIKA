@@ -1035,6 +1035,24 @@ impl Controls<'_, '_> {
             if m.slab.is_some() {
                 attrs.push(Transfer)
             }
+            if let Some(i) = m.element {
+                let model = p.model();
+                for link in model.story_links.iter().filter(|l| l.target.index() == i) {
+                    let floor = p
+                        .members
+                        .iter()
+                        .find(|v| v.element == Some(link.source.index()))
+                        .and_then(|v| v.story)
+                        .map_or("階未定", |id| p.level(id.index()));
+                    box_ = box_.child(div().text_size(px(12.)).child(format!(
+                        "{}　{}（基準 {} #{}）",
+                        link.item.label(),
+                        if link.active { "連動中" } else { "個別" },
+                        floor,
+                        link.source.0
+                    )));
+                }
+            }
             if m.element.is_some() && m.reference.len() == 2 {
                 attrs.extend([Support(0), Support(1)]);
                 if matches!(m.kind, "柱" | "大梁") {

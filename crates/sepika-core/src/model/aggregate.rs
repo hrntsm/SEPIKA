@@ -130,9 +130,38 @@ pub struct ElemAttrs {
     pub damper_weight: Vec<(usize, f64)>,
 }
 
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub enum StoryLinkItem {
+    Section,
+    Rotations,
+    MemberLoads,
+}
+
+impl StoryLinkItem {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Section => "断面割当",
+            Self::Rotations => "材端の個別回転",
+            Self::MemberLoads => "手入力部材荷重",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoryLink {
+    pub source: ElemId,
+    pub target: ElemId,
+    pub item: StoryLinkItem,
+    pub active: bool,
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub story_links: Vec<StoryLink>,
     /// 建物部材の取付条件。解析用の区間と交差節点は保存しない。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frame_connections: Vec<FrameConnection>,
@@ -420,6 +449,25 @@ impl Model {
     /// 壁属性の参照先は壁要素に限る。二次部材 ID と荷重ケース番号は一意性だけを要求する。
     /// 未割当 `None`・断面用途・幾何・入力完成度は検査しない。
     pub fn validate_reference_ids(&self) -> Result<(), crate::error::CoreError> {
+        let mut targets = std::collections::HashSet::new();
+        let sources: std::collections::HashSet<_> = self
+            .story_links
+            .iter()
+            .filter(|l| l.active)
+            .map(|l| (l.source, l.item))
+            .collect();
+        for link in &self.story_links {
+            if link.source == link.target
+                || link.source.index() >= self.elements.len()
+                || link.target.index() >= self.elements.len()
+                || !targets.insert((link.target, link.item))
+                || (link.active && sources.contains(&(link.target, link.item)))
+            {
+                return Err(crate::error::CoreError::InvalidInput(
+                    "基準階の部材参照・重複・多段連動を確認してください".into(),
+                ));
+            }
+        }
         self.validate_member_settings()
             .map_err(crate::error::CoreError::InvalidInput)?;
         for row in &self.wall_layouts {
@@ -1299,6 +1347,7 @@ impl Model {
         for slab in &mut model.slabs {
             slab.plate.top_reinforcement = None;
         }
+        model.story_links.clear();
         model.vibration_cases.clear();
         model.material_plan = MaterialPlan::default();
         model.section_splices.clear();
@@ -1360,6 +1409,7 @@ impl Model {
             && self.member_bases == other.member_bases
             && self.member_splices == other.member_splices
             && self.brace_joints == other.brace_joints
+            && self.story_links == other.story_links
             && self.frame_connections == other.frame_connections
             && self.edge_slabs == other.edge_slabs
             && self.section_splices == other.section_splices
@@ -1666,6 +1716,10 @@ impl Model {
     /// モデル内の全ての `ElemId` 参照（要素自身の ID・部材荷重・部材別重量・側テーブル属性・
     /// 二次部材の主架構アンカー）へ `f` を適用する（[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_elem_ids(&mut self, mut f: impl FnMut(&mut ElemId)) {
+        for link in &mut self.story_links {
+            f(&mut link.source);
+            f(&mut link.target);
+        }
         for slab in &mut self.edge_slabs {
             f(&mut slab.beam);
             if let EdgePlan::Corner { other, .. } = &mut slab.plan {

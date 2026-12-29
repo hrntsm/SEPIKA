@@ -32,6 +32,7 @@ use sepika_core::model::{
 /// 再構築が変更しうる派生データ（床領域・壁領域・割当領域・版）を退避する。
 #[derive(Clone)]
 struct AssignmentTopology {
+    links: Vec<sepika_core::model::StoryLink>,
     connections: Vec<FrameConnection>,
     irregularity: sepika_core::model::IrregularitySettings,
     floor_regions: Vec<FloorRegion>,
@@ -47,6 +48,7 @@ struct AssignmentTopology {
 impl AssignmentTopology {
     fn capture(model: &Model) -> Self {
         Self {
+            links: model.story_links.clone(),
             connections: model.frame_connections.clone(),
             floor_regions: model.floor_regions.clone(),
             irregularity: model.stress_cfg.irregularity.clone(),
@@ -61,6 +63,7 @@ impl AssignmentTopology {
     }
 
     fn restore(self, model: &mut Model) {
+        model.story_links = self.links;
         model.frame_connections = self.connections;
         model.floor_regions = self.floor_regions;
         model.stress_cfg.irregularity = self.irregularity;
@@ -837,6 +840,9 @@ impl EditCommand for DeleteMember {
             ));
         }
         let removed = model.elements.remove(idx);
+        model
+            .story_links
+            .retain(|l| l.source != self.id && l.target != self.id);
         model.frame_connections.retain(|c| {
             !matches!(c,FrameConnection::Post{member,..} if *member==self.id) && !matches!(
                 c,FrameConnection::Crossing{members,..} | FrameConnection::BracePair{members,..} if members.contains(&self.id)

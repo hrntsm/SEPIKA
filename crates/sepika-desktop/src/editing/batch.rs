@@ -11,11 +11,13 @@ pub const ITEMS: [&str; 5] = [
     "床板の配置",
     "小梁・間柱の配置",
 ];
-pub const MODES: [CopyMode; 4] = [
+pub const MODES: [CopyMode; 6] = [
     CopyMode::Off,
     CopyMode::Empty,
     CopyMode::Update,
     CopyMode::Mirror,
+    CopyMode::Link,
+    CopyMode::Independent,
 ];
 
 pub fn revision(s: &State) -> u64 {
@@ -28,6 +30,7 @@ pub struct Transfer {
     pub focus: usize,
     pub to: BTreeSet<usize>,
     pub modes: [CopyMode; 5],
+    pub placement: bool,
     pub scoped: bool,
     pub details: Vec<CopyDetail>,
     pub revision: u64,
@@ -52,7 +55,7 @@ impl Transfer {
             .id;
         ensure!(!self.to.is_empty(), "複製先を選んでください");
         ensure!(
-            self.modes.iter().any(|v| *v != CopyMode::Off),
+            self.placement || self.modes.iter().any(|v| *v != CopyMode::Off),
             "反映する項目を選んでください"
         );
         let [sections, ends, loads, slabs, secondary] = self.modes;
@@ -78,50 +81,52 @@ impl Transfer {
             !self.scoped || !members.is_empty(),
             "複製元の主架構部材を選んでください"
         );
-        let mut d = Draft::default();
-        let mut messages = Vec::new();
-        let mut destinations = Vec::new();
-        for &i in &self.to {
-            let story = &m.stories[i];
-            let mut op = StoryTransfer::new(from, vec![story.id], modes);
-            if self.scoped {
-                op = op.only_members(members.iter().copied());
-            }
-            let report = op.preview(m);
-            if let Some(reason) = report.rejection {
-                bail!("{}　{reason}", story.name);
-            }
-            let mut text = format!("{}　{}", story.name, report.summary());
-            if !report.mismatched_sections.is_empty() {
-                text.push_str(&format!(
-                    "　先の断面を維持 {}",
-                    report.mismatched_sections.join("・")
-                ));
-            }
-            if report.changed() {
-                destinations.push(story.id);
-            }
-            self.details.extend(report.details);
-            messages.push(text);
-        }
-        ensure!(
-            !destinations.is_empty(),
-            "変更なし　{}",
-            messages.join(" ／ ")
-        );
-        let mut op = StoryTransfer::new(from, destinations, modes);
+        let destinations = self
+            .to
+            .iter()
+            .map(|&i| {
+                m.stories
+                    .get(i)
+                    .map(|s| s.id)
+                    .ok_or_else(|| anyhow!("複製先を選び直してください"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut op = StoryTransfer::new(from, destinations, modes).with_placement(self.placement);
         if self.scoped {
             op = op.only_members(members);
         }
-        if self.to.len() > 1 {
-            let combined = op.preview(m);
-            if let Some(reason) = combined.rejection {
-                bail!("{reason}");
-            }
-            self.details = combined.details;
+        let report = op.preview(m);
+        if let Some(reason) = report.rejection {
+            bail!("{reason}");
         }
+        let mut text = report.summary();
+        if !report.mismatched_sections.is_empty() {
+            text.push_str(&format!(
+                "　先の断面を維持 {}",
+                report.mismatched_sections.join("・")
+            ));
+        }
+        let changed = report.changed();
+        let mut counts = BTreeMap::new();
+        for row in &report.details {
+            *counts.entry(row.story.index()).or_insert(0usize) += 1;
+        }
+        self.details = report.details;
+        ensure!(changed, "変更なし　{text}");
+        let mut d = Draft::default();
         d.ops.push(Box::new(op));
-        d.text = messages.join("\n");
+        d.text = format!(
+            "{}\n{text}",
+            self.to
+                .iter()
+                .map(|i| format!(
+                    "{}　確認 {} 行",
+                    m.stories[*i].name,
+                    counts.get(i).copied().unwrap_or(0)
+                ))
+                .collect::<Vec<_>>()
+                .join(" ／ ")
+        );
         Ok(d)
     }
 }
@@ -984,6 +989,59 @@ mod tests {
         assert_eq!(f.value(&s.project, 0, 0), "SN400");
         s.project.history(false).unwrap();
         assert_eq!(f.value(&s.project, 0, 0), "標準");
+    }
+
+    #[test]
+    fn 連動中と個別の状態を保存し再読込後も基準階の変更を反映する() {
+        let mut s = State::default();
+        let index = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.kind == "大梁" && m.story == Some(StoryId(1)))
+            .unwrap();
+        s.select([index], Selection::Replace);
+        let mut f = Transfer {
+            from: 1,
+            to: BTreeSet::from([2, 3]),
+            scoped: true,
+            ..Default::default()
+        };
+        f.modes[1] = CopyMode::Link;
+        let d = f.prepare(&s).unwrap();
+        assert_eq!(s.project.model().story_links.len(), 0);
+        s.project.commit(d.ops, "基準階").unwrap();
+        let links = &s.project.model().story_links;
+        assert_eq!(links.len(), 2);
+        let (a, b, c) = (links[0].source, links[0].target, links[1].target);
+        let change = |p: &mut Project, id| {
+            let mut list = p.model().elastic_members.clone();
+            let mut e = p.model().elastic_member(id);
+            e.rotations[0][2] = Some(EndCondition::Pinned);
+            list.retain(|row| row.elem != id);
+            list.push(e);
+            p.commit(vec![Box::new(SetElasticMembers(list))], "回転条件")
+                .unwrap();
+        };
+        change(&mut s.project, b);
+        let path =
+            std::env::temp_dir().join(format!("sepika-story-links-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let mut p = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(p.model().story_links, s.project.model().story_links);
+        assert!(!p.model().story_links[0].active && p.model().story_links[1].active);
+        change(&mut p, a);
+        assert_eq!(
+            p.model().elastic_member(c).rotations[0][2],
+            Some(EndCondition::Pinned)
+        );
+        p.history(false).unwrap();
+        assert_eq!(p.model().elastic_member(c).rotations[0][2], None);
+        assert_eq!(
+            p.model().elastic_member(b).rotations[0][2],
+            Some(EndCondition::Pinned)
+        );
     }
 
     #[test]
