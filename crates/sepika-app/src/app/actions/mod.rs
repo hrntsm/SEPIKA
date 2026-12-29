@@ -175,7 +175,7 @@ impl App {
         Ok(preview)
     }
 
-    /// 表入力では全行の参照と、節点移動後の局所座標も検査する。
+    /// 表入力では材料の保護と入力値、全行の参照、節点移動後の局所座標を検査する。
     pub fn preview_table_edits(
         &self,
         ops: Vec<Box<dyn sepika_edit::EditCommand>>,
@@ -186,6 +186,7 @@ impl App {
             .model
             .validate_reference_ids()
             .map_err(|e| e.to_string())?;
+        sepika_edit::validate_table_material_changes(&self.core.model, &preview.model)?;
         if coordinates_changed {
             preview.model.validate_local_frames()?;
         }

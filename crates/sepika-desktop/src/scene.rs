@@ -232,23 +232,27 @@ impl Projection {
     }
 }
 pub fn focus_selection(s: &mut State, view: View, rect: Rect) {
+    let points: Vec<_> = s
+        .selection
+        .iter()
+        .map(|&i| &s.project.members[i])
+        .filter(|member| s.visible(member, view))
+        .flat_map(|m| m.reference.iter().chain(&m.actual).copied())
+        .collect();
+    focus_points(s, view, rect, &points);
+}
+pub fn focus_points(s: &mut State, view: View, rect: Rect, points: &[Coord]) {
     let mut key = Key::new(s, view, rect, 0);
     key.camera.pan = [0.; 2];
     key.camera.zoom_log = 0.;
     let projection = Projection::new(s, &key);
     let mut min = [f32::INFINITY; 2];
     let mut max = [f32::NEG_INFINITY; 2];
-    for &i in &s.selection {
-        let member = &s.project.members[i];
-        if !s.visible(member, view) {
-            continue;
-        }
-        for &p in member.reference.iter().chain(&member.actual) {
-            let xy = projection.map(p);
-            for k in 0..2 {
-                min[k] = min[k].min(xy[k]);
-                max[k] = max[k].max(xy[k]);
-            }
+    for &p in points {
+        let xy = projection.map(p);
+        for k in 0..2 {
+            min[k] = min[k].min(xy[k]);
+            max[k] = max[k].max(xy[k]);
         }
     }
     if !min[0].is_finite() {

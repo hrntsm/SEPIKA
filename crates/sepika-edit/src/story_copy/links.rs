@@ -69,7 +69,8 @@ pub(super) fn configure(
                     format!("#{}", e.id.0),
                     "保留".into(),
                     "連動先なし・重複",
-                );
+                )
+                .notice = CopyNotice::Held;
                 r.skipped += 1;
                 continue;
             };
@@ -87,7 +88,8 @@ pub(super) fn configure(
                     format!("#{}", e.id.0),
                     "保留".into(),
                     "種別・端順・局所軸・間柱拘束を確認",
-                );
+                )
+                .notice = CopyNotice::Held;
                 r.skipped += 1;
                 continue;
             }

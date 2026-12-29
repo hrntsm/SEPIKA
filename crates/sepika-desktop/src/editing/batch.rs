@@ -3,13 +3,19 @@ use sepika_app::grid::{self, CellRef, GridState};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod keyed;
+mod properties;
 
-pub const ITEMS: [&str; 5] = [
+pub const ITEMS: [&str; 10] = [
     "断面割当",
     "材端の個別回転",
     "手入力荷重",
     "床板の配置",
     "小梁・間柱の配置",
+    "断面寸法",
+    "配筋",
+    "材料",
+    "基本の材端条件",
+    "剛域長",
 ];
 pub const MODES: [CopyMode; 6] = [
     CopyMode::Off,
@@ -29,13 +35,106 @@ pub struct Transfer {
     pub from: usize,
     pub focus: usize,
     pub to: BTreeSet<usize>,
-    pub modes: [CopyMode; 5],
+    pub modes: [CopyMode; 10],
+    pub shared: usize,
+    pub symbol: String,
     pub placement: bool,
     pub scoped: bool,
     pub details: Vec<CopyDetail>,
+    pub highlighted: Option<usize>,
+    pub expected_target: Option<ElemId>,
     pub revision: u64,
 }
 impl Transfer {
+    pub fn link_rows(&self, s: &State) -> Vec<(usize, String)> {
+        let m = s.project.model();
+        let selected: HashSet<_> = s
+            .selection
+            .iter()
+            .filter_map(|&i| s.project.members.get(i)?.element)
+            .collect();
+        if m.story_links.is_empty() {
+            return Vec::new();
+        }
+        let stories = m.node_stories();
+        m.story_links
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let a = m
+                    .input_member_story(m.element(l.source)?, &stories)?
+                    .index();
+                let b = m
+                    .input_member_story(m.element(l.target)?, &stories)?
+                    .index();
+                if selected.is_empty() {
+                    if a != self.from || (!self.to.is_empty() && !self.to.contains(&b)) {
+                        return None;
+                    }
+                } else if !selected.contains(&l.source.index())
+                    && !selected.contains(&l.target.index())
+                {
+                    return None;
+                }
+                Some((
+                    i,
+                    format!(
+                        "{} #{} → {} #{}　{}　{}",
+                        s.project.level(a),
+                        l.source.0,
+                        s.project.level(b),
+                        l.target.0,
+                        l.item.label(),
+                        if l.active { "連動中" } else { "個別" }
+                    ),
+                ))
+            })
+            .collect()
+    }
+
+    pub fn pick_link(&mut self, s: &mut State, i: usize) -> Result<()> {
+        use sepika_app::model::StoryLinkItem;
+        let m = s.project.model();
+        let link = *m
+            .story_links
+            .get(i)
+            .ok_or_else(|| anyhow!("連動関係を選び直してください"))?;
+        let stories = m.node_stories();
+        let level = |id| {
+            m.element(id)
+                .and_then(|e| m.input_member_story(e, &stories))
+                .map(|st| st.index())
+                .ok_or_else(|| anyhow!("部材の所属階を確認してください"))
+        };
+        let from = level(link.source)?;
+        let to = level(link.target)?;
+        let j = s
+            .project
+            .members
+            .iter()
+            .position(|v| v.element == Some(link.source.index()))
+            .ok_or_else(|| anyhow!("基準階の部材を確認してください"))?;
+        *self = Self {
+            from,
+            focus: to,
+            to: BTreeSet::from([to]),
+            scoped: true,
+            expected_target: Some(link.target),
+            ..Default::default()
+        };
+        let k = match link.item {
+            StoryLinkItem::Section => 0,
+            StoryLinkItem::Rotations => 1,
+            StoryLinkItem::MemberLoads => 2,
+        };
+        self.modes[k] = if link.active {
+            CopyMode::Independent
+        } else {
+            CopyMode::Link
+        };
+        s.select([j], crate::state::Selection::Replace);
+        Ok(())
+    }
     pub fn comparison(&self) -> Option<[usize; 2]> {
         let target = if self.to.contains(&self.focus) {
             self.focus
@@ -47,6 +146,7 @@ impl Transfer {
     pub fn prepare(&mut self, s: &State) -> Result<Draft> {
         let m = s.project.model();
         self.details.clear();
+        self.highlighted = None;
         self.revision = revision(s);
         let from = m
             .stories
@@ -58,7 +158,23 @@ impl Transfer {
             self.placement || self.modes.iter().any(|v| *v != CopyMode::Off),
             "反映する項目を選んでください"
         );
-        let [sections, ends, loads, slabs, secondary] = self.modes;
+        let [
+            sections,
+            ends,
+            loads,
+            slabs,
+            secondary,
+            dimensions,
+            reinforcement,
+            materials,
+            conditions,
+            zones,
+        ] = self.modes;
+        let shared = match self.shared {
+            1 => SharedSection::All,
+            2 => SharedSection::Separate(self.symbol.trim().to_string()),
+            _ => SharedSection::Hold,
+        };
         let modes = CopyModes {
             sections,
             ends,
@@ -66,21 +182,6 @@ impl Transfer {
             slabs,
             secondary,
         };
-        let members: Vec<_> = s
-            .selection
-            .iter()
-            .filter_map(|&i| {
-                let v = &s.project.members[i];
-                (v.story == Some(from))
-                    .then_some(v.element)
-                    .flatten()
-                    .map(|j| m.elements[j].id)
-            })
-            .collect();
-        ensure!(
-            !self.scoped || !members.is_empty(),
-            "複製元の主架構部材を選んでください"
-        );
         let destinations = self
             .to
             .iter()
@@ -91,15 +192,67 @@ impl Transfer {
                     .ok_or_else(|| anyhow!("複製先を選び直してください"))
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut op = StoryTransfer::new(from, destinations, modes).with_placement(self.placement);
+        let mut op = StoryTransfer::new(from, destinations, modes)
+            .with_placement(self.placement)
+            .with_attributes(StoryAttributes {
+                dimensions,
+                reinforcement,
+                materials,
+                conditions,
+                zones,
+                shared,
+            });
         if self.scoped {
-            op = op.only_members(members);
+            let mut scope = StoryScope::default();
+            for member in s
+                .selection
+                .iter()
+                .filter_map(|&i| s.project.members.get(i))
+                .filter(|v| v.story == Some(from))
+            {
+                match member.support {
+                    Some(SupportMemberId::Primary(id)) => {
+                        scope.primary.insert(id);
+                    }
+                    Some(SupportMemberId::Secondary(id)) => {
+                        scope.secondary.insert(id);
+                    }
+                    None => {}
+                }
+                if let Some(id) = member.slab {
+                    let region = m
+                        .slab_assignment_region(id)
+                        .ok_or_else(|| anyhow!("床板 #{} の支持領域を確認してください", id.0))?;
+                    scope.floors.insert(region.id);
+                }
+                scope.walls.extend(member.wall);
+            }
+            ensure!(
+                !scope.is_empty(),
+                "複製元の部材・床板・壁版を選んでください"
+            );
+            op = op.only_selected(scope);
         }
         let report = op.preview(m);
         if let Some(reason) = report.rejection {
             bail!("{reason}");
         }
+        if let Some(id) = self.expected_target {
+            ensure!(
+                report.links_changed == 1 && report.details.iter().any(|d| d.elem == Some(id)),
+                "連動先の位置が変わりました。対応関係を確認してください"
+            );
+        }
         let mut text = report.summary();
+        for row in &report.details {
+            if row.notice == CopyNotice::DirectBuckling {
+                text.push_str(&format!(
+                    "　{} 一本材　{}",
+                    s.project.level(row.story.index()),
+                    row.after
+                ));
+            }
+        }
         if !report.mismatched_sections.is_empty() {
             text.push_str(&format!(
                 "　先の断面を維持 {}",
@@ -139,18 +292,20 @@ pub enum Page {
     Ends,
     Factors,
     Materials,
+    Properties,
     Rules,
     Nodal,
     Point,
     Distributed,
 }
 impl Page {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Nodes,
         Self::Sections,
         Self::Ends,
         Self::Factors,
         Self::Materials,
+        Self::Properties,
         Self::Rules,
         Self::Nodal,
         Self::Point,
@@ -163,6 +318,7 @@ impl Page {
             Self::Ends => "材端条件",
             Self::Factors => "部材剛性",
             Self::Materials => "断面材料",
+            Self::Properties => "材料物性",
             Self::Rules => "階別材料",
             Self::Point => "部材集中荷重",
             Self::Distributed => "部材分布荷重",
@@ -175,7 +331,16 @@ impl Page {
             Self::Sections => &["中央断面", "i 端", "j 端"],
             Self::Ends => &["ねじり x", "弱軸 y", "強軸 z"],
             Self::Factors => &["EIz", "EIy", "GAy", "GAz", "EA", "GJ"],
-            Self::Materials => &["主材料"],
+            Self::Properties => &[
+                "材料名",
+                "E N/mm²",
+                "ν",
+                "ρ t/m³",
+                "強度 N/mm²",
+                "長期用F N/mm²",
+                "短期用F N/mm²",
+            ],
+            Self::Materials => &["主材料", "主筋・縦筋", "せん断補強筋・横筋"],
             Self::Rules => &["鋼材", "コンクリート"],
             Self::Point => &["P N"],
             Self::Distributed => &["始点 N/mm", "終点 N/mm"],
@@ -188,6 +353,7 @@ pub enum Row {
     Node(NodeId),
     Member(ElemId),
     Material(SectionId),
+    Property(MaterialId),
     Rule(Option<StoryId>),
     Force(LoadCaseId, usize),
     Load(LoadCaseId, usize),
@@ -256,6 +422,17 @@ impl Sheet {
                     .map(|n| Row::Node(n.id))
                     .collect()
             }
+            Page::Properties => m
+                .materials
+                .iter()
+                .filter(|mat| {
+                    !filtered
+                        || sections
+                            .iter()
+                            .any(|id| properties::uses(&m.sections[id.index()], mat.id))
+                })
+                .map(|mat| Row::Property(mat.id))
+                .collect(),
             Page::Materials => m
                 .sections
                 .iter()
@@ -339,6 +516,11 @@ impl Sheet {
                 let matched = match self.rows[r] {
                     Row::Node(n) => at_node(n),
                     Row::Member(id) => member.element == Some(id.index()),
+                    Row::Property(id) => member
+                        .sections
+                        .iter()
+                        .flatten()
+                        .any(|sid| properties::uses(&m.sections[sid.index()], id)),
                     Row::Material(id) => member.sections.contains(&Some(id)),
                     Row::Rule(st) => st.is_none() || member.story == st,
                     Row::Force(lc, i) => {
@@ -353,6 +535,7 @@ impl Sheet {
     pub fn title(&self, p: &Project, r: usize) -> String {
         let m = p.model();
         match self.rows[r] {
+            Row::Property(id) => properties::title(&m.materials[id.index()]),
             Row::Rule(st) => st.map_or_else(
                 || "建物標準".into(),
                 |id| m.stories[id.index()].name.clone(),
@@ -409,6 +592,7 @@ impl Sheet {
     pub fn value(&self, p: &Project, row: usize, col: usize) -> String {
         let m = p.model();
         match self.rows[row] {
+            Row::Property(id) => properties::value(&m.materials[id.index()], col),
             Row::Rule(st) => {
                 let scope = material_scope(m, st, col);
                 m.material_plan
@@ -424,15 +608,15 @@ impl Sheet {
             Row::Node(id) => m.nodes[id.index()].coord[col].to_string(),
             Row::Load(id, i) => m.load_case(id).unwrap().nodal[i].values[col].to_string(),
             Row::Material(id) => {
-                if m.material_plan
-                    .links
-                    .iter()
-                    .any(|l| l.section == id && l.role == SectionMaterialRole::Main)
-                {
+                let role = SectionMaterialRole::ALL[col];
+                let sec = &m.sections[id.index()];
+                if role != SectionMaterialRole::Main && role.size(sec).is_none() {
+                    return "対象外".into();
+                }
+                if m.material_plan.link(id, role).is_some() {
                     return "標準".into();
                 }
-                m.section(id)
-                    .and_then(|s| s.material)
+                role.assigned(sec)
                     .map_or_else(|| "-".into(), |v| m.materials[v.index()].name.clone())
             }
             Row::Member(id) => match self.page {
@@ -542,6 +726,7 @@ impl Sheet {
                 let mut apply = || -> Result<String> {
                     let v = raw.trim();
                     match row {
+                        Row::Property(id) => properties::edit(m, id, c, v, &mut d),
                         Row::Rule(st) => {
                             let scope = material_scope(m, st, c);
                             if let Some(name) = &scope.floor {
@@ -604,16 +789,23 @@ impl Sheet {
                         }
                         Row::Material(id) => {
                             let sec = &m.sections[id.index()];
-                            let role = SectionMaterialRole::Main;
+                            let role = SectionMaterialRole::ALL[c];
+                            if role != SectionMaterialRole::Main && role.size(sec).is_none() {
+                                ensure!(v == "対象外", "断面の配筋を確認してください");
+                                return Ok(v.into());
+                            }
                             if v == "標準" || v == "auto" {
-                                let category = sec
-                                    .material
+                                let category = role
+                                    .assigned(sec)
                                     .map(|i| m.materials[i.index()].category)
                                     .or_else(|| {
-                                        let mut candidates =
-                                            [MaterialCategory::Steel, MaterialCategory::Concrete]
-                                                .into_iter()
-                                                .filter(|&k| role.accepts(sec, k));
+                                        let mut candidates = [
+                                            MaterialCategory::Steel,
+                                            MaterialCategory::Concrete,
+                                            MaterialCategory::Rebar,
+                                        ]
+                                        .into_iter()
+                                        .filter(|&k| role.accepts(sec, k));
                                         let first = candidates.next()?;
                                         candidates.next().is_none().then_some(first)
                                     })
@@ -685,6 +877,7 @@ impl Sheet {
                         }));
                     }
                 }
+                Row::Property(id) => details.extend(properties::impact(&s.project, id)),
                 Row::Rule(_) => (),
                 Row::Force(id, i) => {
                     let snapshot = m.load_case(id).unwrap().member[i].clone();
@@ -701,10 +894,18 @@ impl Sheet {
                         target: LoadEditTarget::ExistingMember { index: i, snapshot },
                     }));
                 }
-                Row::Material(_) => details.push(format!(
-                    "共有先 {} 本に反映",
-                    self.linked(&s.project, r).len()
-                )),
+                Row::Material(_) => {
+                    let users = self.linked(&s.project, r);
+                    details.push(format!(
+                        "共有先 {} 箇所　{}",
+                        users.len(),
+                        users
+                            .iter()
+                            .map(|&i| s.project.members[i].key.as_str())
+                            .collect::<Vec<_>>()
+                            .join("・")
+                    ));
+                }
             }
         }
         ensure!(cells > 0, "変更する値がありません");
@@ -727,13 +928,16 @@ impl Sheet {
         d.ops = preview.ops;
         if matches!(self.page, Page::Materials | Page::Rules) {
             for (old, new) in m.sections.iter().zip(&candidate.sections) {
-                if old.material != new.material {
-                    details.push(format!(
-                        "{}　採用材料 {} → {}",
-                        old.display_name(),
-                        materials::name(m, old.material),
-                        materials::name(&candidate, new.material)
-                    ));
+                for role in SectionMaterialRole::ALL {
+                    if role.assigned(old) != role.assigned(new) {
+                        details.push(format!(
+                            "{}　{} {} → {}",
+                            old.display_name(),
+                            role.label(),
+                            materials::name(m, role.assigned(old)),
+                            materials::name(&candidate, role.assigned(new))
+                        ));
+                    }
                 }
             }
         }
@@ -957,6 +1161,47 @@ mod tests {
     }
 
     #[test]
+    fn 材料表は標準名と物性を保護し物件材料の入力検査と取消を行う() {
+        let mut s = State::default();
+        let mut sheet = Sheet::default();
+        let mut v = s
+            .project
+            .model()
+            .materials
+            .iter()
+            .find(|v| v.name == "SN400")
+            .unwrap()
+            .clone();
+        v.name = "試験鋼".into();
+        let original = v.young;
+        s.project
+            .commit(vec![Box::new(ImportMaterial(v))], "登録")
+            .unwrap();
+        sheet.reset(&s, Page::Properties, false);
+        let row = |name: &str| {
+            sheet.rows.iter().position(|row|matches!(row,Row::Property(id) if s.project.model().materials[id.index()].name==name)).unwrap()
+        };
+        let (standard, custom) = (row("SN400"), row("試験鋼"));
+        let patch = |i, c, v: &str| BTreeMap::from([(i, vec![(c, v.to_string())])]);
+        assert!(
+            sheet
+                .preview_changes(&s, patch(standard, 1, "123"))
+                .is_err()
+        );
+        assert!(
+            sheet
+                .preview_changes(&s, patch(custom, 0, "SN490"))
+                .is_err()
+        );
+        assert!(sheet.preview_changes(&s, patch(custom, 2, "0.5")).is_err());
+        let d = sheet.preview_changes(&s, patch(custom, 1, "+=10")).unwrap();
+        s.project.commit(d.ops, "材料表").unwrap();
+        assert_eq!(s.project.model().materials[custom].young, original + 10.);
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.model().materials[custom].young, original);
+    }
+
+    #[test]
     fn material_rules_distinguish_floor_building_and_direct_assignment() {
         let mut s = State::default();
         let i = girders(&s)[0];
@@ -1014,6 +1259,15 @@ mod tests {
         let links = &s.project.model().story_links;
         assert_eq!(links.len(), 2);
         let (a, b, c) = (links[0].source, links[0].target, links[1].target);
+        assert_eq!(f.link_rows(&s).len(), 2);
+        for active in [false, true] {
+            f.pick_link(&mut s, 0).unwrap();
+            let draft = f.prepare(&s).unwrap();
+            assert_eq!(f.details.iter().filter(|d| d.elem == Some(c)).count(), 0);
+            s.project.commit(draft.ops, "個別・再連動").unwrap();
+            assert_eq!(s.project.model().story_links[0].active, active);
+            assert!(s.project.model().story_links[1].active);
+        }
         let change = |p: &mut Project, id| {
             let mut list = p.model().elastic_members.clone();
             let mut e = p.model().elastic_member(id);
