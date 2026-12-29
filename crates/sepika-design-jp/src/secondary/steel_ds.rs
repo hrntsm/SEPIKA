@@ -39,24 +39,24 @@ pub(super) fn reviewed(
     steel_checks: Option<&SteelDsChecks>,
     noncollapsed: &[super::holding_ds::NoncollapsedStoryDs],
 ) -> bool {
-    steel_checks.is_some_and(|checks| {
-        let scopes = story_scopes(model);
-        !scopes.is_empty()
-            && scopes.iter().all(|(layer, scope)| {
-                if let Some(range) = noncollapsed
-                    .iter()
-                    .find(|row| row.layer == *layer)
-                    .and_then(|row| row.steel_range.as_ref())
-                {
-                    return range.holds.is_empty();
-                }
-                checks.get(layer).is_some_and(|check| {
+    let scopes = story_scopes(model);
+    !scopes.is_empty()
+        && scopes.iter().all(|(layer, scope)| {
+            if let Some(range) = noncollapsed
+                .iter()
+                .find(|row| row.layer == *layer)
+                .and_then(|row| row.steel_range.as_ref())
+            {
+                return range.holds.is_empty();
+            }
+            steel_checks
+                .and_then(|checks| checks.get(layer))
+                .is_some_and(|check| {
                     !check.pending(scope.braced)
                         && (check.mechanism_clear != Some(true)
                             || scope.members.keys().all(|id| check.hinges.contains_key(id)))
                 })
-            })
-    })
+        })
 }
 
 /// 異種別接合で判定対象になった部材による柱種別。
@@ -273,8 +273,8 @@ impl SteelStoryCheck {
         self.mechanism_clear.is_some() && self.hinges.get(&id) == Some(&[false; 2])
     }
 
-    /// 同じ架構を再載荷するときに、接合部・横補剛の既知の不適合だけを引き継ぐ。
-    pub fn for_separate_analysis(&self) -> Self {
+    /// 同じ架構の別の評価点に、接合部・横補剛の既知の不適合だけを引き継ぐ。
+    pub fn for_other_point(&self) -> Self {
         Self {
             brace_connections: self.brace_connections.filter(|ok| !ok),
             frame_connections: self.frame_connections.filter(|ok| !ok),
@@ -306,6 +306,7 @@ pub(super) struct SteelGroup {
     pub uniform_joints: bool,
     pub has_fd: bool,
     pub mixed_base: bool,
+    pub assigned_base: bool,
     pub details: Vec<String>,
 }
 
@@ -324,11 +325,13 @@ impl SteelJoints<'_> {
         let floor = layer + 1;
         let mut uniform_joints = true;
         let mut mixed_base = false;
+        let mut assigned_base = false;
         for &id in frame_ids {
             let member = self.model.element(id).ok_or("柱梁部材がありません")?;
             let raw = self.raw(member)?;
             let rank = match MemberKind::try_of_element(member, self.model)? {
                 MemberKind::Column => {
+                    assigned_base |= self.model.column_base(member).is_some();
                     let rank =
                         self.column_rank(member, check, &mut uniform_joints, &mut mixed_base)?;
                     let kind = if check.non_hinge(id) {
@@ -397,6 +400,7 @@ impl SteelJoints<'_> {
             columns,
             uniform_joints,
             mixed_base,
+            assigned_base,
             has_fd: !fd.is_empty(),
             details,
         })
@@ -413,18 +417,26 @@ mod tests {
     use MemberRank::*;
 
     fn run(ranks: [MemberRank; 3], check: &SteelStoryCheck) -> Result<SteelGroup, String> {
-        let model = fixture::portal(1.0);
+        run_model(&fixture::portal(1.0), ranks, check, false)
+    }
+
+    fn run_model(
+        model: &Model,
+        ranks: [MemberRank; 3],
+        check: &SteelStoryCheck,
+        braced: bool,
+    ) -> Result<SteelGroup, String> {
         let ids = [ElemId(0), ElemId(1), ElemId(2)];
         let joints = SteelJoints {
-            model: &model,
-            adjacency: &NodeAdjacency::primary_frame(&model),
+            model,
+            adjacency: &NodeAdjacency::primary_frame(model),
             ranks: &ids.into_iter().zip(ranks).collect(),
             rc_base: None,
         };
         joints.evaluate(
             0,
             &ids,
-            false,
+            braced,
             &HashMap::from([
                 (ElemId(0), Some(100.)),
                 (ElemId(1), Some(100.)),
@@ -435,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn 全柱梁が同種なら崩壊形を入力せずに群を判定し境界の検討は独立に残す() {
+    fn 全柱梁が同種なら崩壊形を入力せずに群を判定し未指定の柱脚は仮定を残す() {
         use super::super::steel_range::SteelRange;
         let mut check = SteelStoryCheck {
             frame_connections: Some(true),
@@ -446,24 +458,142 @@ mod tests {
         let judge = |check: &SteelStoryCheck| {
             let steel = run([FA; 3], check).unwrap();
             assert!(steel.uniform_joints);
-            SteelRange::evaluate(&steel, &[], check, Err("筋かいなし".into()), 0.25, false).unwrap()
+            SteelRange::evaluate(&steel, &[], check, Err("筋かいなし".into()), 0.25).unwrap()
         };
         let result = judge(&check);
         assert_eq!(result.frames, [GroupType::A]);
         assert_eq!(result.table_ds, [0.25]);
-        assert!(result.holds.iter().any(|r| r.contains("柱脚")));
+        assert!(result.holds.is_empty());
+        assert!(result.assumptions.iter().any(|r| r.contains("柱脚")));
         check.bounds.base = true;
         check.bounds.resistance = true;
         check.bounds.cold_formed = true;
         check.bounds.basis = "該当条件を別途照査済み".into();
         assert!(judge(&check).holds.is_empty());
+        assert!(judge(&check).assumptions.is_empty());
         check.frame_connections = Some(false);
         assert_eq!(judge(&check).table_ds, [0.40]);
         assert!(!run([FA, FA, FB], &check).unwrap().uniform_joints);
     }
 
     #[test]
-    fn 別途解析に元の崩壊形や適合確認を引き継がない() {
+    fn 柱脚の登録のみなら仮定し標準または個別に割り当てた階は確認を要する() {
+        use super::super::steel_range::SteelRange;
+        use sepika_core::{
+            ids::SectionId,
+            model::{AnchorBolts, ColumnBaseKind, ColumnBaseSpec, MemberBase, SectionBase},
+        };
+        let mut model = fixture::portal(1.);
+        model.column_bases.push(ColumnBaseSpec {
+            mark: "B1".into(),
+            kind: ColumnBaseKind::Exposed,
+            product: None,
+            plate_mm: None,
+            anchors: Some(AnchorBolts {
+                count: 4,
+                diameter_mm: 24.,
+                grade: "ABR400".into(),
+            }),
+            detail_mm: None,
+            springs: None,
+        });
+        let judge = |model: &Model, check: &SteelStoryCheck| {
+            let mut steel = run_model(model, [FA; 3], check, false).unwrap();
+            steel.mixed_base = true;
+            SteelRange::evaluate(&steel, &[], check, Err("筋かいなし".into()), 0.25).unwrap()
+        };
+        let mut check = SteelStoryCheck::default();
+        let unassigned = judge(&model, &check);
+        assert!(unassigned.holds.is_empty());
+        for item in [
+            "アンカーボルト",
+            "RC側",
+            "保有耐力接合",
+            "横補剛",
+            "冷間成形",
+            "脆性破壊",
+        ] {
+            assert!(
+                unassigned.assumptions.iter().any(|a| a.contains(item)),
+                "{item}"
+            );
+        }
+        assert!(!unassigned.assumptions.iter().any(|a| a.contains("筋かい")));
+        model.section_bases.push(SectionBase {
+            section: SectionId(0),
+            mark: "B1".into(),
+        });
+        let assigned = judge(&model, &check);
+        assert_eq!(assigned.holds.len(), 2);
+        assert!(!assigned
+            .assumptions
+            .iter()
+            .any(|a| a.contains("柱脚") || a.contains("RC側")));
+        model.section_bases.clear();
+        model.member_bases.push(MemberBase {
+            elem: ElemId(0),
+            mark: Some("B1".into()),
+            apply_springs: false,
+        });
+        assert_eq!(judge(&model, &check).holds, assigned.holds);
+        check.bounds.base = true;
+        check.bounds.basis = "柱脚強度確認".into();
+        assert_eq!(
+            judge(&model, &check).holds,
+            ["指定柱脚のRC側の定着・応力伝達を確認"]
+        );
+        check.bounds.transfer = true;
+        assert!(judge(&model, &check).holds.is_empty());
+    }
+
+    #[test]
+    fn 筋かいのある階は未指定の接合等を仮定するが不適合や異種別の未確認を上書きしない() {
+        use super::super::steel_range::SteelRange;
+        use sepika_solver::nonlinear::pushover::story_response::BraceBounds;
+        let judge = |ranks, check: &SteelStoryCheck| {
+            let steel = run_model(&fixture::portal(1.0), ranks, check, true).unwrap();
+            SteelRange::evaluate(
+                &steel,
+                &[(2, 100.)],
+                check,
+                Ok(BraceBounds {
+                    directional_n: 500.,
+                    either_sign_n: 1000.,
+                }),
+                0.30,
+            )
+            .unwrap()
+        };
+        let check = SteelStoryCheck::default();
+        let range = judge([FA; 3], &check);
+        assert!(range.holds.is_empty());
+        assert!(range.assumptions.iter().any(|a| a.contains("筋かい端部")));
+        assert_eq!(range.selected(), Some(0.40));
+        assert_eq!((range.beta_min, range.beta_max), (0., 1.));
+        assert!(!judge([FA, FA, FB], &check).holds.is_empty());
+        for failed in [
+            SteelStoryCheck {
+                brace_connections: Some(false),
+                ..Default::default()
+            },
+            SteelStoryCheck {
+                lateral_bracing: Some(false),
+                ..Default::default()
+            },
+        ] {
+            let result = judge([FA; 3], &failed);
+            assert_eq!(result.frames, [GroupType::D]);
+            assert_eq!(result.selected(), Some(0.50));
+            assert!(result.holds.iter().any(|r| r.contains("不適合")));
+            assert!(!result
+                .assumptions
+                .iter()
+                .any(|a| a.contains("筋かい") || a.contains("横補剛")));
+        }
+    }
+
+    #[test]
+    fn 別の評価点に元の崩壊形や適合確認を引き継がず不適合は残す() {
         let mut old = SteelStoryCheck {
             mechanism_clear: Some(true),
             frame_connections: Some(true),
@@ -473,7 +603,7 @@ mod tests {
             ..Default::default()
         };
         old.bounds.story_min_n = 2_000_000;
-        let trial = old.for_separate_analysis();
+        let trial = old.for_other_point();
         assert!(trial.failed(true));
         assert!(trial.pending(true));
         assert_eq!(

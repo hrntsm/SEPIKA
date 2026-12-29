@@ -1847,7 +1847,7 @@ fn steel_ds_inputs(ui: &mut egui::Ui, app: &mut crate::app::App) {
             ui.text_edit_multiline(&mut check.basis);
             ui.collapsing("非崩壊S造階のDsの成立範囲（自動判定）", |ui| {
                 let b = &mut check.bounds;
-                ui.label("対象階・加力方向・符号ごとに、追加載荷時まで確認した条件を指定します。該当しない検討は根拠を記入します。");
+                ui.label("非崩壊S造階では未指定の柱脚・接合・横補剛・柱耐力低減・脆性破壊等の条件を仮定し、警告付きでDsを採用します。柱脚の割当がある階は柱脚とRC側の確認が必要です。確認した条件には根拠を記入してください。");
                 ui.checkbox(&mut b.base, "柱脚の強度・靱性を確認しDs割増し不要");
                 ui.checkbox(&mut b.transfer, "RC側への伝達・定着と接合部の安全性を確認");
                 ui.checkbox(&mut b.cold_formed, "冷間成形角形鋼管の柱耐力低減を検討済み（必要な低減を反映）");

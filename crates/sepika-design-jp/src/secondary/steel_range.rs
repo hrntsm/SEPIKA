@@ -30,6 +30,8 @@ pub struct SteelRange {
     pub table_ds: Vec<f64>,
     pub observed_ds: f64,
     pub review: SteelReview,
+    #[serde(default)]
+    pub assumptions: Vec<String>,
     pub holds: Vec<String>,
 }
 
@@ -109,11 +111,11 @@ impl SteelRange {
         check: &SteelStoryCheck,
         limits: Result<BraceBounds, String>,
         observed_ds: f64,
-        assumed: bool,
     ) -> Result<Self, String> {
         let braced = !wall_ranks.is_empty();
         let review = check.bounds.clone();
         let mut holds = vec![];
+        let mut assumptions = Vec::new();
         let mut require = |ok: bool, reason: &str| {
             if !ok {
                 holds.push(reason.to_owned());
@@ -128,23 +130,15 @@ impl SteelRange {
                 steel.uniform_joints || reviewed,
                 "異種別接合の非ヒンジ柱を確認",
             );
-            require(
-                check.frame_connections.is_some(),
-                if assumed {
-                    "柱梁の保有耐力接合を仮定"
-                } else {
-                    "柱梁接合未確認"
-                },
-            );
-            require(
-                !braced || check.brace_connections.is_some(),
-                if assumed {
-                    "筋かいの保有耐力接合を仮定"
-                } else {
-                    "筋かい端部未確認"
-                },
-            );
-            require(check.lateral_bracing.is_some(), "横補剛未確認");
+            if check.frame_connections.is_none() {
+                assumptions.push("柱梁仕口・継手は保有耐力接合".to_owned());
+            }
+            if braced && check.brace_connections.is_none() {
+                assumptions.push("筋かい端部は保有耐力接合".to_owned());
+            }
+            if check.lateral_bracing.is_none() {
+                assumptions.push("梁の横補剛は十分".to_owned());
+            }
             require(
                 !steel.has_fd || check.collapse_without_fd.is_some(),
                 "FD除去時の局部崩壊未確認",
@@ -160,18 +154,43 @@ impl SteelRange {
                 )
             }
         };
-        require(!check.basis.trim().is_empty(), "柱梁群の確認根拠なし");
-        require(review.base, "柱脚の強度・靱性とDs割増しの要否を確認");
-        require(
-            !steel.mixed_base || review.transfer,
-            "RC側の定着・応力伝達を確認",
-        );
-        require(
-            review.cold_formed,
-            "冷間成形角形鋼管の適用・柱耐力低減を確認",
-        );
-        require(review.resistance, "脆性破壊・耐力低下を確認");
-        require(!review.basis.trim().is_empty(), "非崩壊階の確認根拠なし");
+        require(!check.failed(braced), "接合部または横補剛の不適合");
+        if !steel.uniform_joints
+            || steel.has_fd
+            || check.frame_connections.is_some()
+            || braced && check.brace_connections.is_some()
+            || check.lateral_bracing.is_some()
+        {
+            require(!check.basis.trim().is_empty(), "柱梁群の確認根拠なし");
+        }
+        if !review.base {
+            if steel.assigned_base {
+                holds.push("指定柱脚の強度・靱性とDs割増しの要否を確認".into());
+            } else {
+                assumptions.push("未指定の柱脚・アンカーボルトは強度・靱性と下部構造への応力伝達が十分でDs割増し不要".into());
+            }
+        }
+        if steel.mixed_base && !review.transfer {
+            if steel.assigned_base {
+                holds.push("指定柱脚のRC側の定着・応力伝達を確認".into());
+            } else {
+                assumptions.push("RC側の定着・応力伝達は十分".into());
+            }
+        }
+        if !review.cold_formed {
+            assumptions.push("冷間成形角形鋼管の柱耐力の追加低減は不要".into());
+        }
+        if !review.resistance {
+            assumptions.push("先行する脆性破壊・耐力低下なし".into());
+        }
+        if (review.base
+            || steel.mixed_base && review.transfer
+            || review.cold_formed
+            || review.resistance)
+            && review.basis.trim().is_empty()
+        {
+            holds.push("非崩壊階の確認根拠なし".into());
+        }
         let braces = if braced {
             possible_groups(wall_ranks.iter().map(|v| v.0))
         } else {
@@ -200,6 +219,7 @@ impl SteelRange {
             table_ds,
             observed_ds,
             review,
+            assumptions,
             holds,
             limits,
         })

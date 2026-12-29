@@ -52,6 +52,8 @@ pub struct DsInput<'a> {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum DsCandidateState {
     Candidate,
+    /// 非崩壊階の設計用Dsに採用。建物全体の合否は含まない。
+    Adopted,
     Held(Vec<String>),
     Unavailable,
 }
@@ -1111,7 +1113,9 @@ impl DsInput<'_> {
             .iter()
             .enumerate()
             .map(|(i, members)| {
-                let noncollapsed = include_noncollapsed && !above_ground_indices.contains(&i);
+                let noncollapsed = include_noncollapsed
+                    && super::story_metrics::is_above_ground(&layers[i])
+                    && !above_ground_indices.contains(&i);
                 let bond_pending = !members.bond_pending.is_empty();
                 let mut kinds = None;
                 let mut steel_range = None;
@@ -1151,7 +1155,6 @@ impl DsInput<'_> {
                                     check,
                                     cut.brace_bounds(self.model, view_dir, sign),
                                     ds,
-                                    ds_point.verified_story_capacity || ds_point.through_bar_bond,
                                 )?;
                                 let selected =
                                     range.selected().ok_or("該当するDs表値がありません")?;
@@ -1207,7 +1210,7 @@ impl DsInput<'_> {
                         if pending {
                             DsCandidateState::Held(range.holds.clone())
                         } else {
-                            DsCandidateState::Candidate
+                            DsCandidateState::Adopted
                         }
                     } else if pending {
                         DsCandidateState::Held(vec![

@@ -50,7 +50,11 @@ pub(crate) fn steel_range_description(
         "安全側の最大値"
     };
     let state = if range.holds.is_empty() {
-        "条件確認済み".to_owned()
+        if range.assumptions.is_empty() {
+            "設計用Dsに採用（条件確認済み）".to_owned()
+        } else {
+            "仮定に基づき設計用Dsに採用".to_owned()
+        }
     } else {
         format!("設計採用保留（{}）", range.holds.join("、"))
     };
@@ -63,6 +67,9 @@ pub(crate) fn steel_range_description(
         "初回の表値 {:.2}。柱梁群 {:?}、{braces}、βuの検討範囲 {:.6}～{:.6}、表値 {:?}。{mode} Ds={ds:.2}。{state}",
         range.observed_ds,range.frames,range.beta_min,range.beta_max,range.table_ds
     );
+    if !range.assumptions.is_empty() {
+        text.push_str(&format!("。仮定　{}", range.assumptions.join("、")));
+    }
     let b = &range.review;
     if let Some(limits) = range.limits {
         text.push_str(&format!(

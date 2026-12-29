@@ -1732,6 +1732,12 @@ impl Report<'_> {
                         DsCandidateState::Held(reasons) => {
                             ("採用保留", "候補算定済み", Some("保留"), reasons.join("、"))
                         }
+                        DsCandidateState::Adopted => (
+                            "設計用Dsに採用",
+                            "算定済み",
+                            Some("採用"),
+                            "非崩壊階のDsに採用。仮定と成立範囲は下記参照".into(),
+                        ),
                         DsCandidateState::Candidate => (
                             "記録あり",
                             "候補算定済み",

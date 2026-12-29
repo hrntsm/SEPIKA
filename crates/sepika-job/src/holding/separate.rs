@@ -167,7 +167,7 @@ impl HoldingModel<'_> {
         for force in &forces {
             force.as_ref().map_err(Clone::clone)?;
         }
-        let checks = check.map(|c| [(layer, c.for_separate_analysis())].into());
+        let checks = check.map(|c| [(layer, c.for_other_point())].into());
         let evaluated = DsInput {
             model,
             wall_index: self.wall_index.as_ref(),

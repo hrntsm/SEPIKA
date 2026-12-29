@@ -9,7 +9,7 @@ pub mod separate;
 
 pub const CONNECTION_ASSUMPTION: &str = concat!(
     "詳細未入力の鉄骨の柱梁仕口・継手と筋かいの端部・接合部は、保有耐力接合の条件を満たすと仮定します。",
-    "この仮定で柱梁群・Dsの設計採用は確定しません。入力済みの不適合はそのまま判定に反映します。",
+    "非崩壊S造階の自動判定では未指定の接合条件にこの仮定を用います。入力済みの不適合はそのまま判定に反映します。",
     "RC造の柱梁接合部は詳細未入力の場合に必要な応力を伝達できると仮定します。",
     "RC規準2024年版17条1項(1)に従い、異形鉄筋の仕口への定着は「必要定着長さ ℓab 以上の定着長さ ℓa を確保する」と仮定し、通し配筋定着は同項(4)によります。",
     "実際の定着、溶接・継手、横補剛は別途確認してください。先行破断するとQuを過大評価します。",
@@ -577,6 +577,18 @@ impl HoldingDemand<'_> {
                     CONNECTION_ASSUMPTION,
                 ));
         }
+        let steel_checks = input.steel_checks.map(|checks| {
+            if ds_point.step == selected_ds_point.step {
+                Cow::Borrowed(checks)
+            } else {
+                Cow::Owned(
+                    checks
+                        .iter()
+                        .map(|(&layer, check)| (layer, check.for_other_point()))
+                        .collect(),
+                )
+            }
+        });
         let mut evaluated = DsInput {
             model: evaluation_model,
             wall_index: holding.wall_index.as_ref(),
@@ -587,9 +599,7 @@ impl HoldingDemand<'_> {
             other_collapse: earlier_other_collapse.is_some(),
             frame: input.frame,
             manual_rank: input.manual_rank,
-            steel_checks: input
-                .steel_checks
-                .filter(|_| ds_point.step == selected_ds_point.step),
+            steel_checks: steel_checks.as_deref(),
             wall_structure: input.wall_structure,
             column_unavailable: input.column_unavailable,
             column_ranks: input.column_ranks,
@@ -600,6 +610,18 @@ impl HoldingDemand<'_> {
         output.wall_details = std::mem::take(&mut evaluated.wall_details);
         output.steel_details = std::mem::take(&mut evaluated.steel_details);
         output.adoption_held = evaluated.adoption_held();
+        for group in &evaluated.groups {
+            let Some(range) = &group.steel_range else {
+                continue;
+            };
+            if !range.assumptions.is_empty() {
+                output.group_warnings.push(sepika_core::diagnostic::Diagnostic::warning(
+                    "D08018",
+                    format!("{view_dir:?}{} 第{}層 非崩壊S造階のDs判定で未指定の条件を仮定します（{}）。実際に成立しない場合はDs・Qunの過小評価やQuの過大評価のおそれがあります。別途照査してください。",
+                        sign.label(), group.layer + 1, range.assumptions.join("、")),
+                ));
+            }
+        }
 
         if include_noncollapsed {
             for layer in layers.iter().filter(|layer| {
