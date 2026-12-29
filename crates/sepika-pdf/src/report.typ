@@ -121,6 +121,10 @@
 }
 #let record(row, index, number, wide, cols, with-refs) = {
   let cells = row.cells.map(wrap)
+  if row.list_column != none {
+    let i = row.list_column
+    cells.at(i) = list(..row.cells.at(i).split("\n").map(wrap))
+  }
   for (col, id) in row.jumps {
     cells.at(col) = jump("row-" + id, cells.at(col))
   }
@@ -222,22 +226,6 @@
   }
   for gap in b.gaps { block(text(warning, wrap(gap))) }
 }
-#let equation(terms) = {
-  let part(s) = {
-    if s.len() > 1 and ("F", "Q", "D", "u").contains(s.first()) {
-      [#s.first()#sub(s.slice(1))]
-    } else { s }
-  }
-  let row = terms.map(s => {
-    let parts = s.split("/")
-    if parts.len() == 2 {
-      let num = parts.first().split(" ").map(part).join([ ])
-      box(baseline: 0.7em, align(center, stack(dir: ttb, spacing: 3pt,
-        block(stroke: (bottom: 0.6pt + ink), inset: (x: 2pt, bottom: 5pt), num), part(parts.last()))))
-    } else { part(s) }
-  })
-  align(center, text(size: 12pt, row.join([ ])))
-}
 #let number = 0
 #for chapter in doc.chapters {
   pagebreak()
@@ -245,8 +233,8 @@
   for b in chapter.blocks {
     if b.kind == "Note" {
       block(width: 100%, wrap(b.text))
-    } else if b.kind == "Equation" {
-      equation(b.terms)
+    } else if b.kind == "List" {
+      list(..b.items.map(wrap))
     } else if b.kind == "Table" {
       number += 1
       tabular(b, number)

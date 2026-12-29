@@ -1,4 +1,5 @@
 use super::super::*;
+use sepika_design_jp::secondary::adoption::MemberReview;
 use sepika_design_jp::secondary::holding_members::holding_rank_members;
 use sepika_design_jp::secondary::steel_ds::{self, SteelStoryCheck, SteelStoryScope};
 use sepika_job::holding::confirmation::{ColumnInputs, RcColumnConfirmation};
@@ -26,6 +27,7 @@ struct HoldingReport {
 }
 
 pub struct HoldingReview {
+    pub member_reviews: Vec<MemberReview>,
     pub calculation: HoldingCalculation,
     pub collapse_details: Vec<String>,
     pub source: Option<HoldingCapacitySource>,
@@ -244,6 +246,22 @@ impl App {
             }
             point.use_resisting_forces = true;
             point.wall_failure_group_d = wall_failure_group_d;
+            true
+        });
+    }
+
+    /// 現在の加力方向・符号について、最大Dsを採用してRC柱の割増しを省く階（下から0始まり）を指定する。
+    pub fn set_holding_maximum_ds_layers(&mut self, mut layers: Vec<usize>) {
+        layers.sort_unstable();
+        layers.dedup();
+        self.update_holding_point(EvaluationPurpose::Ds, |run, _, _| {
+            let Some(point) = run.ds_evaluation.as_mut() else {
+                return false;
+            };
+            if point.maximum_ds_layers == layers {
+                return false;
+            }
+            point.maximum_ds_layers.clone_from(&layers);
             true
         });
     }
@@ -544,6 +562,10 @@ impl App {
                     .push(format!("Ds判定保留　{reason}"));
             }
         }
+        report
+            .output
+            .adoption_checks
+            .extend(report.column_unavailable);
         report.output
     }
 
@@ -583,6 +605,45 @@ impl App {
         };
         let check = saved.and_then(|s| s.steel_checks.get(&settings.layer));
         HoldingModel::new(&self.core.model).separate_steel_ds(base, source, check, settings)
+    }
+
+    /// 現在の方向・符号の個別確認を置き換える。別の採用点や未記入の根拠、重複を拒否する。
+    pub fn set_holding_member_reviews(&mut self, records: Vec<MemberReview>) -> Result<(), String> {
+        let current = self.holding_review().member_reviews;
+        for (i, check) in records.iter().enumerate() {
+            check.validate(&current)?;
+            if records[..i]
+                .iter()
+                .any(|r| r.target == check.target && r.requirement == check.requirement)
+            {
+                return Err("個別確認の登録が重複しています".into());
+            }
+        }
+        let dir = self.core.scoped.pushover_view_dir;
+        let sign = self.core.analysis_cfg.push_sign;
+        let selected = self
+            .selected_holding_ds_adoption()
+            .filter(|v| self.holding_evaluation_is_current(v))
+            .ok_or("現在の方向・符号のDs評価点を保存してください")?;
+        if selected.member_reviews == records {
+            return Ok(());
+        }
+        self.holding_input_changed(dir, sign, false);
+        let saved = self
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .and_then(|b| {
+                b.holding_evaluations.iter_mut().find(|entry| {
+                    entry.point.purpose == EvaluationPurpose::Ds
+                        && entry.point.direction == dir
+                        && holding_run_sign(&entry.run) == sign
+                })
+            })
+            .ok_or("Ds評価点がありません")?;
+        saved.member_reviews = records;
+        Ok(())
     }
 
     pub fn run_holding_review(&mut self) -> HoldingReview {
@@ -653,7 +714,12 @@ impl App {
             } else {
                 DiagSeverity::Error
             };
-            let mut message = format!("全地上階の確認耐力・RC付着の判定は{status}。建物全体の設計採用には崩壊形、部材の保証設計などの別途確認が必要です。");
+            let adoption = if calculation.is_ok() {
+                "この方向の増分解析結果は設計採用の条件を満たしています。"
+            } else {
+                "この方向の増分解析結果は設計採用を保留します。"
+            };
+            let mut message = format!("全地上階の確認耐力・RC付着の判定は{status}。{adoption}");
             for failure in &review.failures {
                 message.push_str(&format!("\nNG　{failure}"));
             }
@@ -682,6 +748,12 @@ impl App {
         diagnostics.extend(shortfalls);
         (
             HoldingReview {
+                member_reviews: report
+                    .output
+                    .evidence
+                    .as_ref()
+                    .map(|e| e.member_reviews.clone())
+                    .unwrap_or_default(),
                 calculation,
                 collapse_details,
                 source: report.output.source,
@@ -785,8 +857,20 @@ impl App {
             })
             .collect();
         details.extend(wall_failure_ds);
-        let mut reasons =
-            self.holding_reasons(&report.column_unavailable, &report.output.noncollapsed);
+        if let Some(evidence) = &report.output.evidence {
+            details.extend(
+                evidence
+                    .member_reviews
+                    .iter()
+                    .filter(|r| r.hold().is_none())
+                    .map(|r| format!("個別確認済み　{}　根拠 {}", r.requirement, r.basis)),
+            );
+        }
+        let mut reasons = self.evaluated_holding_reasons(
+            &report.column_unavailable,
+            &report.output.noncollapsed,
+            Some(&report.output),
+        );
         if report.output.adoption_held && reasons.is_empty() {
             reasons.push("S造の柱梁群に未確認事項があるため、Dsの設計採用を保留します。".into());
         }
@@ -799,10 +883,20 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn holding_reasons(
         &self,
         column_unavailable: &[String],
         noncollapsed: &[NoncollapsedStoryDs],
+    ) -> Vec<String> {
+        self.evaluated_holding_reasons(column_unavailable, noncollapsed, None)
+    }
+
+    pub(crate) fn evaluated_holding_reasons(
+        &self,
+        column_unavailable: &[String],
+        noncollapsed: &[NoncollapsedStoryDs],
+        output: Option<&HoldingOutput>,
     ) -> Vec<String> {
         let mut reasons = HoldingModel::new(&self.core.model).adoption_reasons(
             self.core.scoped.pushover_view_dir,
@@ -812,7 +906,11 @@ impl App {
                 .filter(|s| self.core.design_rank_auto && self.holding_evaluation_is_current(s))
                 .map(|s| &s.steel_checks),
             noncollapsed,
+            output,
         );
+        if let Some(output) = output {
+            reasons.extend_from_slice(&output.adoption_checks);
+        }
         reasons.extend_from_slice(column_unavailable);
         reasons
     }
@@ -968,20 +1066,26 @@ impl App {
             steel_checks: saved_ds.map(|entry| &entry.steel_checks),
             wall_structure: self.core.wall_structure,
             column_ranks: &column_ds.candidates,
+            registered_reviews: saved_ds.map_or(&[], |input| input.member_reviews.as_slice()),
+            column_reviews: column_ds
+                .member_reviews
+                .into_iter()
+                .chain(column_qu.member_reviews)
+                .collect(),
             column_unavailable: &report.column_unavailable,
             bond_for: &|id| bonds.for_member(id),
         };
         let (candidate, output) = demand.evaluate(input);
         report.output = output;
+
         candidate.map_err(|reason| {
             if report.output.adoption_held {
                 std::iter::once(reason)
-                    .chain(
-                        self.holding_reasons(
-                            &report.column_unavailable,
-                            &report.output.noncollapsed,
-                        ),
-                    )
+                    .chain(self.evaluated_holding_reasons(
+                        &report.column_unavailable,
+                        &report.output.noncollapsed,
+                        Some(&report.output),
+                    ))
                     .collect::<Vec<_>>()
                     .join("\n")
             } else {
@@ -2297,6 +2401,47 @@ mod tests {
     }
 
     #[test]
+    fn 壁の根拠は対応する保留だけを解消し評価点の変更で失効する() {
+        let mut app = wall_with_parallel_frame_holding_app(wall_with_parallel_frame_model());
+        app.core.design_rank_auto = true;
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        let review = app.holding_review();
+        let mut wall = review
+            .member_reviews
+            .into_iter()
+            .find(|r| r.requirement.contains("RC壁 ID 6"))
+            .unwrap();
+        assert!(review
+            .calculation
+            .err()
+            .unwrap()
+            .contains(&wall.requirement));
+        wall.satisfied = Some(true);
+        assert!(app.set_holding_member_reviews(vec![wall.clone()]).is_err());
+        wall.basis = "試験用の壁破壊防止照査票6".into();
+        assert!(app
+            .set_holding_member_reviews(vec![wall.clone(), wall.clone()])
+            .is_err());
+        app.set_holding_member_reviews(vec![wall.clone()]).unwrap();
+        let checked = app.run_holding_review();
+        assert!(checked
+            .collapse_details
+            .iter()
+            .any(|s| s.contains(&wall.basis)));
+        let remaining = checked.calculation.err().unwrap();
+        assert!(!remaining.contains(&wall.requirement));
+        assert!(remaining.contains("壁せん断破壊時のβu"));
+        assert!(checked.source.is_none());
+        app.holding_input_changed(SeismicDir::X, app.core.analysis_cfg.push_sign, false);
+        assert!(app
+            .holding_review()
+            .calculation
+            .err()
+            .unwrap()
+            .contains(&wall.requirement));
+    }
+
+    #[test]
     fn rc_wall_619_existing_ds_entry_uses_adopted_run_wall_response_and_reports_inputs() {
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 
@@ -2352,9 +2497,15 @@ mod tests {
         for auto in [false, true] {
             app.core.design_rank_auto = auto;
             let reason = app.compute_holding_capacity().err().unwrap();
-            assert!(reason.contains("Ds判定保留"), "{reason}");
-            assert!(reason.contains("RC非ヒンジ柱種別"), "{reason}");
-            assert!(reason.contains("崩壊時応力・破壊形式"), "{reason}");
+            assert!(reason.contains("壁せん断破壊時のβuは採用保留"), "{reason}");
+            if auto {
+                assert!(reason.contains("RC壁 ID 6 表候補"), "{reason}");
+                assert!(!reason.contains("RC非ヒンジ柱種別"), "{reason}");
+            } else {
+                assert!(reason.contains("Ds判定保留"), "{reason}");
+                assert!(reason.contains("RC非ヒンジ柱種別"), "{reason}");
+                assert!(reason.contains("崩壊時応力・破壊形式"), "{reason}");
+            }
             assert!(!reason.contains("接合部 節点 ID"), "{reason}");
             assert!(app.core.scoped.holding_capacity_source.is_none());
         }
@@ -2756,10 +2907,11 @@ mod tests {
         assert_eq!(candidate.stories[0].qu, early_force.qu_n.abs());
         assert!(source.rc_wall_failure_layers.is_empty());
         let (overall, details) = app.compute_holding_capacity_with_wall_failure();
-        assert!(overall
-            .err()
-            .unwrap()
-            .contains("全体・部分・局部崩壊形は採用保留"));
+        let reason = overall.err().expect("先行崩壊以外の採用条件が未確認");
+        assert!(
+            !reason.contains("全体・部分・局部崩壊形は採用保留"),
+            "{reason}"
+        );
         assert!(details
             .iter()
             .any(|detail| detail.contains(&format!("先行崩壊 step {early_step}"))));

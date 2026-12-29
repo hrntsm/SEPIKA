@@ -24,7 +24,7 @@ pub(super) struct Chapter {
 
 pub(super) enum Block {
     Note(String),
-    Equation(Vec<String>),
+    List(Vec<String>),
     Table(Table),
     Figure(Box<figures::Figure>),
 }
@@ -39,6 +39,8 @@ pub(super) struct Table {
 #[derive(Default)]
 pub(super) struct Row {
     pub cells: Vec<String>,
+    /// セルの各行を一項目として表示する列（0始まり）。
+    pub list_column: Option<usize>,
     pub target: Option<Target>,
     pub links: Vec<String>,
     pub figure: Option<String>,
@@ -58,30 +60,9 @@ impl Chapter {
         self.blocks.push(Block::Note(text.into()));
     }
 
-    fn equation(&mut self, expression: &str) {
-        self.blocks.push(Block::Equation(
-            expression
-                .split(" = ")
-                .enumerate()
-                .flat_map(|(i, term)| {
-                    let mut terms = Vec::new();
-                    if i > 0 {
-                        terms.push("=".into());
-                    }
-                    if term.contains(" / ") {
-                        terms.push(
-                            term.replace(" / ", "/")
-                                .replace('|', " | ")
-                                .trim()
-                                .to_string(),
-                        );
-                    } else {
-                        terms.extend(term.split_whitespace().map(str::to_owned));
-                    }
-                    terms
-                })
-                .collect(),
-        ));
+    fn list(&mut self, items: impl IntoIterator<Item = impl Into<String>>) {
+        self.blocks
+            .push(Block::List(items.into_iter().map(Into::into).collect()));
     }
 
     fn table(&mut self, title: impl Into<String>, columns: &'static [&'static str]) -> &mut Table {
@@ -100,7 +81,7 @@ impl Chapter {
     pub(super) fn rows(&self) -> impl Iterator<Item = &Row> {
         self.blocks.iter().flat_map(|block| match block {
             Block::Table(table) => table.rows.as_slice(),
-            Block::Note(_) | Block::Equation(_) | Block::Figure(_) => &[],
+            Block::Note(_) | Block::List(_) | Block::Figure(_) => &[],
         })
     }
 }
@@ -197,7 +178,7 @@ impl Report<'_> {
         self.descriptions(&mut info, &cases);
         chapters.push(info);
         let mut outline = chapter!("01_建築物概要", "01　建築物概要・計算方針", "report_info");
-        outline.note("水平力分担の出力範囲は地震時です。暴風時の水平力分担は対象外で、風圧力の入力・荷重分布は別に示します。");
+        outline.list(["水平力分担の出力範囲は地震時です。暴風時の水平力分担は対象外で、風圧力の入力・荷重分布は別に示します。"]);
         self.outline(&mut outline);
         chapters.push(outline);
         let mut materials = chapter!("02_使用構造材料", "02　使用構造材料", "model");
@@ -250,14 +231,14 @@ impl Report<'_> {
         chapters.push(catalog);
         let mut methods = chapter!("算出方法", "算出方法と単位", "methods");
         let data = &self.methods;
-        methods.note(data["limitations"].as_str().unwrap_or_default());
+        methods.list([data["limitations"].as_str().unwrap_or_default()]);
         for (id, name) in [
             ("story-drift", "層間変形角"),
             ("story-metrics", "形状係数"),
             ("holding", "必要保有水平耐力"),
         ] {
             methods.note(name);
-            self.method_equation(&mut methods, id);
+            self.method_list(&mut methods, id);
         }
         let table = methods.table("方法の定義", &["方法ID", "掲載節", "記録内容"]);
         for (id, method) in data["methods"]
@@ -268,10 +249,7 @@ impl Report<'_> {
                 .as_object()
                 .ok_or("算出方法の定義が不正です")?
                 .iter()
-                .filter(|(key, _)| {
-                    !(matches!(key.as_str(), "chapter" | "expression")
-                        || id == "story-drift" && *key == "selection")
-                })
+                .filter(|(key, _)| !matches!(key.as_str(), "chapter" | "items"))
                 .map(|(key, v)| {
                     format!(
                         "{key}　{}",
@@ -317,6 +295,18 @@ impl Report<'_> {
                 let req = format!("requirement-{id}");
                 row.jump(0, &req).link(req);
                 if value.is_some() {
+                    if !matches!(
+                        key,
+                        "above"
+                            | "below"
+                            | "penthouse"
+                            | "area"
+                            | "floor_area"
+                            | "height"
+                            | "eaves"
+                    ) {
+                        row.list_column = Some(2);
+                    }
                     row.at(format!("outline-{key}"), label, format!("/outline/{key}"));
                 }
             }
@@ -385,6 +375,9 @@ impl Report<'_> {
                     b.source,
                     status
                 ]);
+                if !b.condition.trim().is_empty() {
+                    row.list_column = Some(3);
+                }
                 row.at(
                     format!("load-basis-{id}"),
                     format!("荷重 #{id} の根拠"),
@@ -413,15 +406,15 @@ impl Report<'_> {
             let table = c.table("設計者記述", &["記載事項", "説明"]);
             for (id, note) in &self.info.notes {
                 let requirement = format!("requirement-{id}");
-                table
-                    .row(cells![id, note])
-                    .at(
-                        format!("note-{id}"),
-                        format!("{id} 設計者記述"),
-                        format!("/notes/{id}"),
-                    )
-                    .jump(0, &requirement)
-                    .link(requirement);
+                let row = table.row(cells![id, note]);
+                row.list_column = Some(1);
+                row.at(
+                    format!("note-{id}"),
+                    format!("{id} 設計者記述"),
+                    format!("/notes/{id}"),
+                )
+                .jump(0, &requirement)
+                .link(requirement);
             }
         }
         if !self.info.reviews.is_empty() {

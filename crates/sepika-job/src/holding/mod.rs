@@ -24,6 +24,7 @@ use sepika_core::{
     ids::ElemId, model::Model, structure_kind::member_structure_kind,
     wall_expand::WallExpansionIndex,
 };
+use sepika_design_jp::secondary::adoption::MemberReview;
 use sepika_design_jp::secondary::holding_capacity::{
     self as design, FrameType, HoldingCapacityResult, MemberRank,
 };
@@ -111,6 +112,8 @@ impl PointRecord {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct HoldingEvidence {
+    #[serde(default)]
+    pub member_reviews: Vec<MemberReview>,
     /// 全地上階の確認耐力と付着を対象とする方向別判定。未指定ならNone。
     #[serde(default)]
     pub capacity_review: Option<CapacityReview>,
@@ -139,6 +142,8 @@ impl HoldingEvidence {
 
 #[derive(Default)]
 pub struct HoldingOutput {
+    pub adoption_status: Option<sepika_design_jp::secondary::adoption::AdoptionStatus>,
+    pub adoption_checks: Vec<String>,
     pub evidence: Option<HoldingEvidence>,
     pub needs_analysis: bool,
     pub source: Option<HoldingCapacitySource>,
@@ -197,6 +202,8 @@ pub struct HoldingInput<'a> {
     pub manual_rank: Option<MemberRank>,
     pub steel_checks: Option<&'a sepika_design_jp::secondary::steel_ds::SteelDsChecks>,
     pub wall_structure: bool,
+    pub registered_reviews: &'a [MemberReview],
+    pub column_reviews: Vec<MemberReview>,
     pub column_unavailable: &'a [String],
     pub column_ranks: &'a std::collections::HashMap<ElemId, MemberRank>,
     pub bond_for: &'a dyn Fn(ElemId) -> RcBondAdoption,
@@ -317,6 +324,15 @@ impl HoldingDemand<'_> {
             output.group_warnings.push(sepika_core::diagnostic::Diagnostic::warning(
                 "D08014","鉄骨柱脚の耐力・定着は未照査です。詳細未入力時は柱脚が必要な応力を下部構造に伝達できると仮定します。柱脚・アンカーボルトの耐力と定着は別途確認してください。"));
         }
+        if let Some(reason) =
+            sepika_design_jp::secondary::adoption::foundation_assumption(evaluation_model)
+        {
+            output
+                .group_warnings
+                .push(sepika_core::diagnostic::Diagnostic::warning(
+                    "D08014", reason,
+                ));
+        }
         let ds = input.ds;
         let po = ds.run;
         let capacity = input.capacity;
@@ -411,6 +427,9 @@ impl HoldingDemand<'_> {
             point.use_resisting_forces = selected_ds_point.use_resisting_forces;
             point.wall_failure_group_d = selected_ds_point.wall_failure_group_d;
             point.through_bar_bond = selected_ds_point.through_bar_bond;
+            point
+                .maximum_ds_layers
+                .clone_from(&selected_ds_point.maximum_ds_layers);
             point.verified_story_capacity = selected_ds_point.verified_story_capacity;
             point
                 .member_capacities_n
@@ -601,6 +620,7 @@ impl HoldingDemand<'_> {
             manual_rank: input.manual_rank,
             steel_checks: steel_checks.as_deref(),
             wall_structure: input.wall_structure,
+            registered_reviews: input.registered_reviews,
             column_unavailable: input.column_unavailable,
             column_ranks: input.column_ranks,
             through_bars: &through_bars,
@@ -610,6 +630,7 @@ impl HoldingDemand<'_> {
         output.wall_details = std::mem::take(&mut evaluated.wall_details);
         output.steel_details = std::mem::take(&mut evaluated.steel_details);
         output.adoption_held = evaluated.adoption_held();
+        output.adoption_checks = std::mem::take(&mut evaluated.adoption_checks);
         for group in &evaluated.groups {
             let Some(range) = &group.steel_range else {
                 continue;
@@ -655,6 +676,14 @@ impl HoldingDemand<'_> {
             };
         let comparison_indices = std::mem::take(&mut evaluated.comparison_indices);
         let review = evaluated.review.take();
+        let mut member_reviews = std::mem::take(&mut evaluated.member_reviews);
+        member_reviews.extend(input.column_reviews);
+        for review in &mut member_reviews {
+            review.resolve(input.registered_reviews);
+            if let Some(reason) = review.hold() {
+                output.adoption_checks.push(reason);
+            }
+        }
         let groups = std::mem::take(&mut evaluated.groups);
         let member_ranks = evaluated.member_ranks().to_vec();
         let assessment = evaluated.compare_layers(
@@ -685,7 +714,16 @@ impl HoldingDemand<'_> {
                 input.steel_checks,
             )
         });
+        output.adoption_status = Some(
+            sepika_design_jp::secondary::adoption::AdoptionStatus::evaluate(
+                input.manual_rank.is_none(),
+                capacity_review.as_ref(),
+                po,
+                earlier_other_collapse.map(|other| other.point.step),
+            ),
+        );
         let evidence = output.evidence.insert(HoldingEvidence {
+            member_reviews,
             capacity_review,
             through_bar_results: through_bars,
             groups,

@@ -213,15 +213,18 @@ impl super::types::PushoverResult {
     }
     pub fn identify_wall_input(&mut self, input: Vec<u8>) {
         if let Some(run) = &mut self.wall_run {
+            let digest = super::story_response::step_input_hash(&input);
             if let Some(history) = &mut self.confirmed_history {
                 for record in history {
-                    record.input_generation = Some(input.clone());
+                    if record.run_id == run.run_id && record.input_sha256.is_none() {
+                        record.input_sha256 = Some(digest);
+                    }
                 }
             }
             if let Some(history) = &mut self.rc_wall_shear {
                 for record in &mut history.checks {
-                    if record.run_id == run.run_id && record.input_generation.is_none() {
-                        record.input_generation = Some(input.clone());
+                    if record.run_id == run.run_id && record.input_sha256.is_none() {
+                        record.input_sha256 = Some(digest);
                     }
                 }
             }

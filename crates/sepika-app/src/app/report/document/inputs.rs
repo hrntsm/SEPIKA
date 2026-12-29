@@ -83,9 +83,12 @@ fn material_uses(
 impl Report<'_> {
     pub(super) fn inputs(&self, materials: &mut Chapter, structure: &mut Chapter) {
         materials.note("使用材料を部位別にまとめ、個別の割当は第4章の断面・配筋に示します。");
-        materials.note("増分時の強度倍率は材料ごとの入力条件です。鋼材の F は板厚に応じた基準強度、鉄筋の基準は fy です。倍率は増分解析の実施や個別の部材への適用を示すものではありません。");
-        structure
-            .note("全体座標系。拘束条件・部材端・配筋の詳細は data/model.json の current を参照してください。");
+        materials.list([
+            "増分時の強度倍率は材料ごとの入力条件です。",
+            "鋼材の F は板厚に応じた基準強度、鉄筋の基準は fy です。",
+            "倍率は増分解析の実施や個別の部材への適用を示すものではありません。",
+        ]);
+        structure.list(["全体座標系。拘束条件・部材端・配筋の詳細は data/model.json の current を参照してください。"]);
         let t = structure.table("計算条件", &["条件ID", "区分", "設定の参照先"]);
         for (id, input) in &self.inputs {
             let kind = match input.settings {
@@ -196,7 +199,10 @@ impl Report<'_> {
             .filter(|m| m.supports_approved_rebar_input())
             .peekable();
         if approved.peek().is_some() {
-            materials.note("梁・柱主筋の許容応力度に用いる指定書の基準強度です。認定書・指定書の適用条件は設計者が確認してください。");
+            materials.list([
+                "梁・柱主筋の許容応力度に用いる指定書の基準強度です。",
+                "認定書・指定書の適用条件は設計者が確認してください。",
+            ]);
             let t = materials.table(
                 "認定主筋の基準強度",
                 &["ID", "名称", "長期用F (N/mm²)", "短期用F (N/mm²)"],
@@ -416,7 +422,11 @@ impl Report<'_> {
 
     pub(super) fn load_cases(&self, c: &mut Chapter, cases: &[ReportLoad<'_>]) {
         use sepika_core::model::MemberLoadKind;
-        c.note("入力係数と計算時の実効係数を分けて示します。Manual は手入力、Auto は準備計算、WallSelfWeight は壁版自重、SeismicAi は載荷階を記録した自動地震力です。");
+        c.list([
+            "入力係数と計算時の実効係数を分けて示します。",
+            "Manual は手入力、Auto は準備計算による荷重です。",
+            "WallSelfWeight は壁版自重、SeismicAi は載荷階を記録した自動地震力です。",
+        ]);
         let t = c.table(
             "荷重ケース",
             &["ケースID", "名称", "種類", "節点荷重数", "部材荷重数"],
@@ -666,7 +676,10 @@ impl Report<'_> {
             "準備計算の記録です。解析で採用した方向別の値は第4章「計算条件」から各実行の設定を参照してください。",
         );
         if !p.stories.is_empty() {
-            c.note("地震用重量の未設定は準備計算で 0 と記録されます。自動算定欄の — は算定記録がないことを示します。");
+            c.list([
+                "地震用重量の未設定は準備計算で 0 と記録されます。",
+                "自動算定欄の — は算定記録がないことを示します。",
+            ]);
             let t = c.table(
                 "階別の地震用重量（準備計算）",
                 &[
