@@ -8,6 +8,28 @@ pub type Point = [f32; 2];
 pub const ORANGE: u32 = 0xd65b20;
 pub const INTERMEDIATE: u32 = 0x008171;
 pub const RECEIVER: u32 = 0x1966af;
+fn drawing_bounds(s: &State) -> impl Iterator<Item = Coord> + '_ {
+    let m = s.project.model();
+    let grid = sepika_app::geometry::space_grid(m);
+    let mut corners = Vec::new();
+    if let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
+        grid.x_lines.first(),
+        grid.x_lines.last(),
+        grid.y_lines.first(),
+        grid.y_lines.last(),
+    ) {
+        let mut zs = m.stories.iter().filter_map(|story| story.sl_mm());
+        let z0 = zs.next().unwrap_or(0.);
+        let z1 = zs.next_back().unwrap_or(z0);
+        for x in [x0.coord, x1.coord] {
+            for y in [y0.coord, y1.coord] {
+                corners.extend([[x, y, z0], [x, y, z1]]);
+            }
+        }
+    }
+    m.nodes.iter().map(|n| n.coord).chain(corners)
+}
+
 fn wall_layer(g: &sepika_app::model::WallDiagram, point: Coord, reference: bool) -> Coord {
     if reference {
         std::array::from_fn(|k| point[k] - g.offset_mm * g.normal[k])
@@ -156,7 +178,7 @@ impl Projection {
         };
         let mut min = [f64::INFINITY; 2];
         let mut max = [f64::NEG_INFINITY; 2];
-        for p in s.project.model().nodes.iter().map(|n| n.coord).chain(
+        for p in drawing_bounds(s).chain(
             s.project
                 .members
                 .iter()
@@ -887,17 +909,20 @@ impl Sheet {
     }
     fn guides(&mut self, s: &State, view: View, proj: &Projection) {
         let p = &s.project;
-        if p.model().nodes.is_empty() {
+        if p.model().nodes.is_empty() && p.axes.is_empty() {
             return;
         }
         let mut lo = [f32::INFINITY; 2];
         let mut hi = [f32::NEG_INFINITY; 2];
-        for n in &p.model().nodes {
-            let pt = proj.map(n.coord);
+        for coord in drawing_bounds(s) {
+            let pt = proj.map(coord);
             for i in 0..2 {
                 lo[i] = lo[i].min(pt[i]);
                 hi[i] = hi[i].max(pt[i]);
             }
+        }
+        if !lo[0].is_finite() {
+            return;
         }
         let tick_gap = if self.key.plot.is_some() {
             (self.rect.h.min(self.rect.w) * 0.135).clamp(36., 80.)

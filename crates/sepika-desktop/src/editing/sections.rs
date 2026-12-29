@@ -113,7 +113,11 @@ impl Form {
             usage: usage_type,
             floor: None,
             story_only: false,
-            name: String::new(),
+            name: if usage_type == FrameSectionUse::Brace {
+                s.brace_marks.next(s)
+            } else {
+                String::new()
+            },
             catalog: if kind == Kind::Slab {
                 None
             } else {

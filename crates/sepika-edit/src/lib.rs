@@ -520,7 +520,7 @@ pub use column_base::*;
 mod foundation;
 mod frame_edit;
 mod layout;
-pub use frame_edit::EditFrameMembers;
+pub use frame_edit::{EditFrameMembers, PlacementDirection};
 pub use layout::{AxisFollowers, LayoutEdit};
 mod levels;
 mod section_material;

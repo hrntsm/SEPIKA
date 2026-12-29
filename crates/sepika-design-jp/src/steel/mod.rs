@@ -531,6 +531,17 @@ pub fn frame_buckling_lengths(
     let (strong_mm, weak_mm) = attr
         .map(|a| (a.lk_y_direct, a.lk_z_direct))
         .unwrap_or_default();
+    if kind == MemberKind::Girder {
+        if let Some(run) = model.girder_run(elem.id) {
+            let [strong, weak] = run.buckling_mm;
+            return buckling_lengths_with_defaults(
+                kind,
+                run.node_span_mm(model).unwrap_or(0.),
+                strong,
+                weak,
+            );
+        }
+    }
     if kind == MemberKind::Column {
         let [y, z] = buckling_length::column_buckling_lengths_mm(model, elem, [strong_mm, weak_mm]);
         return (y.unwrap_or(0.), z.unwrap_or(0.));
@@ -2127,6 +2138,43 @@ pub(crate) mod test_support {
             flange_thick: tf,
         };
         shape.to_section(SectionId(0), format!("H-{}x{}x{}x{}", h, b, tw, tf))
+    }
+}
+
+#[test]
+fn 一本材の軸圧縮座屈長さは未指定軸を両外端の節点間距離とする() {
+    use sepika_core::{
+        frame_gen::{frame_model, FrameSpec},
+        model::GirderRun,
+    };
+    let mut model = frame_model(&FrameSpec {
+        x_spans: vec![4000.; 2],
+        ..Default::default()
+    })
+    .unwrap();
+    let members = model
+        .elements
+        .iter()
+        .filter(|e| {
+            e.nodes.iter().all(|&id| {
+                let p = model.node(id).unwrap().coord;
+                p[1] == 0. && p[2] == 0.
+            })
+        })
+        .map(|e| e.id)
+        .collect::<Vec<_>>();
+    assert_eq!(members.len(), 2);
+    model.girder_runs.push(GirderRun {
+        members: members.clone(),
+        buckling_mm: [None, Some(6300.)],
+    });
+    for id in members {
+        let e = model.element(id).unwrap();
+        assert_eq!(frame_node_span_mm(&model, e), 4000.);
+        assert_eq!(
+            frame_buckling_lengths(&model, e, MemberKind::Girder, None),
+            (8000., 6300.)
+        );
     }
 }
 

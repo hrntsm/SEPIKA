@@ -78,6 +78,7 @@ impl Model {
     pub fn resolve_girder_profiles(
         &self,
     ) -> Result<BTreeMap<ElemId, [Option<ResolvedGirderEnd>; 2]>, String> {
+        self.validate_girder_runs()?;
         let mut result = BTreeMap::new();
         if self.girder_profiles.is_empty() {
             return Ok(result);
@@ -176,6 +177,8 @@ impl Model {
             let [i, j] = elem.nodes.as_slice() else {
                 return Err(format!("{label} の両端を確認できません"));
             };
+            let run = self.girder_run(elem.id);
+            let outer = run.map_or([true; 2], |r| r.outer_ends(elem.id));
             let mut selected = [None::<usize>; 2];
             for &(index, axis) in group {
                 let side = if let Some((kind, d)) = axis {
@@ -196,6 +199,9 @@ impl Model {
                 } else {
                     usize::from(self.girder_profiles[index].end == GirderEnd::J)
                 };
+                if !outer[side] {
+                    continue;
+                }
                 if let Some(old) = selected[side] {
                     if matches!(self.girder_profiles[old].end, GirderEnd::Axis(_)) {
                         if axis.is_some() {
@@ -209,7 +215,7 @@ impl Model {
             if selected == [None; 2] {
                 continue;
             }
-            let length_mm = self.member_length(elem);
+            let length_mm = run.map_or_else(|| self.member_length(elem), |r| r.length_mm(self));
             let mut ends = [None; 2];
             for (side, choice) in selected.into_iter().enumerate() {
                 let Some(index) = choice else { continue };
@@ -256,6 +262,22 @@ impl Model {
                 return Err(format!("{label} の端部断面とハンチが重なり、中央区間を確保できません（全長 {length_mm:.1} mm）"));
             }
             result.insert(elem.id, ends);
+        }
+        for run in &self.girder_runs {
+            let span = self.girder_profile_span(run.members[0], &result);
+            if span
+                .ends
+                .iter()
+                .flatten()
+                .map(|e| e.extent_mm())
+                .sum::<f64>()
+                >= span.length_mm
+            {
+                return Err(format!(
+                    "一本材 #{} の両端の端部断面とハンチが重なり、中央区間を確保できません",
+                    run.members[0].0
+                ));
+            }
         }
         Ok(result)
     }

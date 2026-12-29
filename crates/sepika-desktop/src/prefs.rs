@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 struct Workspace {
     #[serde(default)]
     cad: crate::cad::Settings,
+    #[serde(default)]
+    brace_marks: crate::editing::brace::Marks,
     layout: Layout,
     view: View,
     dock: Dock,
@@ -32,6 +34,7 @@ impl Workspace {
     fn capture(s: &State) -> Self {
         Self {
             cad: s.cad.clone(),
+            brace_marks: s.brace_marks.clone(),
             layout: s.layout,
             view: s.view,
             dock: s.dock,
@@ -44,6 +47,7 @@ impl Workspace {
     }
     fn apply(self, s: &mut State) {
         s.cad = self.cad;
+        s.brace_marks = self.brace_marks;
         s.set_layout(self.layout);
         s.view = self.view;
         s.nav = self.nav;
@@ -84,6 +88,7 @@ mod tests {
         crate::cad::command(&mut s, "plane 3p 10,20,30 10,21,30 10,20,31").unwrap();
         crate::cad::command(&mut s, "plane save A").unwrap();
         crate::cad::command(&mut s, "plane lock").unwrap();
+        s.brace_marks = crate::editing::brace::Marks::parse("marks V K").unwrap();
         let saved = serde_json::to_vec(&Workspace::capture(&s)).unwrap();
         let mut t = State::default();
         t.load(crate::project::Project::example());
@@ -93,6 +98,8 @@ mod tests {
         assert_eq!((t.axis, t.level, t.layout), (3, 1, Layout::Triple));
         assert_eq!(t.cameras[1].pan, [10., 30.]);
         assert!(t.selection.is_empty());
+        assert!(t.brace_marks.matches(View::Plan, "K12"));
+        assert!(t.brace_marks.matches(View::Elevation, "V1"));
         assert!(t.cad.restrict);
         assert_eq!(
             crate::cad::coordinate(&t, "uv 5,7", None).unwrap(),
@@ -105,6 +112,7 @@ mod tests {
             [10., 20., 30.]
         );
         t.load(crate::project::Project::example());
+        assert_eq!(t.brace_marks.horizontal, "HBR");
         assert!(!t.cad.restrict && t.cad.saved.is_empty());
     }
 }

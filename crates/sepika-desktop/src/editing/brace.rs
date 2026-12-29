@@ -1,6 +1,68 @@
 use super::*;
 use connections::Binding;
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Marks {
+    pub vertical: String,
+    pub horizontal: String,
+}
+
+impl Default for Marks {
+    fn default() -> Self {
+        Self {
+            vertical: "BR".into(),
+            horizontal: "HBR".into(),
+        }
+    }
+}
+
+impl Marks {
+    pub fn parse(input: &str) -> Result<Self> {
+        let parts = input.split_whitespace().collect::<Vec<_>>();
+        let ["marks", vertical, horizontal] = parts[..] else {
+            bail!("marks 鉛直の符号 水平の符号　例 marks BR HBR")
+        };
+        ensure!(
+            vertical != horizontal
+                && [vertical, horizontal].iter().all(|s| s
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+                    && !s.ends_with(|c: char| c.is_ascii_digit())),
+            "鉛直・水平で異なる接頭辞を指定してください。末尾の番号は不要です"
+        );
+        Ok(Self {
+            vertical: vertical.into(),
+            horizontal: horizontal.into(),
+        })
+    }
+
+    fn prefix(&self, view: View) -> &str {
+        if view == View::Plan {
+            &self.horizontal
+        } else {
+            &self.vertical
+        }
+    }
+
+    pub fn matches(&self, view: View, name: &str) -> bool {
+        name.strip_prefix(self.prefix(view))
+            .is_some_and(|s| s.bytes().all(|c| c.is_ascii_digit()))
+    }
+
+    pub fn next(&self, s: &State) -> String {
+        (1..)
+            .map(|n| format!("{}{n}", self.prefix(s.view)))
+            .find(|name| {
+                !s.project
+                    .model()
+                    .sections
+                    .iter()
+                    .any(|sec| &sec.name == name)
+            })
+            .unwrap()
+    }
+}
+
 pub type End = (Snap, Option<Binding>);
 
 pub const SHAPES: [BraceShape; 4] = [

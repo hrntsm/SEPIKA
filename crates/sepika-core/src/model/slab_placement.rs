@@ -46,9 +46,11 @@ impl Model {
         let length = crate::geom::vec3::dist(beam.actual_ends[0], beam.actual_ends[1]);
         if let SupportMemberId::Primary(member) = support {
             let profiles = self.resolve_girder_profiles()?;
-            let ends = self.member_end_sections(member);
+            let span = self.girder_profile_span(member, &profiles);
+            let ends: [Option<_>; 2] =
+                std::array::from_fn(|i| self.member_end_sections(span.outer[i])[i]);
             for (side, section) in ends.iter().enumerate() {
-                let rule = profiles.get(&member).and_then(|p| p[side]);
+                let rule = span.ends[side];
                 let different =
                     section.is_some_and(|s| Some(s) != self.elements[member.index()].section);
                 let Some(end) = rule else {
@@ -68,7 +70,12 @@ impl Model {
                     .any(|e| {
                         let [a, b] = e.span;
                         let offset = if side == 0 { a.min(b) } else { 1. - a.max(b) };
-                        offset * length < end.extent_mm()
+                        let start_mm = if side == 0 {
+                            span.start_mm
+                        } else {
+                            span.length_mm - span.start_mm - length
+                        };
+                        start_mm + offset * length < end.extent_mm()
                     })
                 {
                     return Err("上端揃えでない変断面区間の梁上端を確認できません。FL または SL を指定してください".into());

@@ -146,8 +146,17 @@ pub(super) fn drawing(
     let n = p.members.len();
     let girder = m.kind == "大梁";
     let show_splices = preview.is_none() && crate::editing::splice::primary(p, m).is_ok();
+    let run = m
+        .element
+        .and_then(|i| p.model().girder_run(p.model().elements[i].id));
+    let outer = |j| p.profile_member(m, j);
     let (ends, rules) = preview.map_or_else(
-        || (p.profile_ends(m), &p.model().girder_profiles),
+        || {
+            (
+                [p.profile_ends(outer(0))[0], p.profile_ends(outer(2))[1]],
+                &p.model().girder_profiles,
+            )
+        },
         |v| (v.ends, &v.rules),
     );
     let rule = |side: usize| ends[side].map(|e| &rules[e.rule]);
@@ -158,10 +167,17 @@ pub(super) fn drawing(
             rule(j / 2).and_then(|r| r.shape.as_ref())
         }
     };
-    let length_mm = match m.actual.as_slice() {
-        [a, b] => sepika_app::geometry::vec3::dist(*a, *b),
-        _ => 0.,
+    let length_mm = if let Some(r) = run {
+        r.length_mm(p.model())
+    } else {
+        match m.actual.as_slice() {
+            [a, b] => sepika_app::geometry::vec3::dist(*a, *b),
+            _ => 0.,
+        }
     };
+    if let Some(r) = run {
+        bar = bar.child(bold(format!("一本材（{}本）", r.members.len())));
+    }
     bar = bar
         .child(button("前", Action::Select((i + n - 1) % n)))
         .child(button("次", Action::Select((i + 1) % n)))
@@ -207,7 +223,7 @@ pub(super) fn drawing(
     }
     let mut captions = row();
     let cuts = std::array::from_fn(|j| {
-        let shape = override_shape(j).or_else(|| p.section(m, j)?.shape.as_ref());
+        let shape = override_shape(j).or_else(|| p.section(outer(j), j)?.shape.as_ref());
         shape.and_then(Cut::new)
     });
     let align = ends.map(|v| v.map_or(ProfileAlignment::Center, |e| rules[e.rule].alignment));
@@ -216,7 +232,7 @@ pub(super) fn drawing(
         let description = if j == 1 {
             let clear_mm = length_mm - ends.iter().flatten().map(|e| e.extent_mm()).sum::<f64>();
             if ends == [None; 2] {
-                format!("全長 {} mm", m.length())
+                format!("全長 {length_mm:.1} mm")
             } else {
                 format!("中央 {clear_mm:.1} / 全長 {length_mm:.1} mm")
             }
@@ -243,7 +259,7 @@ pub(super) fn drawing(
                     "{name}{base}・{level}　端部 {:.1} / ハンチ {:.1} mm",
                     end.constant_mm, end.haunch_mm
                 )
-            } else if m.sections[j] == m.sections[1] {
+            } else if outer(j).sections[j] == m.sections[1] {
                 "中央と同じ".into()
             } else {
                 "割当断面・長さ未指定".into()
@@ -252,9 +268,9 @@ pub(super) fn drawing(
         let size = override_shape(j)
             .map(SectionShape::dimension_label)
             .unwrap_or_else(|| {
-                p.section(m, j)
+                p.section(outer(j), j)
                     .and_then(|sec| sec.shape.as_ref())
-                    .map_or_else(|| p.size(m, j), SectionShape::dimension_label)
+                    .map_or_else(|| p.size(outer(j), j), SectionShape::dimension_label)
             });
         captions = captions.child(
             div()
@@ -270,7 +286,8 @@ pub(super) fn drawing(
                         .child(bold(size)),
                 )
                 .when(show_splices, |d| {
-                    let spec = crate::editing::splice::specification(p, m, j).unwrap_or("未設定");
+                    let spec =
+                        crate::editing::splice::specification(p, outer(j), j).unwrap_or("未設定");
                     d.child(row().justify_center().child(button(
                         &format!("継手　{spec}"),
                         Action::Build(Build::SpliceSpec(j)),

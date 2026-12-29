@@ -168,6 +168,11 @@ pub struct Model {
     /// 建物部材の取付条件。解析用の区間と交差節点は保存しない。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frame_connections: Vec<FrameConnection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub girder_runs: Vec<GirderRun>,
+    /// 作業モデルで解決した各分割材の検定位置 ξ と断面。剛性には使用しない。
+    #[serde(skip)]
+    pub girder_run_checks: std::collections::BTreeMap<ElemId, Vec<(f64, SectionId)>>,
     /// 断面符号ごとの小梁端部接合条件。未登録の符号は接合部未検定。
     #[serde(default)]
     pub secondary_beam_bolts: std::collections::BTreeMap<String, SecondaryBeamBoltConnection>,
@@ -1461,6 +1466,7 @@ impl Model {
             && self.brace_joints == other.brace_joints
             && self.story_links == other.story_links
             && self.layout_rules == other.layout_rules
+            && self.girder_runs == other.girder_runs
             && self.frame_connections == other.frame_connections
             && self.edge_slabs == other.edge_slabs
             && self.beam_layouts == other.beam_layouts
@@ -1806,6 +1812,9 @@ impl Model {
             if let EdgePlan::Corner { other, .. } = &mut slab.plan {
                 f(other);
             }
+        }
+        for run in &mut self.girder_runs {
+            run.members.iter_mut().for_each(&mut f);
         }
         for c in &mut self.frame_connections {
             match c {

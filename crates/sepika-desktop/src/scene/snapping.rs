@@ -73,7 +73,10 @@ fn beam_tops(s: &State, m: &Member, out: &mut Vec<Segment>) -> Option<()> {
     let place = p.model().beam_placement(m.support?).ok()?;
     let [a, b] = place.actual_ends;
     let x = place.axes[0];
-    let ends = p.profile_ends(m);
+    let ends = [
+        p.profile_ends(p.profile_member(m, 0))[0],
+        p.profile_ends(p.profile_member(m, 2))[1],
+    ];
     if ends == [None; 2] {
         let cuts = place.top_surface_breaks_mm().ok()?;
         for pair in cuts.windows(2) {
@@ -93,7 +96,7 @@ fn beam_tops(s: &State, m: &Member, out: &mut Vec<Segment>) -> Option<()> {
         return None;
     }
     let depth = |j: usize, rule: Option<usize>| {
-        let mut sec = p.section(m, j)?.clone();
+        let mut sec = p.section(p.profile_member(m, j), j)?.clone();
         if let Some(i) = rule
             && let Some(shape) = &p.model().girder_profiles[i].shape
         {
@@ -108,7 +111,11 @@ fn beam_tops(s: &State, m: &Member, out: &mut Vec<Segment>) -> Option<()> {
         ((hi + lo).abs() < 1e-6).then_some(hi - lo)
     };
     let center = depth(1, None)?;
-    let mut inner = [a, b].map(|q| add(q, [0., 0., center / 2.]));
+    let outer = [
+        *p.profile_member(m, 0).actual.first()?,
+        *p.profile_member(m, 2).actual.last()?,
+    ];
+    let mut inner = outer.map(|q| add(q, [0., 0., center / 2.]));
     let mut pieces = vec![];
     for (k, end) in ends.into_iter().enumerate() {
         let Some(e) = end else { continue };
@@ -124,8 +131,22 @@ fn beam_tops(s: &State, m: &Member, out: &mut Vec<Segment>) -> Option<()> {
             pieces.push([bend, inner[k]])
         }
     }
-    out.extend(pieces);
-    out.push(inner);
+    pieces.push(inner);
+    let length_mm = dist(a, b);
+    for [u, v] in pieces {
+        let start = dot(sub(u, a), x);
+        let end = dot(sub(v, a), x);
+        if start.min(end) > length_mm || start.max(end) < 0. || start == end {
+            continue;
+        }
+        let point = |at: f64| {
+            add(
+                u,
+                scale(sub(v, u), (at.clamp(0., length_mm) - start) / (end - start)),
+            )
+        };
+        out.push([point(start), point(end)]);
+    }
     Some(())
 }
 
