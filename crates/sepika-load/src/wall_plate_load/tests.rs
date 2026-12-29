@@ -103,6 +103,7 @@ fn bay() -> Model {
     m.elements[1].section = Some(col.id);
     m.sections = vec![wall_sec, beam_sec, col];
     m.materials = vec![Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),

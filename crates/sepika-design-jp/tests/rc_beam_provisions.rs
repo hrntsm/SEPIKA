@@ -1,4 +1,4 @@
-use sepika_core::ids::{ElemId, LoadCaseId};
+use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, SectionId};
 use sepika_core::model::{MemberLoad, MemberLoadKind, Model};
 use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
 use sepika_design_jp::design_load::MemberLoadSource;
@@ -11,8 +11,7 @@ use sepika_element::frame::beam::MemberForces;
 #[path = "fixtures/rc_beam_asymmetric_model.rs"]
 mod input;
 
-#[test]
-fn 長期負曲げの最大位置では曲げが適合しても引張鉄筋量不足を示す() {
+fn two_top_bars() -> Model {
     let mut model = input::model(false);
     model.sections[0] = input::section(600.0, 600.0, 13.0, &[2], &[4]);
     let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut() else {
@@ -21,6 +20,60 @@ fn 長期負曲げの最大位置では曲げが適合しても引張鉄筋量�
     rebar.main_dia = RebarSize::Standard(StandardRebar::D13);
     rebar.cover = 37.;
     rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D13);
+    model
+}
+
+#[test]
+fn 長期の最小引張鉄筋量は最大曲げとなる端部の指定強度で照査する() {
+    let mut model = two_top_bars();
+    let mut main = model.materials[1].clone();
+    main.id = MaterialId(2);
+    main.name = "USD590".into();
+    main.approved_rebar.long_term_n_mm2 = Some(345.);
+    model.sections[0].rebar_material = Some(main.id);
+    model.materials.push(main.clone());
+    main.id = MaterialId(3);
+    main.name = "USD685B".into();
+    main.approved_rebar.long_term_n_mm2 = Some(292.5);
+    let mut end = model.sections[0].clone();
+    end.id = SectionId(1);
+    end.name = "G1端部".into();
+    end.rebar_material = Some(main.id);
+    model.materials.push(main);
+    model.set_member_end_sections(ElemId(0), [Some(end.id), None]);
+    model.sections.push(end);
+    let check = |model: &Model| {
+        run_member_design_checks(
+            model,
+            &moments(&[(0., -23e6), (0.5, 0.), (1., 0.)]),
+            &[],
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Long,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let report = check(&model);
+    // d=540.5 mm、ft=195 N/mm²。必要量の4/3は332.528 mm²、上端2-D13は253.4 mm²。
+    assert!(report.member_checks.iter().any(|(_, pos, row)| {
+        *pos == 0. && matches!(row, CheckOutcome::Checked(r) if r.components.iter().any(|c|
+            c.kind == CheckKind::Provision && c.detail.contains("負曲げ") && (c.ratio - 1.312_265_162).abs() < 1e-8))
+    }), "{:?}", report.member_checks);
+    let mut concrete = model.materials[0].clone();
+    concrete.id = MaterialId(4);
+    concrete.fc = None;
+    model.sections[1].material = Some(concrete.id);
+    model.materials.push(concrete);
+    assert!(has_minimum_hold(&check(&model), "設計基準強度"));
+    model.sections[1].material = Some(MaterialId(0));
+    model.materials[3].approved_rebar.long_term_n_mm2 = None;
+    assert!(has_minimum_hold(&check(&model), "長期許容引張応力度"));
+}
+
+#[test]
+fn 長期負曲げの最大位置では曲げが適合しても引張鉄筋量不足を示す() {
+    let model = two_top_bars();
     let moments = [(0.0, -23e6), (0.25, -40e6), (0.5, 20e6), (1.0, -10e6)];
     let forces = MemberForces {
         at: moments

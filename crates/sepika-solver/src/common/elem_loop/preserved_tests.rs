@@ -84,6 +84,7 @@ fn damper_and_fiber_model(
             shear: Some(78846.15),
             fc: None,
             fy: Some(235.0),
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         }],

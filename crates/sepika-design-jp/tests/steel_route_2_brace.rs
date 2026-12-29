@@ -32,6 +32,7 @@ fn unamplified_route_2_brace_demand_can_pass_when_amplified_demand_fails() {
             shear: None,
             fc: None,
             fy: Some(235.0),
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         }],

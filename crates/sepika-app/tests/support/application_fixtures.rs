@@ -108,6 +108,7 @@ fn aligned_portal_frame() -> sepika_core::model::Model {
     });
 
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: sepika_core::ids::MaterialId(0),
@@ -121,6 +122,7 @@ fn aligned_portal_frame() -> sepika_core::model::Model {
         fy: None,
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: sepika_core::ids::MaterialId(1),
@@ -300,6 +302,7 @@ fn assign_massless_slab_sections(model: &mut sepika_core::model::Model) {
         fc: None,
         fy: Some(235.0),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     let section = SectionId(model.sections.len() as u32);
@@ -333,6 +336,7 @@ pub(super) fn set_floor_test_self_weight_geometry(model: &mut sepika_core::model
         fc: None,
         fy: Some(235.0),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     for section in &mut model.sections {

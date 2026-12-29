@@ -323,6 +323,7 @@ mod tests {
             fc: None,
             fy: None,
             concrete_class: sepika_core::units::ConcreteClass::Normal,
+            approved_rebar: Default::default(),
             strength_factor: None,
         }
     }

@@ -193,50 +193,39 @@ impl RcDesign {
         let material_issue =
             crate::material_strength::main_rebar_category_issue(ctx.rebar_material.as_ref())
                 .or_else(|| {
-                    crate::material_strength::main_rebar_grade_requiring_approval(main_rebar_grade(
+                    crate::material_strength::main_rebar_allowable_issue(
                         ctx.rebar_material.as_ref(),
-                    ))
-                    .map(|family| format!("{family}系主筋の認定に基づく許容応力度を確認できません"))
+                        ctx.term == LoadTerm::Long,
+                    )
                 })
                 .map(|reason| format!("RC 検定: 断面「{}」の{reason}", sec.name));
         let shear_material_issue = crate::material_strength::shear_rebar_category_issue(
             sec,
             ctx.shear_rebar_material.as_ref(),
         );
+        warnings.extend(crate::material_strength::approved_rebar_warning(
+            ctx.rebar_material.as_ref(),
+            &sec.name,
+            Some(ctx.term),
+        ));
         let main_rebar_valid = material_issue.is_none();
         let shear_rebar_valid = shear_material_issue.is_none();
-        let beam = matches!(sec.shape, Some(SectionShape::RcBeamRect { .. }));
         let mut section_issue = None;
-        let outcome = if let (false, true, true, Some(reason)) = (
-            beam,
+        let outcome = Self::check_section(
+            forces,
+            sec,
+            mat,
+            ctx,
             main_rebar_valid,
             shear_rebar_valid,
             missing_shear_reference,
-        ) {
-            CheckOutcome::Skipped {
-                reason: reason.into(),
-            }
-        } else {
-            Self::check_section(
-                forces,
-                sec,
-                mat,
-                ctx,
-                main_rebar_valid,
-                shear_rebar_valid,
-                missing_shear_reference,
-                column_gravity,
-                &mut section_issue,
-                &mut warnings,
-            )
-        };
+            column_gravity,
+            &mut section_issue,
+            &mut warnings,
+        );
         let incomplete =
             combine_incomplete_reasons(material_issue, shear_material_issue.as_deref());
-        let incomplete = if beam || incomplete.is_some() {
-            combine_incomplete_reasons(incomplete, missing_shear_reference)
-        } else {
-            incomplete
-        };
+        let incomplete = combine_incomplete_reasons(incomplete, missing_shear_reference);
         let incomplete = combine_incomplete_reasons(incomplete, section_issue.as_deref());
         let strict_column_gravity = column_gravity.requires_exact_gravity();
         let incomplete = if let Some(qd) = ctx.seismic_qd.as_ref().filter(|qd| {

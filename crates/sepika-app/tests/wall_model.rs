@@ -226,6 +226,7 @@ fn wall_bay_model() -> Model {
     model.sections.push(wall_girder_section);
 
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -239,6 +240,7 @@ fn wall_bay_model() -> Model {
         fy: Some(235.0),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(1),
@@ -252,6 +254,7 @@ fn wall_bay_model() -> Model {
         fy: None,
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(2),

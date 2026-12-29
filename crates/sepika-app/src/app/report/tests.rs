@@ -62,6 +62,32 @@ fn 使用材料は部位ごとにまとめ材端断面を含めて未使用断�
 }
 
 #[test]
+fn 認定主筋の指定値を降伏強度と区別して記載する() {
+    use sepika_core::{ids::MaterialId, model::MaterialCategory};
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    let model = &mut app.core.model;
+    let mut m = model.materials[0].clone();
+    m.id = MaterialId(1);
+    m.name = "USD685A".into();
+    m.category = MaterialCategory::Rebar;
+    m.fy = Some(685.0);
+    m.approved_rebar.long_term_n_mm2 = Some(345.0);
+    model.materials.push(m);
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let data: Value = serde_json::from_str(&files["data/model.json"]).unwrap();
+    let input = &data["current"]["materials"][1];
+    assert_eq!(input["fy"], 685.0);
+    assert_eq!(input["approved_rebar"]["long_term_n_mm2"], 345.0);
+    assert!(input["approved_rebar"]["short_term_n_mm2"].is_null());
+    let md = &files["markdown/02_使用構造材料.md"];
+    assert!(md.contains("長期用F") && md.contains("短期用F"));
+    assert!(md
+        .lines()
+        .any(|row| row.contains("USD685A") && row.contains("345") && !row.contains("685.0")));
+}
+
+#[test]
 fn 増分時の強度倍率は材種と用途で区別し入力欄を上書きしない() {
     use sepika_core::{ids::MaterialId, model::MaterialCategory};
     let mut app = App::default();

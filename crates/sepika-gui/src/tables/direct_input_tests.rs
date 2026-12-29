@@ -130,6 +130,8 @@ fn material_value(app: &App, field: sepika_edit::MaterialField) -> Option<f64> {
         Fc => m.fc,
         Fy => m.fy,
         StrengthFactor => m.strength_factor,
+        LongTermF => m.approved_rebar.long_term_n_mm2,
+        ShortTermF => m.approved_rebar.short_term_n_mm2,
     }
 }
 fn assert_edited(app: &App) {
@@ -245,6 +247,73 @@ fn begin_material_text_edit(ctx: &egui::Context, app: &mut App, id: egui::Id, te
 fn edit_cell(ctx: &egui::Context, app: &mut App, field: sepika_edit::MaterialField, text: &str) {
     begin_cell_edit(ctx, app, field, text);
     lose_focus(ctx, app);
+}
+
+#[test]
+fn 認定主筋の基準強度を個別に確定し名称変更で両欄を消去する() {
+    use sepika_core::model::MaterialCategory;
+    use sepika_edit::MaterialField::*;
+    let ctx = egui::Context::default();
+    let mut app = ready_app();
+    let material = &mut app.session.core.model.materials[0];
+    material.category = MaterialCategory::Rebar;
+    material.name = "USD685A".into();
+    material.fy = Some(685.0);
+    material.strength_factor = Some(1.0);
+    for text in ["-1", "0", "NaN"] {
+        let before = snapshot(&app);
+        edit_cell(&ctx, &mut app, LongTermF, text);
+        assert_eq!(snapshot(&app), before);
+    }
+    edit_cell(&ctx, &mut app, LongTermF, "345");
+    assert_edited(&app);
+    assert_eq!(material_value(&app, LongTermF), Some(345.0));
+    assert_eq!(material_value(&app, ShortTermF), None);
+    edit_cell(&ctx, &mut app, ShortTermF, "590");
+    let output = frame(&ctx, &mut app, true, vec![]);
+    for expected in [
+        "長期 230 N/mm²",
+        "短期 590 N/mm²",
+        "警告　設計者は大臣認定書",
+    ] {
+        assert!(
+            output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(expected))
+            ),
+            "{expected}"
+        );
+    }
+    edit_cell(&ctx, &mut app, LongTermF, "");
+    assert_eq!(material_value(&app, LongTermF), None);
+    assert_eq!(material_value(&app, ShortTermF), Some(590.0));
+    app.session
+        .core
+        .scoped
+        .undo
+        .undo(&mut app.session.core.model);
+    let id = material_name_id(&app, 0);
+    begin_material_text_edit(&ctx, &mut app, id, "USD685B");
+    lose_focus(&ctx, &mut app);
+    assert_eq!(material_value(&app, LongTermF), None);
+    assert_eq!(material_value(&app, ShortTermF), None);
+    app.session
+        .core
+        .scoped
+        .undo
+        .undo(&mut app.session.core.model);
+    assert_eq!(app.session.core.model.materials[0].name, "USD685A");
+    assert_eq!(material_value(&app, LongTermF), Some(345.0));
+    assert_eq!(material_value(&app, ShortTermF), Some(590.0));
+    app.session
+        .core
+        .scoped
+        .undo
+        .redo(&mut app.session.core.model);
+    assert_eq!(app.session.core.model.materials[0].name, "USD685B");
+    assert_eq!(material_value(&app, LongTermF), None);
+    assert_eq!(material_value(&app, ShortTermF), None);
+    assert_eq!(material_value(&app, Fy), Some(685.0));
+    assert_eq!(material_value(&app, StrengthFactor), Some(1.0));
 }
 
 fn material_name_id(app: &App, id: u32) -> egui::Id {
@@ -757,6 +826,7 @@ fn issue546_real_strength_loss_focus_and_standard_e_contract() {
             shear: None,
             fc: Some(24.0),
             fy: None,
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
     fresh(&mut app);
@@ -1137,6 +1207,7 @@ fn issue546_real_nonfinite_repair_undo_redo_restores_original_model() {
                     shear: None,
                     fc: Some(24.0),
                     fy: None,
+                    approved_rebar: Default::default(),
                     strength_factor: None,
                 });
             app.session.core.model.materials[0].concrete_class =
@@ -1149,6 +1220,8 @@ fn issue546_real_nonfinite_repair_undo_redo_restores_original_model() {
                 Fc => m.fc = Some(old),
                 Fy => m.fy = Some(old),
                 StrengthFactor => m.strength_factor = Some(old),
+                LongTermF => m.approved_rebar.long_term_n_mm2 = Some(old),
+                ShortTermF => m.approved_rebar.short_term_n_mm2 = Some(old),
             }
             let before = rmp_serde::to_vec_named(&app.session.core.model).unwrap();
             edit_cell(&ctx, &mut app, field, "204000");

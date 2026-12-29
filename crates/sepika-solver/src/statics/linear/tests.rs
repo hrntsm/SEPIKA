@@ -207,6 +207,7 @@ fn ss_beam(l: f64, member: Vec<MemberLoad>) -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -634,6 +635,7 @@ fn make_axial_cantilever() -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1169,6 +1171,7 @@ fn braced_frame(kind: sepika_core::model::LoadCaseKind) -> Model {
         property_basis: Default::default(),
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1311,6 +1314,7 @@ fn column_with_parallel_vertical_brace() -> Model {
         property_basis: Default::default(),
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1561,6 +1565,7 @@ fn braced_portal(fx: f64) -> Model {
         property_basis: Default::default(),
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1737,6 +1742,7 @@ fn rigid_floor_portal(with_rigid_floor: bool) -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),

@@ -77,6 +77,7 @@ fn make_frame(nx: usize, ny: usize, nz: usize, n_cases: usize) -> Model {
             ..Section::zero(SectionId(0), "H-400".into())
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),

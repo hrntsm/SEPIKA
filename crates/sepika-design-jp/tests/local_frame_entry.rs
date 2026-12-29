@@ -33,6 +33,7 @@ fn whole_model_design_entry_rejects_invalid_local_reference_with_member_id() {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         }],
         nodes: (0..2)

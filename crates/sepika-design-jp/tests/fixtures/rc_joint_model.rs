@@ -115,6 +115,7 @@ pub fn model() -> Model {
             fc,
             fy,
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         })
         .collect(),

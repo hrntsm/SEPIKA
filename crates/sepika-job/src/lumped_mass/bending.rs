@@ -424,6 +424,7 @@ mod tests {
             shear: None,
             fy: Some(50.0),
             fc: None,
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         });

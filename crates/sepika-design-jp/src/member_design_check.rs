@@ -1666,6 +1666,7 @@ fn run_member_design_checks_impl(
                     Some(*end_axials),
                     1.0,
                     true,
+                    &mut diagnostics,
                 )
                 .map(|mut mechanism| {
                     for demand in [&mut mechanism.qy, &mut mechanism.qz] {
@@ -2025,14 +2026,9 @@ fn run_member_design_checks_impl(
         let mut column_face_gravity = Vec::new();
         let mut column_face_issues = Vec::new();
         let mut end_forces = [None; 2];
-        let main_rebar_approved = crate::material_strength::main_rebar_grade_requiring_approval(
-            crate::rc::main_rebar_grade(ctx.rebar_material.as_ref()),
-        )
-        .is_none();
-        let qd2_alternative =
-            (options.qd_method == QdMethod::Min && !wrong_main_rebar && main_rebar_approved)
-                .then(|| column_qd1.as_ref()?.qd2_reason())
-                .flatten();
+        let qd2_alternative = (options.qd_method == QdMethod::Min && !wrong_main_rebar)
+            .then(|| column_qd1.as_ref()?.qd2_reason())
+            .flatten();
         let alternative_mechanism = qd2_alternative.and_then(|_| {
             crate::rc::compute_column_mechanism(
                 model,
@@ -2042,6 +2038,7 @@ fn run_member_design_checks_impl(
                 None,
                 1.0,
                 false,
+                &mut diagnostics,
             )
         });
         let face_qd2 = term == LoadTerm::Short
@@ -2536,6 +2533,7 @@ fn run_member_design_checks_impl(
                 remove_steel_roundoff(&mut section.forces, scale);
             }
         }
+        let mut qd1_used = false;
         let member_qd = ctx.seismic_qd.take();
         for section in selected_sections {
             let pos = section.forces.pos;
@@ -2952,6 +2950,9 @@ fn run_member_design_checks_impl(
                         }
                     }
                 }
+                if let CheckOutcome::Checked(result) = &outcome {
+                    qd1_used |= result.uses_qd1();
+                }
                 check_incomplete = incomplete;
                 outcome
             } else {
@@ -3057,6 +3058,27 @@ fn run_member_design_checks_impl(
                 outcome,
                 incomplete.as_deref(),
             );
+        }
+        if qd1_used {
+            let mut previous = None;
+            for side in 0..2 {
+                let Some(end) =
+                    model.member_section_at(elem, sepika_core::model::MemberPosition::end(side))
+                else {
+                    continue;
+                };
+                if previous == Some(end.id) {
+                    continue;
+                }
+                previous = Some(end.id);
+                let main = end
+                    .rebar_material
+                    .and_then(|id| model.materials.get(id.index()));
+                diagnostics.extend(
+                    crate::material_strength::approved_rebar_warning(main, &end.name, None)
+                        .map(|warning| warning.member(*elem_id)),
+                );
+            }
         }
         ctx.seismic_qd = member_qd;
         if ctx.has_member_end_sections {
@@ -3167,7 +3189,7 @@ fn run_member_design_checks_impl(
                         member_first_row,
                         *elem_id,
                         &check_positions,
-                        mat,
+                        model,
                         &ctx,
                         stations,
                     );

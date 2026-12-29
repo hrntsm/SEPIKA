@@ -124,6 +124,7 @@ fn concrete(fy: Option<f64>) -> Material {
         fc: Some(24.0),
         fy,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     }
 }

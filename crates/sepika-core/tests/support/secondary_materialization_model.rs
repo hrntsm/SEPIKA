@@ -13,6 +13,7 @@ pub fn model() -> Model {
         fc: None,
         fy: Some(235.),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     let mut section = sepika_core::section_shape::SectionShape::SteelH {

@@ -74,6 +74,7 @@ pub fn portal_frame() -> Model {
     model.sections.push(beam_section);
 
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),

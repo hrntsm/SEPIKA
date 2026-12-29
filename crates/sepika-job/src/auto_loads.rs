@@ -633,6 +633,7 @@ mod tests {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         let shapes = [
@@ -717,6 +718,7 @@ mod tests {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         let section_id = SectionId(model.sections.len() as u32);
@@ -1089,6 +1091,7 @@ mod tests {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         model.sections[0].material = Some(MaterialId(0));
@@ -1197,6 +1200,7 @@ mod tests {
             ..Default::default()
         };
         model.materials.push(Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1587,6 +1591,7 @@ mod cascade_tests {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         }];
         let mut sections = vec![Section {

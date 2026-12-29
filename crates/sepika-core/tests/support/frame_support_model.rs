@@ -17,6 +17,7 @@ pub fn rectangle(wall: bool, kinds: [ElementKind; 4]) -> Model {
         fc: None,
         fy: Some(235.),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     for (i, usage) in [FrameSectionUse::Girder, FrameSectionUse::Column]

@@ -1,7 +1,7 @@
 //! 材料の編集コマンド（追加・削除・プロパティ編集）。
 
 use super::*;
-use sepika_core::model::MaterialCategory;
+use sepika_core::model::{ApprovedRebarStrengths, Material, MaterialCategory};
 
 /// 材料追加。末尾に `MaterialId(len)` で追加する（ID＝配列インデックスの不変条件を維持）。
 /// 逆操作は材料削除。
@@ -35,6 +35,7 @@ impl EditCommand for AddMaterial {
         }
         let new_id = MaterialId(model.materials.len() as u32);
         model.materials.push(sepika_core::model::Material {
+            approved_rebar: Default::default(),
             strength_factor: self.strength_factor,
             concrete_class: self.concrete_class,
             id: new_id,
@@ -96,9 +97,11 @@ pub enum MaterialField {
     Fc,
     Fy,
     StrengthFactor,
+    LongTermF,
+    ShortTermF,
 }
 
-/// 材料プロパティ変更（E・ポアソン比・密度・Fc・Fy・保有耐力計算用強度割増係数）。
+/// 材料プロパティ変更。指定書の基準強度 [N/mm²] は対象の鉄筋に限り、正の有限値または未指定。
 pub struct SetMaterialField {
     pub id: MaterialId,
     pub field: MaterialField,
@@ -122,6 +125,17 @@ impl EditCommand for SetMaterialField {
         }
         if self.value.is_some_and(|v| !v.is_finite()) {
             return reject("非有限");
+        }
+        if matches!(
+            self.field,
+            MaterialField::LongTermF | MaterialField::ShortTermF
+        ) {
+            if !model.materials[idx].supports_approved_rebar_input() {
+                return reject("指定書の基準強度を入力できない材種です");
+            }
+            if self.value.is_some_and(|v| v <= 0.0) {
+                return reject("指定書の基準強度には正の値を入力してください");
+            }
         }
         if self.value.is_none()
             && matches!(
@@ -195,6 +209,12 @@ fn replace_material_field(
         MaterialField::Fc => std::mem::replace(&mut mat.fc, value),
         MaterialField::Fy => std::mem::replace(&mut mat.fy, value),
         MaterialField::StrengthFactor => std::mem::replace(&mut mat.strength_factor, value),
+        MaterialField::LongTermF => {
+            std::mem::replace(&mut mat.approved_rebar.long_term_n_mm2, value)
+        }
+        MaterialField::ShortTermF => {
+            std::mem::replace(&mut mat.approved_rebar.short_term_n_mm2, value)
+        }
     }
 }
 
@@ -210,11 +230,13 @@ impl EditCommand for SetMaterialName {
         if idx >= model.materials.len() || model.materials[idx].id != self.id {
             return Box::new(Noop);
         }
-        let old = std::mem::replace(&mut model.materials[idx].name, self.name.clone());
-        Box::new(SetMaterialName {
-            id: self.id,
-            name: old,
-        })
+        let mat = &mut model.materials[idx];
+        if self.name == mat.name {
+            return Box::new(Noop);
+        }
+        let old = RestoreMaterialIdentity::take(mat, self.label());
+        mat.name.clone_from(&self.name);
+        old
     }
 
     fn label(&self) -> &str {
@@ -247,14 +269,57 @@ impl EditCommand for SetMaterialCategory {
                 "標準で使用中の材料区分は変更できません".into(),
             ));
         }
-        let old = std::mem::replace(&mut model.materials[idx].category, self.category);
-        Box::new(SetMaterialCategory {
-            id: self.id,
-            category: old,
-        })
+        let mat = &mut model.materials[idx];
+        if self.category == mat.category {
+            return Box::new(Noop);
+        }
+        let old = RestoreMaterialIdentity::take(mat, self.label());
+        mat.category = self.category;
+        old
     }
 
     fn label(&self) -> &str {
         "材料区分変更"
+    }
+}
+
+struct RestoreMaterialIdentity {
+    id: MaterialId,
+    name: String,
+    category: MaterialCategory,
+    approved_rebar: ApprovedRebarStrengths,
+    label: String,
+}
+
+impl RestoreMaterialIdentity {
+    fn take(mat: &mut Material, label: &str) -> Box<Self> {
+        Box::new(Self {
+            id: mat.id,
+            name: mat.name.clone(),
+            category: mat.category,
+            approved_rebar: std::mem::take(&mut mat.approved_rebar),
+            label: label.into(),
+        })
+    }
+}
+
+impl EditCommand for RestoreMaterialIdentity {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(mat) = model
+            .materials
+            .get_mut(self.id.index())
+            .filter(|m| m.id == self.id)
+        else {
+            return Box::new(Noop);
+        };
+        let old = Self::take(mat, self.label());
+        mat.name.clone_from(&self.name);
+        mat.category = self.category;
+        mat.approved_rebar = self.approved_rebar;
+        old
+    }
+
+    fn label(&self) -> &str {
+        &self.label
     }
 }

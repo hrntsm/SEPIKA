@@ -830,6 +830,7 @@ pub(super) fn two_story_model() -> Model {
         property_basis: Default::default(),
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1135,6 +1136,7 @@ fn test_compute_static_indeterminacy_indeterminate_portal() {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1375,6 +1377,7 @@ fn portal_frame_model(fy: f64, seismic_weight: f64) -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1545,6 +1548,7 @@ fn test_portal_frame_collapse_load() {
 #[test]
 fn test_compute_shear_yield_qy_static_formulas_and_guards() {
     let steel = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1572,6 +1576,7 @@ fn test_compute_shear_yield_qy_static_formulas_and_guards() {
 
     // Qy = as・0.7√fc（慣用値へフォールバック）。
     let rc = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1646,6 +1651,7 @@ fn test_compute_shear_yield_qy_real_rebar_beam_uses_unfavorable_top_or_bottom() 
         fc: Some(24.0),
         fy: None,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     };
     let rebar_mat = Material {
@@ -1719,6 +1725,7 @@ fn test_compute_shear_yield_qy_rc_rect_matches_arakawa_handcalc() {
     sec.rebar_material = Some(MaterialId(1));
     sec.shear_rebar_material = Some(MaterialId(2));
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1838,6 +1845,7 @@ fn test_section_rebar_materials_are_reflected_in_capacities() {
         .to_section(SectionId(0), "RC-400x600".into())
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -2219,6 +2227,7 @@ pub(super) fn rc_column_model_with_rigid_zone(
     sec.rebar_material = Some(MaterialId(1));
     sec.shear_rebar_material = Some(MaterialId(2));
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -2690,6 +2699,7 @@ fn steel_hinge_model(name: &str, fy: f64, strength_factor: Option<f64>) -> Model
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -3953,6 +3963,7 @@ pub(super) fn wall_story_model_with(lw: f64, seismic_weight: f64) -> Model {
         ],
         materials: vec![
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),
@@ -3966,6 +3977,7 @@ pub(super) fn wall_story_model_with(lw: f64, seismic_weight: f64) -> Model {
                 fy: None,
             },
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(1),

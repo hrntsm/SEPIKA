@@ -192,6 +192,7 @@ mod tests {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: Some(1.1),
         });
         let mut sec = SectionShape::SteelH {
@@ -245,6 +246,7 @@ mod tests {
             fc: Some(24.0),
             fy: None,
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         let rebar = RcRectColumnRebar {

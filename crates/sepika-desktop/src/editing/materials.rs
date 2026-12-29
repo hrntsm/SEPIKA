@@ -21,6 +21,7 @@ pub enum Choice {
     Preset(usize),
     User(usize),
     Custom,
+    ApprovedRebar(MaterialId),
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pick {
@@ -171,6 +172,7 @@ pub fn standard(p: &MaterialPreset, id: MaterialId) -> Material {
         fc: p.fc,
         fy: p.fy,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     }
 }
@@ -179,18 +181,36 @@ pub fn summary(v: &Material) -> String {
         v.fc.map(|x| format!("Fc {x}"))
             .or_else(|| v.fy.map(|x| format!("fy {x}")))
             .unwrap_or_default();
-    format!(
+    let mut text = format!(
         "{}　{strength}\nE {:.1}　G {:.1} N/mm²\nν {}　ρ {:.4} t/m³",
         v.name,
         v.young,
         v.shear_modulus(),
         v.poisson,
         mass_density_t_per_m3(v.density)
-    )
+    );
+    if v.supports_approved_rebar_input() {
+        let value = |v: Option<f64>| v.map_or_else(|| "未指定".into(), |x| x.to_string());
+        text.push_str(&format!(
+            "\n長期用F {}　短期用F {} N/mm²\n{}\n{}",
+            value(v.approved_rebar.long_term_n_mm2),
+            value(v.approved_rebar.short_term_n_mm2),
+            sepika_app::check_view::approved_rebar_limits(v),
+            sepika_app::check_view::APPROVED_REBAR_WARNING,
+        ));
+    }
+    text
+}
+fn approved_strengths(values: &[&str]) -> Result<[Option<f64>; 2]> {
+    let [long, short] = values else {
+        bail!("長期用F,短期用F の順で入力してください。空欄は未指定です")
+    };
+    let parse = |v: &str| (!v.is_empty()).then(|| v.parse::<f64>()).transpose();
+    Ok([parse(long)?, parse(short)?])
 }
 fn custom(category: MaterialCategory, input: &str) -> Result<Material> {
     let values = input.split([',', '、']).map(str::trim).collect::<Vec<_>>();
-    let [name, e, nu, rho, strength] = values.as_slice() else {
+    let [name, e, nu, rho, strength, rest @ ..] = values.as_slice() else {
         bail!("材料名,E,ν,ρ,強度 の順で入力してください")
     };
     let concrete = category == MaterialCategory::Concrete;
@@ -199,7 +219,7 @@ fn custom(category: MaterialCategory, input: &str) -> Result<Material> {
         !material_presets().iter().any(|p| p.name == *name),
         "登録済みの標準名は SEPIKA 標準から選んでください"
     );
-    Ok(Material {
+    let mut material = Material {
         id: MaterialId(0),
         name: name.to_string(),
         category,
@@ -210,8 +230,20 @@ fn custom(category: MaterialCategory, input: &str) -> Result<Material> {
         fc: concrete.then_some(strength),
         fy: (!concrete).then_some(strength),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
-    })
+    };
+    if !rest.is_empty() {
+        ensure!(
+            material.supports_approved_rebar_input(),
+            "指定書の基準強度を入力できない材種です"
+        );
+        [
+            material.approved_rebar.long_term_n_mm2,
+            material.approved_rebar.short_term_n_mm2,
+        ] = approved_strengths(rest)?;
+    }
+    Ok(material)
 }
 pub fn name(m: &Model, id: Option<MaterialId>) -> &str {
     id.and_then(|id| m.materials.get(id.index()))
@@ -412,6 +444,22 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
                     .ok_or_else(|| anyhow!("ユーザー標準を選んでください"))?
                     .clone(),
                 Choice::Custom => custom(f.category, input)?,
+                Choice::ApprovedRebar(id) => {
+                    let values = input.split([',', '、']).map(str::trim).collect::<Vec<_>>();
+                    let [long, short] = approved_strengths(&values)?;
+                    let mut draft = Draft::default();
+                    for (field, value) in [
+                        (MaterialField::LongTermF, long),
+                        (MaterialField::ShortTermF, short),
+                    ] {
+                        draft
+                            .ops
+                            .push(Box::new(SetMaterialField { id, field, value }));
+                    }
+                    let preview = draft.preview(&s.project)?;
+                    draft.text = summary(&preview.materials[id.index()]);
+                    return Ok(draft);
+                }
                 _ => bail!("物件に登録する材料を選んでください"),
             };
             let text = format!("物件に登録　{}", summary(&material));
@@ -704,6 +752,44 @@ mod tests {
         apply(&mut s, &f, Choice::Clear);
         assert_eq!(s.project.model().sections[6].rebar_material, None);
         assert!(s.project.model().material_plan.links.is_empty());
+    }
+
+    #[test]
+    fn 認定主筋の登録と指定値変更で許容値と警告を確認する() {
+        let mut s = State::default();
+        let mut f = Form {
+            page: Page::Library,
+            category: MaterialCategory::Rebar,
+            choice: Choice::Custom,
+            ..Default::default()
+        };
+        for invalid in [
+            "USD685A,205000,0.3,7.85,685,0,590",
+            "USD685A,205000,0.3,7.85,685,292.5,NaN",
+            "SD490,205000,0.3,7.85,490,292.5,590",
+        ] {
+            assert!(edit(&s, &f, invalid).is_err(), "{invalid}");
+        }
+        let draft = edit(&s, &f, "USD685A,205000,0.3,7.85,685,292.5,").unwrap();
+        assert!(
+            draft.text.contains("警告")
+                && draft.text.contains("長期 195 N/mm²")
+                && draft.text.contains("短期 未算定")
+        );
+        s.project.commit(draft.ops, "材料").unwrap();
+        let id = id(&s, "USD685A");
+        f.choice = Choice::ApprovedRebar(id);
+        let draft = edit(&s, &f, ",590").unwrap();
+        assert!(draft.text.contains("長期 未算定") && draft.text.contains("短期 590 N/mm²"));
+        s.project.commit(draft.ops, "指定書の基準強度").unwrap();
+        let m = &s.project.model().materials[id.index()];
+        assert_eq!(m.fy, Some(685.0));
+        assert_eq!(m.approved_rebar.long_term_n_mm2, None);
+        assert_eq!(m.approved_rebar.short_term_n_mm2, Some(590.0));
+        s.project.history(false).unwrap();
+        let before = s.project.model().materials[id.index()].approved_rebar;
+        assert_eq!(before.long_term_n_mm2, Some(292.5));
+        assert_eq!(before.short_term_n_mm2, None);
     }
 
     #[test]

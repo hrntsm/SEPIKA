@@ -43,6 +43,7 @@ pub fn expanded_model() -> Model {
         fc: Some(24.0),
         fy: None,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: Some(1.0),
     };
     let vertical = Material {
@@ -56,6 +57,7 @@ pub fn expanded_model() -> Model {
         fc: None,
         fy: Some(345.0),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: Some(1.0),
     };
     let horizontal = Material {

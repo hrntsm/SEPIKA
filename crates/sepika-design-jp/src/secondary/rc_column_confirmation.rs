@@ -350,6 +350,7 @@ mod tests {
             fc: None,
             fy: Some(345.0),
             concrete_class: ConcreteClass::Normal,
+            approved_rebar: Default::default(),
             strength_factor: None,
         };
         let section = RcColumnDsBondSection {

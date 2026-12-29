@@ -55,6 +55,7 @@ pub fn column_model(circle: bool, axial_load_n: f64) -> Model {
             fc: Some(24.0),
             fy: None,
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         },
         Material {
@@ -68,6 +69,7 @@ pub fn column_model(circle: bool, axial_load_n: f64) -> Model {
             fc: None,
             fy: Some(345.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         },
     ];

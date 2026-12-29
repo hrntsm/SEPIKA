@@ -35,6 +35,7 @@ fn node(id: u32, coord: [f64; 3], restraint: Dof6Mask) -> Node {
 
 fn material() -> Material {
     Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),

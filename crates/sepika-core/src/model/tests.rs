@@ -515,6 +515,7 @@ fn test_shear_modulus_uses_override_standard_steel_value_or_elastic_constants() 
     let mut mat = Material {
         concrete_class: Default::default(),
         id: MaterialId(0),
+        approved_rebar: Default::default(),
         strength_factor: None,
         name: "Test".to_string(),
         category: MaterialCategory::Steel,
@@ -793,6 +794,7 @@ fn time_history_defaults_independently_for_steel_nm_end_springs() {
         fc: None,
         fy: Some(235.),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     for (shape, independent_time_history) in [

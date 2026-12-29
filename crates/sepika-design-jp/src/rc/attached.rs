@@ -172,7 +172,13 @@ pub(super) fn end_yield(
         .rebar_material
         .and_then(|id| model.materials.get(id.index()))
         .filter(|m| m.category == MaterialCategory::Rebar)
-        .and_then(|m| sepika_core::material_grade::standard_deformed_rebar_strength(&m.name))
+        .and_then(|m| {
+            if m.supports_approved_rebar_input() {
+                crate::material_strength::registered_main_rebar_fy(m)
+            } else {
+                sepika_core::material_grade::standard_deformed_rebar_strength(&m.name)
+            }
+        })
         .ok_or("壁付き断面の主筋規格降伏点が未確認")?;
     super::section_stress::first_yield(
         sec.shape.as_ref().ok_or("壁付き断面の配筋が未確認")?,
