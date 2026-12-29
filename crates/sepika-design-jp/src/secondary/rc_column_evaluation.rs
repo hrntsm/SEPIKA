@@ -1,3 +1,5 @@
+mod biaxial;
+use super::adoption::{MemberReview, ReviewKind};
 use super::rc_column_confirmation::{
     confirmation, ColumnInputs, RcColumnConfirmation, RcColumnHinges, RcColumnLocalDirection,
 };
@@ -109,7 +111,29 @@ pub fn through_bar_checks(
     let adjacency = NodeAdjacency::primary_frame(model);
     let walls = crate::secondary::rc_column_shape::ColumnRankWalls::new(model);
     let mut checks = Vec::new();
-    for (elem, _) in holding_rank_members(model, layers) {
+    let mut members = holding_rank_members(model, layers)
+        .map(|(member, _)| member)
+        .collect::<Vec<_>>();
+    let mut ids = members
+        .iter()
+        .map(|e| e.id)
+        .collect::<std::collections::HashSet<_>>();
+    for (column, _) in holding_rank_members(model, layers) {
+        if crate::MemberKind::try_of_element(column, model) != Ok(crate::MemberKind::Column) {
+            continue;
+        }
+        for &node in &column.nodes {
+            for beam in adjacency.elements_at(model, node) {
+                if !ids.contains(&beam.id)
+                    && super::holding_ds::foundation_beam(model, column, beam)
+                {
+                    ids.insert(beam.id);
+                    members.push(beam);
+                }
+            }
+        }
+    }
+    for elem in members {
         let Some(section) = model.element_section(elem) else {
             continue;
         };
@@ -176,6 +200,7 @@ pub struct ColumnChecks {
     pub candidates: HashMap<ElemId, MemberRank>,
     pub details: Vec<String>,
     pub unavailable: Vec<String>,
+    pub member_reviews: Vec<MemberReview>,
 }
 
 /// DsとQuの確認済み応答で両方向の付着を照査する。
@@ -286,13 +311,18 @@ pub fn evaluate_columns(
         .map(|(id, profile)| (*id, profile))
         .collect();
     let mut checks = ColumnChecks::default();
+    let push_sign = if sign > 0. {
+        sepika_solver::nonlinear::pushover::PushoverSign::Positive
+    } else {
+        sepika_solver::nonlinear::pushover::PushoverSign::Negative
+    };
     let adjacency = NodeAdjacency::primary_frame(model);
     let walls = crate::secondary::rc_column_shape::ColumnRankWalls::new(model);
     let purpose = match point.purpose {
         EvaluationPurpose::Ds => "Ds部材種別",
         EvaluationPurpose::HoldingCapacity => "保有水平耐力の保証設計",
     };
-    for (member, _) in holding_rank_members(model, &model.layers()) {
+    for (member, layer) in holding_rank_members(model, &model.layers()) {
         let rectangular = match model.element_section(member).and_then(|s| s.shape.as_ref()) {
             Some(SectionShape::RcColumnRect { .. }) => true,
             Some(SectionShape::RcColumnCircle { .. }) => false,
@@ -439,8 +469,21 @@ pub fn evaluate_columns(
             let path_directions = current.and_then(|actions| actions.path_directions);
             let zero_demand =
                 |axis: usize| path_directions.is_some_and(|path| !path.bending_or_shear[axis]);
-            let simultaneous_actions = path_directions
-                .is_some_and(|path| path.torsion || path.bending_or_shear == [true, true]);
+            let simultaneous_actions = path_directions.is_none();
+            let both = path_directions.is_some_and(|path| path.bending_or_shear == [true, true]);
+            let mut axes = [None, None];
+            let mut side = false;
+            let mut tensile_reference = false;
+            let resultant = if circular && both {
+                paired_profiles.and_then(|(p, _)| biaxial::resultant(p))
+            } else {
+                None
+            };
+            if path_directions.is_some_and(|path| path.torsion) {
+                checks
+                    .details
+                    .push(format!("{prefix} 材軸ねじりが発生。ねじり耐力は照査範囲外"));
+            }
             for axis in 0..2 {
                 let direction = if axis == 0 {
                     RcColumnLocalDirection::Y
@@ -572,23 +615,25 @@ pub fn evaluate_columns(
                     .zip(section_actions.as_ref())
                     .filter(|_| guarantee_exclusion.is_none())
                     .map(|(actions, sections)| RcColumnDsShearActions {
-                        max_moment_nmm: actions.max_moment_nmm[axis],
-                        max_shear_n: table_shear_n[axis]
-                            .map_or(actions.max_shear_n[axis], f64::abs),
+                        max_moment_nmm: resultant.map_or(actions.max_moment_nmm[axis], |r| r[0]),
+                        max_shear_n: resultant.map_or_else(
+                            || table_shear_n[axis].map_or(actions.max_shear_n[axis], f64::abs),
+                            |r| r[1],
+                        ),
                         sections: &[],
                         intervals: &sections.intervals,
                         both_ends_hinged: hinges == RcColumnHinges::BothEnds,
                         circular_spiral_applicable: through_main_bars
                             && anchored
-                            && zero_demand(1 - axis)
-                            && !simultaneous_actions,
+                            && (!both || resultant.is_some()),
                     });
                 let detailed_bond_basis =
                     confirmation.and_then(|input| input.detailed_bond_basis());
                 let compression_basis = confirmation.and_then(|input| input.compression_basis());
-                let shape_check = if point.purpose == EvaluationPurpose::Ds {
+                let shape_check = {
                     match walls.independent_column(model, elem, &adjacency, axis) {
                         Ok(None) => {
+                            side = true;
                             checks.details.push(format!(
                                 "{prefix} 耐震壁の面内側柱は壁に含め、柱単独の種別判定を行いません"
                             ));
@@ -597,8 +642,6 @@ pub fn evaluate_columns(
                         Ok(Some(shape)) => Ok(shape),
                         Err(reason) => Err(reason),
                     }
-                } else {
-                    walls.evaluate(model, elem, &adjacency, axis)
                 };
                 let ratio = shape_check
                     .as_ref()
@@ -728,7 +771,11 @@ pub fn evaluate_columns(
                     }
                 }
                 check.detailed_bond_confirmed = detailed_bond_confirmed && !circular;
-                let result = match evaluate_rc_column_direction(shape, check) {
+                let result = match super::rc_column_ds::evaluate_with_amplification(
+                    shape,
+                    check,
+                    !point.maximum_ds_layers.contains(&layer),
+                ) {
                     Ok(result) => result,
                     Err(reason) => {
                         ranks.missing();
@@ -738,6 +785,23 @@ pub fn evaluate_columns(
                         continue;
                     }
                 };
+                let tension = result.shear_reference.filter(|_| {
+                    !matches!(
+                        check.shear_conditions.basis,
+                        ColumnShearBasis::CommonActions
+                    )
+                });
+                if let (Some(shear), Some(sections)) =
+                    (result.shear.ok().or(tension), section_actions.as_ref())
+                {
+                    tensile_reference |= tension.is_some();
+                    axes[axis] = Some(biaxial::Axis {
+                        resistance: shear.resistance,
+                        factor: shear.factor,
+                        sections: sections.clone(),
+                        primary: compare,
+                    });
+                }
                 let mut shear = match result
                     .shear
                     .or_else(|reason| result.shear_reference.ok_or(reason))
@@ -851,7 +915,7 @@ pub fn evaluate_columns(
                 };
                 let confirmed = result.confirmed_rank(&check, &adoption);
                 if simultaneous_actions {
-                    shear.push_str("。二方向の曲げ・せん断やねじりを含む載荷経路は別途照査");
+                    shear.push_str("。載荷経路の方向が未確認");
                 }
                 let confirmation_notes = [
                     confirmation
@@ -980,8 +1044,82 @@ pub fn evaluate_columns(
                         shear.push_str(&format!("。{note}"));
                     }
                     checks.details.push(format!("{prefix} {shear}{hoop_text}"));
-                    if result.holds_qu(&check, &adoption) {
+                    if result.holds_qu(&check, &adoption)
+                        && !(adopted.is_some()
+                            && !compression_fd
+                            && !check.brittle_confirmed
+                            && !simultaneous_actions
+                            && tension.is_some_and(|s| s.passes() && s.raw.passes()))
+                    {
                         unavailable.push(format!("{prefix} {shear}"));
+                    }
+                }
+            }
+            if tensile_reference {
+                checks.member_reviews.push(MemberReview::required(
+                    point,
+                    push_sign,
+                    elem.id,
+                    ReviewKind::TensionShear,
+                    format!(
+                        "{prefix} 引張軸力を含む載荷経路でのせん断破壊防止・抵抗維持を別途確認"
+                    ),
+                ));
+            }
+            if !both {
+                continue;
+            }
+            if side {
+                checks.member_reviews.push(MemberReview::required(
+                    point,
+                    push_sign,
+                    elem.id,
+                    ReviewKind::SideColumnInteraction,
+                    format!("{prefix} 耐震壁面内と側柱面外の同時作用による耐力低下は別途確認"),
+                ));
+                continue;
+            }
+            let bending = (|| {
+                let dia = match shape {
+                    SectionShape::RcColumnRect { rebar, .. } => rebar.main_dia,
+                    SectionShape::RcColumnCircle { rebar, .. } => rebar.main_dia,
+                    _ => return None,
+                };
+                let fy = rc_standard_deformed_rebar_fy(model.element_rebar_material(elem)?, dia)?;
+                let column =
+                    sepika_section::rc_column_ultimate::UltimateColumn::new(shape, fc_mpa, fy)?;
+                biaxial::bending(profiles.get(&elem.id)?, &column)
+            })();
+            let shear = match &axes {
+                [Some(y), Some(z)] => biaxial::shear([y, z]),
+                _ => None,
+            };
+            for (name, ratio, is_shear) in [
+                ("二軸曲げ（終局ファイバー断面）", bending, false),
+                ("二軸せん断", shear, true),
+            ] {
+                let Some(ratio) = ratio else {
+                    checks.unavailable.push(format!(
+                        "{prefix} {name}の同一断面の応力・耐力を確定できません"
+                    ));
+                    continue;
+                };
+                let line = format!(
+                    "{prefix} {name} 検定比 {ratio:.5}（{}）",
+                    if ratio > 1. {
+                        "超過"
+                    } else if is_shear && tensile_reference {
+                        "引張を含むため参考"
+                    } else {
+                        "適合"
+                    }
+                );
+                checks.details.push(line.clone());
+                if ratio > 1. {
+                    if is_shear && point.purpose == EvaluationPurpose::Ds && adopted.is_some() {
+                        ranks.shear_failure();
+                    } else {
+                        checks.unavailable.push(line)
                     }
                 }
             }
@@ -1214,6 +1352,7 @@ pub fn primary_column_faces(
     Some(result)
 }
 
+#[derive(Clone)]
 struct ColumnShearSections {
     positions_mm: Vec<f64>,
     intervals: Vec<RcColumnDsShearInterval>,
@@ -1372,10 +1511,12 @@ mod tests {
         let force_profile = |split_mm, first_q, second_q| FrameForceProfile {
             intervals: vec![
                 FrameForceInterval {
+                    start_moment_nmm: None,
                     range_mm: [100.0, split_mm],
                     coefficients_n: [[-100.0, -20.0, 0.0], first_q, [0.0; 3]],
                 },
                 FrameForceInterval {
+                    start_moment_nmm: None,
                     range_mm: [split_mm, 300.0],
                     coefficients_n: [[-120.0, -10.0, 0.0], second_q, [0.0; 3]],
                 },

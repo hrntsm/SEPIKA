@@ -596,14 +596,14 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
     let report = app.holding_report_rows();
-    for line in report.steel_details {
-        out.push_str(&format!("S造の柱梁群の判定,{}\n", csv_cell(&line)));
+    for line in &report.steel_details {
+        out.push_str(&format!("S造の柱梁群の判定,{}\n", csv_cell(line)));
     }
-    let shortfalls = report.shortfalls;
-    for line in &shortfalls {
+    let shortfalls = &report.shortfalls;
+    for line in shortfalls {
         out.push_str(&format!("保有水平耐力の比較,{}\n", csv_cell(&line.message)));
     }
-    let holding_reasons = app.holding_reasons(&[], &report.noncollapsed);
+    let holding_reasons = app.evaluated_holding_reasons(&[], &report.noncollapsed, Some(&report));
     if !holding_reasons.is_empty() {
         let label = if has_noncollapsed_ds || !shortfalls.is_empty() {
             "建物全体の合否"

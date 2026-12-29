@@ -1,4 +1,6 @@
 //! Ds判定用の確定応答と部材群の種別。
+mod joints;
+use super::adoption::{MemberReview, ReviewKind};
 use super::ds_group::{
     ds_rc, ds_steel, group_capacity_n, member_group, rank_index_for_group, steel_brace_type,
     GroupType,
@@ -15,6 +17,7 @@ use super::steel_ds::{steel_frame, SteelDsChecks, SteelGroup, SteelJoints};
 use super::steel_range::SteelRange;
 use super::width_thickness::{s_member_rank_by_kihon, steel_member_use_of};
 use crate::ultimate::RcBondAdoption;
+pub(super) use joints::foundation_beam;
 use sepika_core::diagnostic::Diagnostic;
 use sepika_core::{
     ids::ElemId,
@@ -43,6 +46,7 @@ pub struct DsInput<'a> {
     pub manual_rank: Option<MemberRank>,
     pub steel_checks: Option<&'a SteelDsChecks>,
     pub wall_structure: bool,
+    pub registered_reviews: &'a [MemberReview],
     pub column_unavailable: &'a [String],
     pub column_ranks: &'a std::collections::HashMap<ElemId, MemberRank>,
     pub through_bars: &'a [super::rc_column_evaluation::ThroughBarCheck],
@@ -87,6 +91,8 @@ pub struct SeparateSteelAssessment {
 pub struct DsEvaluation {
     pub comparison_indices: Vec<usize>,
     pub review: Option<CapacityReview>,
+    pub adoption_checks: Vec<String>,
+    pub member_reviews: Vec<MemberReview>,
     pub groups: Vec<DsGroupRecord>,
     stories: Vec<StoryDs>,
     member_ranks: Vec<(ElemId, MemberRank)>,
@@ -454,6 +460,14 @@ pub fn include_noncollapsed(frame: FrameType, failure_step: Option<u32>) -> bool
     failure_step.is_some() && matches!(frame, FrameType::RcFrame | FrameType::RcWall)
 }
 
+fn maximum_rc_ds(frame: FrameType, wall_structure: bool, steel: Option<bool>) -> Option<f64> {
+    match (frame, wall_structure, steel) {
+        (FrameType::RcFrame, false, Some(false)) => Some(0.45),
+        (FrameType::RcFrame | FrameType::RcWall, _, Some(false)) => Some(0.55),
+        _ => None,
+    }
+}
+
 fn matching_story_order(
     layers: &[Layer],
     cuts: &[StoryCut],
@@ -775,6 +789,8 @@ impl DsInput<'_> {
         let mut member_ranks = Vec::new();
         let mut bond_failures = std::collections::HashSet::new();
         let mut qu_holds = Vec::new();
+        let mut adoption_checks = Vec::new();
+        let mut member_reviews = Vec::new();
         for (elem, idx) in holding_rank_members(evaluation_model, layers) {
             if evaluation_model
                 .element_section(elem)
@@ -924,6 +940,106 @@ impl DsInput<'_> {
                     side_walls.insert(force.elem, binding.wall);
                 }
             }
+            let rank_members = rank_members.collect::<Vec<_>>();
+            let mut candidates = std::collections::HashMap::new();
+            let mut errors = std::collections::HashMap::new();
+            let mut foundation = std::collections::BTreeMap::new();
+            let mut required = rank_members.iter().map(|m| m.0).collect::<Vec<_>>();
+            for &(column, _, _) in &rank_members {
+                if crate::MemberKind::try_of_element(column, model) != Ok(crate::MemberKind::Column)
+                {
+                    continue;
+                }
+                for &node in &column.nodes {
+                    for beam in adjacency.elements_at(model, node) {
+                        if !foundation_beam(model, column, beam) {
+                            continue;
+                        }
+                        let steel = member_structure_kind(model, column).is_steel_like();
+                        if steel && !self.hinge(beam, node) {
+                            continue;
+                        }
+                        if steel {
+                            foundation.insert((beam.id, node), None);
+                        }
+                        if !required.iter().any(|m| m.id == beam.id) {
+                            required.push(beam)
+                        }
+                    }
+                }
+            }
+            for elem in required {
+                if side_walls.contains_key(&elem.id) {
+                    continue;
+                }
+                let rank = self.member_rank(
+                    elem,
+                    &adjacency,
+                    bond_failures.contains(&elem.id),
+                    resp_by_elem.get(&elem.id).copied(),
+                    &mut wall_details,
+                );
+                match rank {
+                    Ok(Some(rank)) => {
+                        candidates.insert(elem.id, rank);
+                        let rc = member_structure_kind(model, elem)
+                            == sepika_core::structure_kind::StructureKind::Rc;
+                        if rc
+                            && elem.kind == sepika_core::model::ElementKind::Wall
+                            && !self.wall_break.is_some_and(|w| {
+                                w.step == ds_point.step && w.walls.contains(&elem.id)
+                            })
+                        {
+                            member_reviews.push(MemberReview::required(ds_point,sign,elem.id,ReviewKind::WallFailurePrevention,format!("RC壁 ID {} 表候補 {rank:?}。せん断終局以外の急激な耐力低下の防止を確認してください",elem.id.0)));
+                        }
+                        if rc
+                            && crate::MemberKind::try_of_element(elem, model)
+                                == Ok(crate::MemberKind::Girder)
+                        {
+                            let bond = super::rc_column_evaluation::through_bar_adoption(
+                                self.through_bars,
+                                elem.id,
+                                (self.bond_for)(elem.id),
+                            );
+                            if !matches!(bond, RcBondAdoption::Confirmed) {
+                                adoption_checks.push(format!(
+                                    "RC梁 ID {} 付着を確認できないため採用保留",
+                                    elem.id.0
+                                ));
+                            } else if rank == MemberRank::FD {
+                                member_reviews.push(MemberReview::required(ds_point,sign,elem.id,ReviewKind::BeamResistance,format!("RC梁 ID {} 設計用FD。評価点までの抵抗維持を確認してください",elem.id.0)));
+                            }
+                            for (&(id, _), mapped) in &mut foundation {
+                                if id == elem.id && matches!(bond, RcBondAdoption::Confirmed) {
+                                    *mapped = joints::convert(rank);
+                                    if let Some(s) = mapped {
+                                        steel_details.push(format!(
+                                            "RC基礎梁 ID {} ヒンジ端 {rank:?} をS造 {s:?} に換算",
+                                            id.0
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(reason) => {
+                        errors.insert(elem.id, reason);
+                    }
+                    Ok(None) => {}
+                }
+            }
+            let adjusted = self.rc_joints(
+                &adjacency,
+                &candidates,
+                above_ground_indices,
+                &mut adoption_checks,
+                &mut wall_details,
+            );
+            for (&(id, _), mapped) in &foundation {
+                if mapped.is_none() {
+                    adoption_checks.push(format!("RC基礎梁 ID {} は種別換算不能。付着・せん断の保証設計とFD回避を確認してください",id.0));
+                }
+            }
             let mut computed = std::collections::HashSet::new();
             let mut raw = std::collections::HashMap::new();
             let mut classify = |elem: &sepika_core::model::ElementData,
@@ -940,14 +1056,10 @@ impl DsInput<'_> {
                     && group == Some(ForceGroup::Frame)
                     && member_structure_kind(model, elem).is_steel_like();
 
-                let Some(rank) = self.member_rank(
-                    elem,
-                    &adjacency,
-                    bond_failures.contains(&elem.id),
-                    resp_by_elem.get(&elem.id).copied(),
-                    &mut wall_details,
-                )?
-                else {
+                if let Some(reason) = errors.remove(&elem.id) {
+                    return Err(reason);
+                }
+                let Some(rank) = adjusted.get(&elem.id).copied() else {
                     if steel_member {
                         return Err(format!(
                             "部材 {:?}: 自動部材ランクの確定評価データが不足しています",
@@ -1046,11 +1158,13 @@ impl DsInput<'_> {
                         .as_ref()
                         .is_some_and(|h| h.brittle_members.contains(&id))
             };
+            let base_rank = |id, node| foundation.get(&(id, node)).copied().flatten();
             let joints = SteelJoints {
                 model,
                 adjacency: &adjacency,
                 ranks: &raw,
                 rc_base: Some(&rc_base),
+                base_rank: Some(&base_rank),
             };
             let unspecified = Default::default();
             let mut corrected = std::collections::HashMap::new();
@@ -1124,8 +1238,29 @@ impl DsInput<'_> {
                         return Err(members.bond_pending.join("\n"));
                     }
                     let force = layer_forces[i].as_ref().map_err(Clone::clone)?;
-                    self.story_ds(&ds_response.cuts[i], members, rank, force, noncollapsed)
-                        .and_then(|(ds, frame, wall)| {
+                    self.story_groups(&ds_response.cuts[i], members, rank, force, noncollapsed)
+                        .and_then(|(mut frame, mut wall)| {
+                            let ds = if members.steel.unwrap_or_else(||steel_frame(self.frame)) {
+                                ds_steel(wall, force.beta_u, frame)
+                            } else {
+                                let original = (frame,wall);
+                                for &(id, group) in &members.ids {
+                                    if !member_ranks.contains(&(id,MemberRank::FD)) {continue;}
+                                    let (kind, initial, class) = if group==Some(ForceGroup::Wall) {
+                                        ("WD壁",original.1,&mut wall)
+                                    } else {
+                                        ("FD柱・梁",original.0,&mut frame)
+                                    };
+                                    if initial==GroupType::D {continue;}
+                                    let mut review=MemberReview::required(ds_point,sign,id,ReviewKind::LocalCollapseOnRemoval,format!("第{}層 {kind} ID {} 除去時に局部崩壊が生じないことを確認してください",i+1,id.0));
+                                    review.resolve(self.registered_reviews);
+                                    if review.removal_causes_collapse(){
+                                        *class=GroupType::D;
+                                    }
+                                    member_reviews.push(review);
+                                }
+                                ds_rc(wall,force.beta_u,frame)
+                            };
                             kinds = Some((frame, wall));
                             if let Some(steel) =
                                 members.steel_group.as_ref().filter(|_| noncollapsed)
@@ -1181,6 +1316,19 @@ impl DsInput<'_> {
                 } else {
                     None
                 };
+
+                let (candidate, invariant_ds) = if ds_point.maximum_ds_layers.contains(&i) {
+                    let maximum = maximum_rc_ds(self.frame, self.wall_structure, members.steel);
+                    match maximum {
+                        None => (Err("最大Dsによる割増し省略はRC造の階に限ります".into()), None),
+                        Some(maximum) => {
+                            if let Some(table) = candidate.as_ref().ok().map(|v| v.1).or(invariant_ds) {
+                                wall_details.push(format!("第{}層 RC柱のせん断力割増し省略。部材種別によるDs={table:.2}、設計用Ds={maximum:.2}", i+1));
+                            }
+                            (candidate.map(|(rank,_)| (rank, maximum)), invariant_ds.map(|_| maximum))
+                        }
+                    }
+                } else { (candidate, invariant_ds) };
                 let pending = steel_range.as_ref().map_or_else(
                     || {
                         members
@@ -1233,6 +1381,8 @@ impl DsInput<'_> {
             })
             .collect();
         Ok(DsEvaluation {
+            adoption_checks,
+            member_reviews,
             comparison_indices,
             review,
             groups,
@@ -1254,14 +1404,14 @@ impl DsInput<'_> {
         .then_some(GroupType::D)
     }
 
-    fn story_ds(
+    fn story_groups(
         &self,
         cut: &StoryCut,
         members: &StoryMembers,
         rep_rank: MemberRank,
         force: &StoryForceEvaluation,
         noncollapsed: bool,
-    ) -> Result<(f64, GroupType, GroupType), String> {
+    ) -> Result<(GroupType, GroupType), String> {
         let i = cut.layer;
         let evaluation_model = self.model;
         let beta_u = force.beta_u;
@@ -1331,11 +1481,7 @@ impl DsInput<'_> {
         } else {
             explicit_group(rep_rank)
         };
-        if !steel {
-            Ok((ds_rc(wall_group, beta_u, cb_group), cb_group, wall_group))
-        } else {
-            Ok((ds_steel(wall_group, beta_u, cb_group), cb_group, wall_group))
-        }
+        Ok((cb_group, wall_group))
     }
 }
 
@@ -1455,6 +1601,8 @@ mod tests {
             steel_details: vec![],
             steel_pending: false,
             qu_holds: vec![],
+            adoption_checks: vec![],
+            member_reviews: vec![],
         };
         let assess = |termination| {
             evaluated
@@ -1512,6 +1660,8 @@ mod tests {
                 steel_details: vec![],
                 steel_pending: false,
                 qu_holds: vec![],
+                adoption_checks: vec![],
+                member_reviews: vec![],
             };
             let layers = (0..2).map(|index| CapacityLayer {
                 index,
@@ -1587,6 +1737,24 @@ mod tests {
         assert!(story.rank(None).is_err());
         story.ranks = vec![MemberRank::FA, MemberRank::FD];
         assert_eq!(story.rank(None), Ok(MemberRank::FD));
+    }
+
+    #[test]
+    fn 割増し省略のdsは架構形式で決まり混在や種別不明には使わない() {
+        assert_eq!(
+            maximum_rc_ds(FrameType::RcFrame, false, Some(false)),
+            Some(0.45)
+        );
+        assert_eq!(
+            maximum_rc_ds(FrameType::RcWall, false, Some(false)),
+            Some(0.55)
+        );
+        assert_eq!(
+            maximum_rc_ds(FrameType::RcFrame, true, Some(false)),
+            Some(0.55)
+        );
+        assert_eq!(maximum_rc_ds(FrameType::RcWall, false, Some(true)), None);
+        assert_eq!(maximum_rc_ds(FrameType::RcFrame, false, None), None);
     }
 
     #[test]

@@ -99,8 +99,12 @@ pub(super) fn evaluate_columns_for_direction(
                 if point.purpose != purpose {
                     point.to_mut().purpose = purpose;
                 }
-                if source_for(EvaluationPurpose::Ds).is_some_and(|(_, p, _)| p.through_bar_bond) {
-                    point.to_mut().through_bar_bond = true;
+                if let Some((_, ds, _)) = source_for(EvaluationPurpose::Ds) {
+                    point.to_mut().through_bar_bond |= ds.through_bar_bond;
+                    point
+                        .to_mut()
+                        .maximum_ds_layers
+                        .clone_from(&ds.maximum_ds_layers);
                 }
                 let adopted =
                     if purpose == EvaluationPurpose::HoldingCapacity && failure_source.is_some() {

@@ -104,6 +104,7 @@ pub struct RcColumnDsShearInterval {
 /// 設計用せん断力／耐力の比が最大の照査断面。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcColumnDsShearCheck {
+    pub(super) resistance: ShearResistance,
     pub required_n: f64,
     pub capacity_n: f64,
     pub factor: f64,
@@ -263,6 +264,10 @@ pub struct ColumnRanks {
 }
 
 impl ColumnRanks {
+    pub(super) fn shear_failure(&mut self) {
+        self.confirmed_fd = true;
+    }
+
     pub fn missing(&mut self) {
         self.incomplete = true;
     }
@@ -317,6 +322,14 @@ pub fn evaluate_rc_column_direction(
     shape: &SectionShape,
     input: RcColumnDsInput<'_>,
 ) -> Result<RcColumnDsResult, &'static str> {
+    evaluate_with_amplification(shape, input, true)
+}
+
+pub(super) fn evaluate_with_amplification(
+    shape: &SectionShape,
+    input: RcColumnDsInput<'_>,
+    amplify: bool,
+) -> Result<RcColumnDsResult, &'static str> {
     let geometry = geometry(shape, input.strong_axis)?;
     if !positive(input.fc_mpa) {
         return Err("コンクリートの設計基準強度を確認できません");
@@ -359,7 +372,7 @@ pub fn evaluate_rc_column_direction(
         .table_tension_area_mm2
         .map(|value| 100.0 * value / geometry.area_mm2);
     let mut reference = None;
-    let shear = shear_check(shape, &geometry, input, &mut reference);
+    let shear = shear_check(shape, &geometry, input, &mut reference, amplify);
     let shear_demand_absent = !matches!(
         input.shear_conditions.basis,
         ColumnShearBasis::CommonActions
@@ -513,6 +526,7 @@ fn shear_check(
     geometry: &Geometry,
     input: RcColumnDsInput<'_>,
     reference: &mut Option<RcColumnDsShearCheck>,
+    amplify: bool,
 ) -> Result<RcColumnDsShearCheck, &'static str> {
     if !geometry.single_layer {
         return Err("多段配筋の矩形RC柱では耐力用の引張主筋量と有効せいの確認に別途照査が必要です");
@@ -534,7 +548,7 @@ fn shear_check(
             );
         }
         if !actions.circular_spiral_applicable {
-            return Err("円形RC柱の定着・主筋および一方向載荷の適用条件を確認できないため別途照査が必要です");
+            return Err("円形RC柱の定着・主筋の適用条件を確認できないため別途照査が必要です");
         }
         if hoop_yield > 345.0 || geometry.hoop_ratio > 0.00418 {
             return Err("円形RC柱の補強筋の強度または補強筋比が自動照査範囲外です");
@@ -552,7 +566,13 @@ fn shear_check(
     }
     let (resistance, shear_span_ratio) =
         column_resistance(shape, geometry, input, actions, hoop_yield)?;
-    let factor = if actions.both_ends_hinged { 1.10 } else { 1.25 };
+    let factor = if !amplify {
+        1.0
+    } else if actions.both_ends_hinged {
+        1.10
+    } else {
+        1.25
+    };
     let comparison = !matches!(input.shear_conditions.basis, ColumnShearBasis::Evaluation);
     let mut tension = input.shear_conditions.tension_in_history || resistance.yield_tension;
     let mut governing_axial_n = 0.;
@@ -621,6 +641,7 @@ fn shear_check(
     let result = governing
         .zip(raw_governing)
         .map(|(check, raw)| RcColumnDsShearCheck {
+            resistance,
             required_n: check.demand_n,
             capacity_n: check.capacity_n,
             factor,
@@ -650,8 +671,8 @@ fn shear_check(
     Ok(result)
 }
 
-#[derive(Clone, Copy)]
-struct ShearResistance {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ShearResistance {
     zero_axial_n: f64,
     axial_coefficient: f64,
     axial_reference_n: f64,
@@ -662,7 +683,19 @@ struct ShearResistance {
 }
 
 impl ShearResistance {
-    fn at(self, axial_n: f64) -> Result<f64, &'static str> {
+    #[cfg(test)]
+    pub(super) fn constant_for_test(zero_axial_n: f64) -> Self {
+        Self {
+            zero_axial_n,
+            axial_coefficient: 0.,
+            axial_reference_n: 1.,
+            yield_axial_n: None,
+            yield_tension: false,
+            wing_zero_n: None,
+            circular: false,
+        }
+    }
+    pub(super) fn at(self, axial_n: f64) -> Result<f64, &'static str> {
         if !axial_n.is_finite() {
             return Err("同じ物理断面の軸力を確認できません");
         }

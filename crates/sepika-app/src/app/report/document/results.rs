@@ -1389,6 +1389,18 @@ impl Report<'_> {
             return;
         }
         let verdict = CapacityReview::overall(reviews);
+        let adopted = sepika_design_jp::secondary::adoption::all_directions_adopted(
+            self.holding.iter().map(|h| {
+                let accepted = h.record.is_some_and(|r| r.reason.is_none())
+                    && eval(h).and_then(|e| e.verdict()) == Some(true);
+                (h.direction, h.sign, accepted)
+            }),
+        );
+        c.note(if adopted {
+            "増分解析結果の設計採用　X・Y正負の全方向で採用条件成立"
+        } else {
+            "増分解析結果の設計採用　保留。方向別の記録を確認してください。"
+        });
         c.note(format!(
             "保有水平耐力・RC付着の総合判定　{}　対象はX・Y正負の地上全階です。",
             match verdict {
@@ -1406,7 +1418,7 @@ impl Report<'_> {
         c.list(sepika_job::holding::CONNECTION_ASSUMPTION.split_inclusive('。'));
         c.list([
             "鉄骨柱脚の詳細未入力時は必要な応力を伝達できると仮定します。",
-            "柱脚の耐力・定着、接合詳細、崩壊形・保証設計を含む建物全体の採否は別途確認してください。",
+            "柱脚の耐力・定着、接合詳細など解析の前提は設計者が確認してください。",
         ]);
         let t = c.table(
             "地上各階の確認耐力と必要耐力",

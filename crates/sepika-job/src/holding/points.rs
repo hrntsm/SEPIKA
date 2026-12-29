@@ -222,6 +222,9 @@ pub fn holding_point_at_wall_failure<'a>(
         effective.use_resisting_forces = point.use_resisting_forces;
         effective.wall_failure_group_d = point.wall_failure_group_d;
         effective.through_bar_bond = point.through_bar_bond;
+        effective
+            .maximum_ds_layers
+            .clone_from(&point.maximum_ds_layers);
         effective.verified_story_capacity = point.verified_story_capacity;
         effective
             .member_capacities_n
@@ -235,6 +238,9 @@ pub fn holding_point_at_wall_failure<'a>(
         effective.use_resisting_forces = point.use_resisting_forces;
         effective.wall_failure_group_d = point.wall_failure_group_d;
         effective.through_bar_bond = point.through_bar_bond;
+        effective
+            .maximum_ds_layers
+            .clone_from(&point.maximum_ds_layers);
         effective.verified_story_capacity = point.verified_story_capacity;
         effective
             .member_capacities_n

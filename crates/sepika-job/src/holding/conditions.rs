@@ -14,8 +14,9 @@ impl HoldingModel<'_> {
         first_collapse_ds: bool,
         steel_checks: Option<&SteelDsChecks>,
         noncollapsed: &[super::NoncollapsedStoryDs],
+        output: Option<&super::HoldingOutput>,
     ) -> Vec<String> {
-        sepika_design_jp::secondary::adoption::adoption_reasons(
+        sepika_design_jp::secondary::adoption::evaluated_reasons(
             self.original,
             self.expanded(),
             direction,
@@ -23,6 +24,7 @@ impl HoldingModel<'_> {
             first_collapse_ds,
             steel_checks,
             noncollapsed,
+            output.and_then(|o| o.adoption_status.as_ref()),
         )
     }
 }

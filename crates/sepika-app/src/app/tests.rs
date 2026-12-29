@@ -9574,6 +9574,9 @@ fn ds871_s_frame_detects_rc_foundation_beam_outside_layers_without_conversion() 
     model.materials.push(concrete);
     model.sections.push(section);
     model.elements.push(beam);
+    for node in &mut model.nodes {
+        node.story = Some(model.stories[usize::from(node.coord[2] > 0.)].id);
+    }
     app.load_model(model);
     let reason = app.holding_reasons(&[], &[]).join("\n");
     assert!(
@@ -9664,7 +9667,7 @@ fn ds871_old_design_is_invalidated_but_analysis_remains_and_ds_stays_on_hold() {
         assert!(reopened.core.scoped.holding_capacity_source.is_none());
         let csv = crate::summary::build_report_csv(&reopened);
         assert!(!csv.contains("柱脚の有無・形式"));
-        assert!(csv.contains("連層壁脚拘束のDs/Qu対応は採用保留"));
+        assert!(!csv.contains("連層壁脚拘束のDs/Qu対応は採用保留"));
         reopened.run_design_check();
         assert!(reopened.core.scoped.last_error.is_none());
         assert_eq!(

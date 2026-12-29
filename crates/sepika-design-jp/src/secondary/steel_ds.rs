@@ -60,7 +60,7 @@ pub(super) fn reviewed(
 }
 
 /// 異種別接合で判定対象になった部材による柱種別。
-fn mixed_joint_rank(ranks: &[MemberRank]) -> Option<MemberRank> {
+pub(super) fn mixed_joint_rank(ranks: &[MemberRank]) -> Option<MemberRank> {
     worst_rank(ranks).map(|rank| match rank {
         MemberRank::FA | MemberRank::FB => MemberRank::FB,
         MemberRank::FC => MemberRank::FC,
@@ -124,6 +124,7 @@ pub(super) struct SteelJoints<'a> {
     pub adjacency: &'a NodeAdjacency,
     pub ranks: &'a HashMap<ElemId, MemberRank>,
     pub rc_base: Option<&'a dyn Fn(ElemId) -> bool>,
+    pub base_rank: Option<&'a dyn Fn(ElemId, NodeId) -> Option<MemberRank>>,
 }
 
 impl SteelJoints<'_> {
@@ -172,6 +173,10 @@ impl SteelJoints<'_> {
                     .at_node(node)
                     .filter(|m| !member_structure_kind(self.model, m).is_steel_like())
                 {
+                    if self.base_rank.and_then(|f| f(member.id, node)).is_some() {
+                        *mixed_base = true;
+                        continue;
+                    }
                     if member
                         .nodes
                         .iter()
@@ -184,7 +189,12 @@ impl SteelJoints<'_> {
                     *mixed_base = true;
                 }
             }
-            if rc_base && !self.at_node(node).any(|m| is_steel_girder(self.model, m)) {
+            if rc_base
+                && !self.at_node(node).any(|m| {
+                    is_steel_girder(self.model, m)
+                        || self.base_rank.and_then(|f| f(m.id, node)).is_some()
+                })
+            {
                 continue;
             }
             if !self.at_node(node).any(|e| {
@@ -199,6 +209,13 @@ impl SteelJoints<'_> {
             let mut selected = Vec::new();
             let mut beams = Vec::new();
             for member in self.at_node(node) {
+                if let Some(rank) = self.base_rank.and_then(|f| f(member.id, node)) {
+                    connected.push(rank);
+                    selected.push(rank);
+                    beams.push(rank);
+                    *uniform_joints &= rank == original;
+                    continue;
+                }
                 if rc_base && !member_structure_kind(self.model, member).is_steel_like() {
                     continue;
                 }
@@ -331,6 +348,15 @@ impl SteelJoints<'_> {
             let raw = self.raw(member)?;
             let rank = match MemberKind::try_of_element(member, self.model)? {
                 MemberKind::Column => {
+                    for &node in &member.nodes {
+                        for b in self.at_node(node) {
+                            if self.base_rank.and_then(|f| f(b.id, node)) == Some(MemberRank::FD)
+                                && !fd.contains(&b.id.0)
+                            {
+                                fd.push(b.id.0)
+                            }
+                        }
+                    }
                     assigned_base |= self.model.column_base(member).is_some();
                     let rank =
                         self.column_rank(member, check, &mut uniform_joints, &mut mixed_base)?;
@@ -387,8 +413,8 @@ impl SteelJoints<'_> {
                 }
             }
         };
-        let pending =
-            check.pending(braced) || !fd.is_empty() && check.collapse_without_fd.is_none();
+        let pending = check.pending(braced)
+            || group != GroupType::D && !fd.is_empty() && check.collapse_without_fd.is_none();
 
         details.push(format!(
             "層{floor} 柱梁群候補 {group:?}、根拠 {}",
@@ -432,6 +458,7 @@ mod tests {
             adjacency: &NodeAdjacency::primary_frame(model),
             ranks: &ids.into_iter().zip(ranks).collect(),
             rc_base: None,
+            base_rank: None,
         };
         joints.evaluate(
             0,
@@ -689,6 +716,7 @@ mod tests {
             adjacency: &NodeAdjacency::primary_frame(&model),
             ranks: &ranks,
             rc_base: None,
+            base_rank: None,
         };
         let ids = [ElemId(0), ElemId(1), ElemId(2)];
         let values = HashMap::from([(ElemId(0), Some(50.)), (ElemId(1), Some(50.))]);

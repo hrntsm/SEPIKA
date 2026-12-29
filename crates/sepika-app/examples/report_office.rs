@@ -591,6 +591,10 @@ pub(crate) fn run_direction(
             }
             app.use_holding_ds_resisting_forces(true);
             app.set_holding_review_conditions(true, true);
+            app.adopt_holding_evaluation(EvaluationPurpose::Ds)?;
+            if purpose == EvaluationPurpose::HoldingCapacity {
+                app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)?;
+            }
             break;
         }
         if run.termination != PushoverTermination::TargetReached || purpose == EvaluationPurpose::Ds

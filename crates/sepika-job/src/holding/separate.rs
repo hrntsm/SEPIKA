@@ -181,6 +181,7 @@ impl HoldingModel<'_> {
             manual_rank: None,
             steel_checks: checks.as_ref(),
             wall_structure: false,
+            registered_reviews: &[],
             column_unavailable: &[],
             column_ranks: &Default::default(),
             through_bars: &[],
