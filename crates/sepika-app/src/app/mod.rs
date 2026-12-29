@@ -531,16 +531,15 @@ pub struct App {
 }
 
 impl App {
-    /// 床板一枚の伝達先と線形応答を作業コピーで求める。保存結果は更新しない。
-    pub fn floor_preview_task(
+    /// 指定した鉛直荷重の伝達先と線形応答を作業コピーで求める。保存結果は更新しない。
+    pub fn gravity_preview_task(
         &self,
-        slab: sepika_core::ids::SlabId,
-        action: crate::analysis::FloorAction,
+        source: crate::analysis::GravitySource,
     ) -> impl FnOnce() -> Result<crate::analysis::LinearPreview, String> + Send + 'static {
         let model = self.core.model.clone();
         let settings = self.core.analysis_cfg;
         move || {
-            sepika_job::segment_analysis::analyze_floor(&model, &settings, slab, action)
+            sepika_job::segment_analysis::analyze_gravity(&model, &settings, source)
                 .map(crate::analysis::LinearPreview::new)
                 .map_err(|error| error.to_string())
         }

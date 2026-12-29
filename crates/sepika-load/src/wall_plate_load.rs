@@ -181,7 +181,14 @@ fn edge_shares_with(
     plate: &WallPlate,
     basis: crate::cascade::SelfWeightBasis,
 ) -> Result<Vec<WallEdgeShare>, String> {
-    edge_shares(model, plate, basis, &mut SupportIssues::default()).map_err(|e| e.to_string())
+    edge_shares(model, plate, basis, &mut SupportIssues::default())
+        .map(|d| d.map_or_else(Vec::new, |v| v.shares))
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) struct WallDistribution {
+    pub weight: WallWeight,
+    pub shares: Vec<WallEdgeShare>,
 }
 
 fn edge_shares(
@@ -189,7 +196,7 @@ fn edge_shares(
     plate: &WallPlate,
     basis: crate::cascade::SelfWeightBasis,
     issues: &mut SupportIssues,
-) -> Result<Vec<WallEdgeShare>, FloorDistributionError> {
+) -> Result<Option<WallDistribution>, FloorDistributionError> {
     let weight = match model.wall_weight_checked(plate) {
         Ok(weight) => weight,
         Err(error @ WallWeightError::MissingSupportReference { .. }) => {
@@ -200,14 +207,16 @@ fn edge_shares(
             // 重量が未算定なら中央高さで分担する両辺が影響を受けうる。
             let ratios = wall_support_ratios(model, plate, issues, |_| Ok([1.0; 2])).ok();
             block_wall_secondary_edges(model, plate, issues, ratios.as_deref(), &reason);
-            return Ok(Vec::new());
+            return Ok(None);
         }
         Err(error) => return Err(FloorDistributionError::SelfWeight(error.to_string())),
     };
-    if model.wall_divided(plate.id) {
-        return divided_shares(model, plate, &weight, basis).map(|(s, _)| s);
-    }
-    distribute_weight(model, plate, &weight, basis, issues, None).map(|(s, _)| s)
+    let (shares, _) = if model.wall_divided(plate.id) {
+        divided_shares(model, plate, &weight, basis)?
+    } else {
+        distribute_weight(model, plate, &weight, basis, issues, None)?
+    };
+    Ok(Some(WallDistribution { weight, shares }))
 }
 
 type Distribution = Result<(Vec<WallEdgeShare>, Vec<f64>), FloorDistributionError>;
@@ -634,22 +643,36 @@ pub(crate) fn enclosed_wall_loads(
     }
     let mut out = EnclosedWallLoads::default();
     for plate in &model.wall_plates {
-        let wall_arm_mm = model
-            .wall_arm_mm(plate.id)
-            .map_err(FloorDistributionError::SelfWeight)?;
-        for share in edge_shares(model, plate, basis, issues)? {
-            if wall_arm_mm != [0.; 3] && share.post().is_some() {
-                return Err(FloorDistributionError::Support(
-                    "壁偏心の支持先は主架構を指定してください".into(),
-                ));
-            }
-            match share.post() {
-                Some(key) => push_post_share(model, &mut out, key, &share),
-                None => push_primary_share(model, &mut out.primary, &share, wall_arm_mm),
-            }
-        }
+        append_wall(model, plate, basis, issues, &mut out)?;
     }
     Ok(out)
+}
+
+pub(crate) fn append_wall(
+    model: &Model,
+    plate: &WallPlate,
+    basis: crate::cascade::SelfWeightBasis,
+    issues: &mut SupportIssues,
+    out: &mut EnclosedWallLoads,
+) -> Result<Option<WallDistribution>, FloorDistributionError> {
+    let wall_arm_mm = model
+        .wall_arm_mm(plate.id)
+        .map_err(FloorDistributionError::SelfWeight)?;
+    let Some(distribution) = edge_shares(model, plate, basis, issues)? else {
+        return Ok(None);
+    };
+    for share in &distribution.shares {
+        if wall_arm_mm != [0.; 3] && share.post().is_some() {
+            return Err(FloorDistributionError::Support(
+                "壁偏心の支持先は主架構を指定してください".into(),
+            ));
+        }
+        match share.post() {
+            Some(key) => push_post_share(model, out, key, share),
+            None => push_primary_share(model, &mut out.primary, share, wall_arm_mm),
+        }
+    }
+    Ok(Some(distribution))
 }
 
 /// 間柱が受け持つぶんを、間柱の材軸局所の等分布荷重として積む。

@@ -99,7 +99,7 @@ enum Action {
     Station(f64),
     Sources,
     Source(Option<usize>),
-    Trace(sepika_app::ids::SlabId, sepika_app::analysis::FloorAction),
+    Trace(sepika_app::analysis::GravitySource),
     Receiver(sepika_app::model::SupportMemberId),
     Level(usize),
     View(View),
@@ -425,7 +425,7 @@ impl Shell {
                             "線形応力解析　{}　{count} 区間　{reaction}　部材を選択して確認",
                             r.loads.name
                         ));
-                        if preview.floor_trace().is_some() {
+                        if preview.gravity_trace().is_some() {
                             shell.state.plot = Plot::Force(ForceComponent::N);
                             shell.state.plot_values = true;
                         }
@@ -489,13 +489,9 @@ impl Shell {
                 cx.notify();
                 return;
             }
-            Action::Trace(slab, action) => {
-                let task = s.project.session.floor_preview_task(slab, action);
-                self.start_solve(
-                    format!("床板 S{} のみ・{}", slab.0, action.label()),
-                    task,
-                    cx,
-                );
+            Action::Trace(source) => {
+                let task = s.project.session.gravity_preview_task(source);
+                self.start_solve(source.name(), task, cx);
                 return;
             }
             Action::Receiver(id) => {

@@ -11,7 +11,10 @@ pub use sepika_solver::statics::linear::segments::{
 
 use crate::static_analysis::{combination_terms, is_empty_lateral_case};
 use sepika_design_jp::design_load::{case_design_state, effective_design_state, LoadDuration};
-pub use sepika_load::slab_load::{FloorAction, FloorTrace, TransferTarget};
+pub use sepika_load::edge_slab::EdgeAction;
+pub use sepika_load::gravity_trace::{
+    FloorAction, GravityBasis, GravitySource, GravityTrace, TransferTarget,
+};
 use sepika_solver::statics::linear::segments::SegmentSolver;
 
 #[derive(Debug)]
@@ -20,7 +23,7 @@ pub struct PreviewSource {
     pub combination: bool,
     pub duration: Option<LoadDuration>,
     pub formula: String,
-    pub floor: Option<Box<FloorTrace>>,
+    pub gravity: Option<Box<GravityTrace>>,
     terms: Result<Vec<(LoadCaseId, f64)>, String>,
 }
 
@@ -154,7 +157,7 @@ fn sources(work: &Model) -> Vec<PreviewSource> {
                 combination: false,
                 duration: case_design_state(case.kind).ok().map(|s| s.duration),
                 formula: String::new(),
-                floor: None,
+                gravity: None,
                 terms,
             }
         })
@@ -208,7 +211,7 @@ fn sources(work: &Model) -> Vec<PreviewSource> {
             combination: true,
             duration,
             formula,
-            floor: None,
+            gravity: None,
             terms,
         });
     }
@@ -245,24 +248,23 @@ pub fn analyze_segments(
     preview(work, report, sources, active)
 }
 
-/// 床板一枚の寄与を同じ架構で求める。追加ケースを既存の荷重組合せ・検定には含めない。
-pub fn analyze_floor(
+/// 選んだ鉛直荷重の寄与を同じ架構で求める。追加ケースを既存の荷重組合せ・検定には含めない。
+pub fn analyze_gravity(
     input: &Model,
     settings: &AnalysisSettings,
-    slab: sepika_core::ids::SlabId,
-    action: FloorAction,
+    source: GravitySource,
 ) -> JobResult<LinearPreview> {
     let (mut work, report) = prepare_segments(input, settings)?;
     let mut choices = sources(&work);
     let (case, trace) =
-        sepika_load::slab_load::trace_slab(&work, slab, action).map_err(JobError::InvalidInput)?;
+        sepika_load::gravity_trace::trace_gravity(&work, source).map_err(JobError::InvalidInput)?;
     let active = choices.len();
     choices.push(PreviewSource {
         name: case.name.clone(),
         combination: false,
         duration: case_design_state(case.kind).ok().map(|s| s.duration),
-        formula: "床板一枚の寄与・表示専用".into(),
-        floor: Some(Box::new(trace)),
+        formula: "鉛直荷重の寄与・表示専用".into(),
+        gravity: Some(Box::new(trace)),
         terms: Ok(vec![(case.id, 1.)]),
     });
     work.load_cases.push(case);

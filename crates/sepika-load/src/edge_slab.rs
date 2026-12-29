@@ -3,11 +3,33 @@ use sepika_core::model::{
     EdgePlan, EdgeShape, EdgeSlab, EdgeTip, MemberLoad, MemberLoadKind, Model,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeAction {
+    SelfWeight,
+    Finish,
+    Tip,
+    Dead,
+    Live,
+}
+
+impl EdgeAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SelfWeight => "版自重",
+            Self::Finish => "仕上げ等",
+            Self::Tip => "先端荷重",
+            Self::Dead => "固定 DL",
+            Self::Live => "架構用 LL",
+        }
+    }
+}
+
 pub enum EdgeCase {
     Dead,
     Physical,
     Frame,
     Seismic,
+    Selected(EdgeAction),
 }
 
 fn intensities(model: &Model, s: &EdgeSlab, case: &EdgeCase) -> Result<(f64, f64), String> {
@@ -20,9 +42,9 @@ fn intensities(model: &Model, s: &EdgeSlab, case: &EdgeCase) -> Result<(f64, f64
         .and_then(|id| model.materials.get(id.index()))
         .ok_or("張出し床板の材料がありません")?;
     let unit = match case {
-        EdgeCase::Frame => return Ok((s.frame_n_mm2, 0.)),
+        EdgeCase::Frame | EdgeCase::Selected(EdgeAction::Live) => return Ok((s.frame_n_mm2, 0.)),
         EdgeCase::Seismic => return Ok((s.seismic_n_mm2, 0.)),
-        EdgeCase::Dead => {
+        EdgeCase::Dead | EdgeCase::Selected(_) => {
             material.validate_design_self_weight(s.name(), "設計DL・地震用重量")?;
             material.design_unit_weight_n_per_mm3()
         }
@@ -40,7 +62,12 @@ fn intensities(model: &Model, s: &EdgeSlab, case: &EdgeCase) -> Result<(f64, f64
             height_mm,
         } => width_mm * height_mm * unit,
     };
-    Ok((thickness * unit + s.finish_n_mm2, tip))
+    Ok(match case {
+        EdgeCase::Selected(EdgeAction::SelfWeight) => (thickness * unit, 0.),
+        EdgeCase::Selected(EdgeAction::Finish) => (s.finish_n_mm2, 0.),
+        EdgeCase::Selected(EdgeAction::Tip) => (0., tip),
+        _ => (thickness * unit + s.finish_n_mm2, tip),
+    })
 }
 
 fn line(out: &mut Vec<MemberLoad>, id: ElemId, a: f64, b: f64, w1: f64, w2: f64) {
@@ -71,75 +98,93 @@ pub fn member_loads(
     }
     let mut out = vec![];
     for (s, shape) in model.edge_slabs.iter().zip(shapes) {
-        let (q, tip) = intensities(model, s, &case)?;
-        let first = out.len();
-        match &s.plan {
-            EdgePlan::Strip { profile_mm, .. } => {
-                for w in profile_mm.windows(2) {
-                    let [[a, d], [b, e]] = [w[0], w[1]];
-                    let w_tip = tip * (b - a).hypot(e - d) / (b - a);
-                    line(&mut out, s.beam, a, b, q * d + w_tip, q * e + w_tip);
-                }
-            }
-            EdgePlan::Corner {
-                sides_mm: [x, y], ..
-            } => {
-                // 共有隅からの45度線で分ける。直交する自由辺のうち当該梁に近い部分は支持辺の終点に集まる。
-                let short = x.min(*y);
-                for support in &shape.supports {
-                    let [a, b] = support.range_mm;
-                    let knee = if (b - a).abs() <= short {
-                        b
-                    } else {
-                        a + (b - a).signum() * short
-                    };
-                    line(&mut out, support.beam, a, knee, 0., q * short);
-                    if knee != b {
-                        line(
-                            &mut out,
-                            support.beam,
-                            knee,
-                            b,
-                            q * short + tip,
-                            q * short + tip,
-                        );
-                    }
-                    if tip > 0. {
-                        out.push(MemberLoad::auto(
-                            support.beam,
-                            [0., 0., -1.],
-                            MemberLoadKind::Point {
-                                a: b,
-                                p: tip * short,
-                            },
-                        ));
-                    }
-                }
-            }
-        }
-        let expected = q * sepika_core::geom::polygon::area_xy(&shape.outline)
-            + tip
-                * shape
-                    .free_tip
-                    .windows(2)
-                    .map(|w| sepika_core::geom::vec3::dist(w[0], w[1]))
-                    .sum::<f64>();
-        let mut sum = 0.;
-        for load in &out[first..] {
-            let length_mm = model.member_length(&model.elements[load.elem.index()]);
-            let (i, j) = crate::floor::simple_reactions(&load.kind, length_mm)?;
-            sum += i + j;
-        }
-        if !expected.is_finite()
-            || !sum.is_finite()
-            || (sum - expected).abs() > 1e-8 * expected.abs().max(1.)
-        {
-            return Err(format!(
-                "{} #{} の鉛直荷重の合計が一致しません",
-                s.name(),
-                s.beam.0
-            ));
-        }
+        append_loads(model, s, shape, &case, &mut out)?;
     }
     Ok(out)
+}
+
+pub(crate) struct EdgeBasis {
+    pub area_mm2: f64,
+    pub intensity_n_mm2: f64,
+    pub tip_mm: f64,
+    pub tip_n_mm: f64,
+    pub total_n: f64,
+}
+
+pub(crate) fn append_loads(
+    model: &Model,
+    s: &EdgeSlab,
+    shape: &EdgeShape,
+    case: &EdgeCase,
+    out: &mut Vec<MemberLoad>,
+) -> Result<EdgeBasis, String> {
+    let (q, tip) = intensities(model, s, case)?;
+    let first = out.len();
+    match &s.plan {
+        EdgePlan::Strip { profile_mm, .. } => {
+            for w in profile_mm.windows(2) {
+                let [[a, d], [b, e]] = [w[0], w[1]];
+                let w_tip = tip * (b - a).hypot(e - d) / (b - a);
+                line(out, s.beam, a, b, q * d + w_tip, q * e + w_tip);
+            }
+        }
+        EdgePlan::Corner {
+            sides_mm: [x, y], ..
+        } => {
+            // 共有隅からの45度線で分ける。直交する自由辺のうち当該梁に近い部分は支持辺の終点に集まる。
+            let short = x.min(*y);
+            for support in &shape.supports {
+                let [a, b] = support.range_mm;
+                let knee = if (b - a).abs() <= short {
+                    b
+                } else {
+                    a + (b - a).signum() * short
+                };
+                line(out, support.beam, a, knee, 0., q * short);
+                if knee != b {
+                    line(out, support.beam, knee, b, q * short + tip, q * short + tip);
+                }
+                if tip > 0. {
+                    out.push(MemberLoad::auto(
+                        support.beam,
+                        [0., 0., -1.],
+                        MemberLoadKind::Point {
+                            a: b,
+                            p: tip * short,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    let area_mm2 = sepika_core::geom::polygon::area_xy(&shape.outline);
+    let tip_mm = shape
+        .free_tip
+        .windows(2)
+        .map(|w| sepika_core::geom::vec3::dist(w[0], w[1]))
+        .sum::<f64>();
+    let expected = q * area_mm2 + tip * tip_mm;
+    let mut sum = 0.;
+    for load in &out[first..] {
+        let length_mm = model.member_length(&model.elements[load.elem.index()]);
+        let (i, j) = crate::floor::simple_reactions(&load.kind, length_mm)?;
+        sum += i + j;
+    }
+    if !expected.is_finite()
+        || !sum.is_finite()
+        || (sum - expected).abs() > 1e-8 * expected.abs().max(1.)
+    {
+        return Err(format!(
+            "{} #{} の鉛直荷重の合計が一致しません",
+            s.name(),
+            s.beam.0
+        ));
+    }
+    Ok(EdgeBasis {
+        area_mm2,
+        intensity_n_mm2: q,
+        tip_mm,
+        tip_n_mm: tip,
+        total_n: expected,
+    })
 }

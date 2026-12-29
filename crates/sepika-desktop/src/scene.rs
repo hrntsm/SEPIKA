@@ -811,7 +811,7 @@ impl Sheet {
         self.lines.truncate(self.base);
         self.notes.truncate(self.base_notes);
         let shapes = std::mem::take(&mut self.shapes);
-        let route = s.floor_trace();
+        let route = s.gravity_trace();
         for sh in &shapes {
             let m = &s.project.members[sh.id];
             let parts = s.project.segments(m);
@@ -826,7 +826,13 @@ impl Sheet {
                     {
                         self.stroke(sh, INTERMEDIATE, 2.)
                     }
-                    _ if m.slab == Some(path.slab) => self.hatch(sh, INTERMEDIATE),
+                    _ if m.is_source(path.source) => {
+                        if m.plate() {
+                            self.hatch(sh, INTERMEDIATE)
+                        } else {
+                            self.stroke(sh, INTERMEDIATE, 2.)
+                        }
+                    }
                     _ => {}
                 }
             }

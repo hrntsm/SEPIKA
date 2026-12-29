@@ -3,6 +3,7 @@ pub mod cascade;
 pub mod edge_slab;
 mod fireproof;
 pub mod floor;
+pub mod gravity_trace;
 pub mod live_load;
 pub mod resultant;
 pub mod secondary;

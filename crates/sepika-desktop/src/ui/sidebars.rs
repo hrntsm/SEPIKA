@@ -260,9 +260,9 @@ impl Controls<'_, '_> {
                 },
             ));
         }
-        let trace = s.floor_trace();
+        let trace = s.gravity_trace();
         if let Some(path) = trace {
-            box_ = box_.child(self.floor_route(path));
+            box_ = box_.child(self.gravity_route(path));
         } else if s.stage == 3
             && !s.show_envelope()
             && let Some(p) = &s.project.linear
@@ -326,11 +326,10 @@ impl Controls<'_, '_> {
             && s.selection.len() == 1
             && s.stage <= 3
             && s.prepared().is_none()
-            && let Some(id) = m.slab
-            && trace.is_none_or(|path| path.slab != id)
-            && let Some(slab) = p.model().slab(id)
+            && trace.is_none_or(|path| !m.is_source(path.source))
+            && let Some(controls) = self.gravity_controls(m)
         {
-            box_ = box_.child(self.floor_basis(slab, None));
+            box_ = box_.child(controls);
         }
         if s.stage == 3
             && !s.show_envelope()

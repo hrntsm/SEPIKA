@@ -59,7 +59,37 @@ pub type MemberWeights = std::collections::BTreeMap<sepika_core::ids::ElemId, Me
 pub fn self_weight_case_with_details(
     model: &Model,
     load_cfg: &LoadCfg,
+    weights: Option<&mut MemberWeights>,
+) -> Result<(Vec<NodalLoad>, Vec<MemberLoad>), String> {
+    let (nodal, mut member) = frame_weights(model, load_cfg, weights, None)?;
+    for plate in &model.wall_plates {
+        model.wall_weight(plate)?;
+        crate::wall_plate_load::dl_ratios(model, plate)?;
+    }
+    let wall = crate::wall_plate_load::distribute_enclosed_wall_plates(model)?;
+    member.extend(wall_member_loads(model, &wall.primary)?);
+    Ok((nodal, member))
+}
+
+pub(crate) fn wall_member_loads(
+    model: &Model,
+    primary: &[crate::floor::BeamLoad],
+) -> Result<Vec<MemberLoad>, String> {
+    let (nodal_wall, mut members_wall) = crate::slab_load::slab_load_case_content(model, primary);
+    if !nodal_wall.is_empty() || members_wall.len() != primary.len() {
+        return Err("壁自重を支持部材の分布荷重へ変換できません".into());
+    }
+    for load in &mut members_wall {
+        load.source = sepika_core::model::LoadSource::WallSelfWeight;
+    }
+    Ok(members_wall)
+}
+
+pub(crate) fn frame_weights(
+    model: &Model,
+    load_cfg: &LoadCfg,
     mut weights: Option<&mut MemberWeights>,
+    selected: Option<sepika_core::ids::ElemId>,
 ) -> Result<(Vec<NodalLoad>, Vec<MemberLoad>), String> {
     if let Some(map) = weights.as_deref_mut() {
         map.clear();
@@ -73,6 +103,15 @@ pub fn self_weight_case_with_details(
     let mut member: Vec<MemberLoad> = Vec::new();
 
     for item in enumerate_self_weight(model, load_cfg)? {
+        if let Some(id) = selected {
+            match &item {
+                SelfWeightItem::Line { elem_idx, .. }
+                | SelfWeightItem::Girder { elem_idx, .. }
+                | SelfWeightItem::Upstand { elem_idx, .. }
+                    if model.elements[*elem_idx].id == id => {}
+                _ => continue,
+            }
+        }
         let first = member.len();
         let mut ends_n = [0.; 2];
         let mut upstand = false;
@@ -196,21 +235,6 @@ pub fn self_weight_case_with_details(
             }
         }
     }
-
-    for plate in &model.wall_plates {
-        model.wall_weight(plate)?;
-        crate::wall_plate_load::dl_ratios(model, plate)?;
-    }
-    let wall = crate::wall_plate_load::distribute_enclosed_wall_plates(model)?;
-    let (nodal_wall, mut members_wall) =
-        crate::slab_load::slab_load_case_content(model, &wall.primary);
-    if !nodal_wall.is_empty() || members_wall.len() != wall.primary.len() {
-        return Err("壁自重を支持部材の分布荷重へ変換できません".into());
-    }
-    for load in &mut members_wall {
-        load.source = sepika_core::model::LoadSource::WallSelfWeight;
-    }
-    member.extend(members_wall);
 
     let nodal: Vec<NodalLoad> = node_force
         .iter()

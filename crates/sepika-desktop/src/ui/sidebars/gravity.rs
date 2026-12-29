@@ -1,6 +1,8 @@
 use super::*;
 use sepika_app::{
-    analysis::{FloorAction, FloorTrace, TransferTarget},
+    analysis::{
+        EdgeAction, FloorAction, GravityBasis, GravitySource, GravityTrace, TransferTarget,
+    },
     model::{LoadPurpose, Model, Slab, SupportMemberId},
     units::to_display::{area_load_kn_per_m2, area_m2, unit_weight_kn_per_m3},
 };
@@ -60,7 +62,79 @@ fn basis(model: &Model, slab: &Slab) -> Result<Vec<String>, String> {
 }
 
 impl Controls<'_, '_> {
-    pub(super) fn floor_basis(&self, slab: &Slab, active: Option<FloorAction>) -> Div {
+    pub(super) fn gravity_controls(&self, m: &crate::project::Member) -> Option<Div> {
+        let model = self.s.project.model();
+        if let Some(id) = m.slab {
+            return Some(self.floor_basis(model.slab(id)?, None));
+        }
+        if let Some(index) = m.edge {
+            return Some(self.edge_controls(index, None));
+        }
+        let (label, source) = if let Some(id) = m.wall {
+            ("この壁版の自重を追跡", GravitySource::Wall(id))
+        } else {
+            match m.support? {
+                SupportMemberId::Secondary(id)
+                    if model.secondary_member(id)?.kind
+                        == sepika_app::model::SecondaryMemberKind::Post =>
+                {
+                    ("間柱を通る固定荷重を追跡", GravitySource::Post(id))
+                }
+                SupportMemberId::Primary(id) if model.post_restraints(id).is_some() => {
+                    ("間柱自身の自重を追跡", GravitySource::FramePost(id))
+                }
+                _ => return None,
+            }
+        };
+        Some(
+            self.button(label, Action::Trace(source), false)
+                .bg(rgb(self.c.mint))
+                .w_full(),
+        )
+    }
+
+    fn edge_controls(&self, index: usize, active: Option<EdgeAction>) -> Div {
+        use EdgeAction::*;
+        let slab = &self.s.project.model().edge_slabs[index];
+        let mut d = div()
+            .rounded(px(8.))
+            .p(px(6.))
+            .bg(rgb(self.c.rail))
+            .text_size(px(12.))
+            .child(bold(format!("{} CS{}　荷重伝達", slab.name(), index + 1)));
+        for pair in [[SelfWeight, Finish], [Dead, Live]] {
+            d = d.child(row().mt(px(3.)).children(pair.map(|a| {
+                if (a == Finish && slab.finish_n_mm2 == 0.) || (a == Live && slab.frame_n_mm2 == 0.)
+                {
+                    return row()
+                        .flex_1()
+                        .justify_center()
+                        .child(format!("{} 0", a.label()))
+                        .opacity(0.55);
+                }
+                self.button(
+                    a.label(),
+                    Action::Trace(GravitySource::Edge(index, a)),
+                    active == Some(a),
+                )
+                .px(px(2.))
+                .flex_1()
+            })));
+        }
+        if !matches!(slab.tip, sepika_app::model::EdgeTip::LineNPerMm(0.)) {
+            d = d.child(
+                self.button(
+                    "先端荷重のみ",
+                    Action::Trace(GravitySource::Edge(index, Tip)),
+                    active == Some(Tip),
+                )
+                .w_full(),
+            );
+        }
+        d.child(div().child("固定 DL は先端荷重を含みます"))
+    }
+
+    fn floor_basis(&self, slab: &Slab, active: Option<FloorAction>) -> Div {
         use FloorAction::*;
         let mut d = div()
             .rounded(px(8.))
@@ -91,7 +165,7 @@ impl Controls<'_, '_> {
                 } else {
                     self.button(
                         action.label(),
-                        Action::Trace(slab.id, action),
+                        Action::Trace(GravitySource::Slab(slab.id, action)),
                         active == Some(action),
                     )
                     .flex_1()
@@ -123,25 +197,92 @@ impl Controls<'_, '_> {
             .h(px(22.))
     }
 
-    pub(super) fn floor_route(&self, path: &FloorTrace) -> Div {
+    pub(super) fn gravity_route(&self, path: &GravityTrace) -> Div {
+        let model = self.s.project.model();
         let mut d = div().text_size(px(12.)).mt(px(4.));
-        if let Some(slab) = self.s.project.model().slab(path.slab) {
-            d = d.child(self.floor_basis(slab, Some(path.action)));
+        match path.source {
+            GravitySource::Slab(id, action) => {
+                if let Some(slab) = model.slab(id) {
+                    d = d.child(self.floor_basis(slab, Some(action)));
+                }
+            }
+            GravitySource::Edge(i, action) => d = d.child(self.edge_controls(i, Some(action))),
+            _ => {}
         }
-        d = d
-            .child(bold(format!("{}　下向き正", path.action.label())).mt(px(6.)))
-            .child(div().child(format!(
-                "{:.3} m² × {:.3} kN/m²",
-                area_m2(path.area_mm2),
-                area_load_kn_per_m2(path.intensity_n_mm2)
-            )))
-            .child(div().child(format!(
-                "床板荷重　{:.3} kN",
-                force_kn(path.intensity_n_mm2 * path.area_mm2)
-            )));
+        d = d.child(bold(path.source.name()).mt(px(6.)));
+        match &path.basis {
+            GravityBasis::Surface {
+                area_mm2,
+                intensity_n_mm2,
+                tip_mm,
+                tip_n_mm,
+            } => {
+                d = d.child(div().child(format!(
+                    "面　{:.3} m² × {:.3} kN/m²",
+                    area_m2(*area_mm2),
+                    area_load_kn_per_m2(*intensity_n_mm2)
+                )));
+                if *tip_n_mm != 0. {
+                    d = d.child(div().child(format!(
+                        "先端　{:.3} m × {:.3} kN/m",
+                        sepika_app::units::to_display::length_m(*tip_mm),
+                        tip_n_mm
+                    )));
+                }
+            }
+            GravityBasis::Wall {
+                net_area_mm2,
+                body_n,
+                finish_n,
+                opening_n,
+                shares,
+            } => {
+                d = d
+                    .child(div().child(format!(
+                        "実面積 {:.3} m²　躯体 {:.3} kN",
+                        area_m2(*net_area_mm2),
+                        force_kn(*body_n)
+                    )))
+                    .child(div().child(format!(
+                        "仕上げ {:.3}　開口 {:.3} kN",
+                        force_kn(*finish_n),
+                        force_kn(*opening_n)
+                    )))
+                    .child(bold("支持先　材軸上の範囲・負担 (kN)"));
+                for share in shares {
+                    let [a, b] = share.span.map(sepika_app::units::to_display::percent);
+                    d = d.child(
+                        row()
+                            .child(self.receiver(share.support))
+                            .child(format!("{a:.1}～{b:.1}%"))
+                            .child(spacer())
+                            .child(format!("{:.3}", force_kn(share.total))),
+                    );
+                }
+            }
+            GravityBasis::Post => {
+                if let GravitySource::Post(id) = path.source
+                    && let Some(post) = model.secondary_member(id)
+                    && let Some(k) = post.vertical_post_lower_end(model)
+                    && let Some(r) = post.valid_gravity_end_shares()
+                {
+                    let [lower, upper] =
+                        [r[k], r[1 - k]].map(sepika_app::units::to_display::percent);
+                    d = d.child(div().child(format!("下端 {lower:.1}％　上端 {upper:.1}％")));
+                }
+                d =
+                    d.child(div().child(
+                        "この間柱の自重と受け取った固定荷重の合計。壁版の追跡分と重複します。",
+                    ));
+            }
+            GravityBasis::FramePost => {
+                d = d.child(div().child("柱として解析。間柱自身の自重による応答のみ。"));
+            }
+        }
+        d = d.child(bold(format!("荷重計 ↓　{:.3} kN", force_kn(path.source_n))));
         if !path.ends.is_empty() {
             d = d.child(
-                bold("小梁などの端 → 支持先　中継分 (kN)")
+                bold("小梁・間柱端 → 支持先　中継分 (kN)")
                     .text_color(rgb(crate::scene::INTERMEDIATE))
                     .mt(px(5.)),
             );
@@ -155,7 +296,17 @@ impl Controls<'_, '_> {
                 d = d.child(
                     row()
                         .child(self.receiver(SupportMemberId::Secondary(end.sender)))
-                        .child(if end.end == 0 { "i →" } else { "j →" })
+                        .child(
+                            match model
+                                .secondary_member(end.sender)
+                                .and_then(|m| m.vertical_post_lower_end(model))
+                            {
+                                Some(k) if k == end.end => "下 →",
+                                Some(_) => "上 →",
+                                None if end.end == 0 => "i →",
+                                None => "j →",
+                            },
+                        )
                         .child(target)
                         .child(spacer())
                         .child(format!("{:.3}", force_kn(end.down_n))),
@@ -218,6 +369,6 @@ impl Controls<'_, '_> {
                     .flex_1(),
                 ),
         )
-        .child(div().child("この床板の寄与のみ。全体は上部の「荷重」から選択。"))
+        .child(div().child("選んだ荷重の寄与のみ。全体は上部の「荷重」から選択。"))
     }
 }
