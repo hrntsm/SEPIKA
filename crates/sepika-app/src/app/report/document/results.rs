@@ -661,11 +661,11 @@ impl Report<'_> {
 
     pub(super) fn floor(&self, c: &mut Chapter) {
         c.note("床板・小梁・間柱の検定時の記録。床板IDは所属領域の代表または分配代表です。端部反力は下向き荷重に対して正です。");
-        c.note("伏図の曲は曲げ、たはたわみ、Q はウェブせん断の検定比です。部材中央の注記は最大値の発生位置を示しません。");
+        c.note("二次部材の伏図の M は曲げ、たはたわみ、Q はウェブせん断の検定比です。部材中央の注記は最大値の発生位置を示しません。");
         self.floor_drawings(c);
         self.floor_evidence(c);
         let t = c.table(
-            "床板",
+            "床板の参考値（一方向版）",
             &[
                 "床板ID",
                 "スパン (mm)",
@@ -765,19 +765,48 @@ impl Report<'_> {
             }
         }
         for (i, (id, s)) in self.checks.slabs.iter().enumerate() {
-            c.listing(
+            let (status, reason, verdict) = match &s.flexure {
+                Ok(f) => {
+                    let (k, v) = f.governing();
+                    (
+                        "記録あり",
+                        format!(
+                            "最大 {}　比 {}",
+                            sepika_core::model::FixedSlabReinforcement::POSITIONS[k],
+                            display::ratio(v.ratio)
+                        ),
+                        Some(v.ok),
+                    )
+                }
+                Err(reason) => ("未検定", reason.clone(), None),
+            };
+            let d = c.listing(
                 "C33",
                 None,
                 format!("床板 #{}", id.0),
-                "床板の配筋計算",
-                if s.basis.as_ref().is_some_and(|b| b.reinforcement_available) {
-                    "記録あり"
-                } else {
-                    "未算定・根拠不足"
-                },
-                "支持・採用配筋は別途確認",
-            )
-            .evidence_id = Some(format!("floor-slab-{i}"));
+                "床配筋の長期曲げ（略算）",
+                status,
+                reason,
+            );
+            d.verdict = verdict;
+            d.evidence_id = Some(s.flexure.as_ref().map_or_else(
+                |_| format!("floor-slab-{i}"),
+                |f| format!("floor-slab-{i}-bar-{}", f.governing().0),
+            ));
+        }
+        for slab in &self.model.slabs {
+            if slab.plate.fixed_reinforcement.is_some()
+                && !self.checks.slabs.iter().any(|(id, _)| *id == slab.id)
+            {
+                c.listing(
+                    "C33",
+                    None,
+                    format!("床板 #{}", slab.id.0),
+                    "床配筋の長期曲げ（略算）",
+                    "未検定",
+                    "検定記録なし。矩形・断面・支持条件を確認してください",
+                );
+            }
         }
         for (i, (_, target, s)) in self.checks.secondary_members.iter().enumerate() {
             let d = c.listing(
@@ -813,14 +842,72 @@ impl Report<'_> {
     fn floor_evidence(&self, c: &mut Chapter) {
         use sepika_design_jp::floor::BeamCheckTarget;
         use sepika_design_jp::floor::{PrimaryReceiver, SupportAt};
+        if self.checks.slabs.iter().any(|(_, s)| s.flexure.is_ok()) {
+            c.note("周辺固定の長方形床の長期曲げ略算。面荷重は固定荷重と床用積載荷重の合計で、等分布とします。RC規準2024 第10条2項の有効スパンは内法です。梁芯間を選ぶと同項の式に梁芯間寸法を用います。境界の第1点が始端、第2点へX、第4点へY。端部帯は低減しません。");
+            c.note("伏図の両矢印は採用スパンの短手方向です。同寸法ならXを短手とします。梁幅の違いで短手が入れ替わる場合は配筋の上下関係を確認してください。");
+            c.note("外側中心30 mm、上端は短手筋、下端は長手筋が外側。交互は各径が指定間隔の2倍。長期許容引張応力度195 N/mm²、応力中心距離は有効せいの7/8。検定比は必要量÷指定量。");
+            c.note("M は単位幅曲げ（N·mm/mm）、j は応力中心距離（mm）、A は指定鉄筋量（mm²/m）、R は検定比です。");
+            c.equation("R = 1000 × |M| / 195jA");
+            c.note("固定度不足では中央曲げを過小評価し、中心距離が想定より大きい場合や許容応力度が低い場合は耐力を過大評価します。最小鉄筋量・間隔・定着・せん断・たわみは別途確認してください。");
+        }
         for (i, (id, s)) in self.checks.slabs.iter().enumerate() {
+            match &s.flexure {
+                Ok(f) => {
+                    let [x, y] = f.spans_mm;
+                    c.note(format!("床板 #{}　{} X {x:.1} mm、Y {y:.1} mm　短手 {}　面荷重 {:.3} kN/m²　厚さ {:.1} mm",id.0,f.span_basis.label(),f.short_axis_label(),sepika_core::units::to_display::area_load_kn_per_m2(s.w),s.thickness));
+                    let t = c.table(
+                        "床配筋の長期曲げ（略算）",
+                        &[
+                            "床板",
+                            "位置",
+                            "M (kN·m/m)",
+                            "d (mm)",
+                            "必要 (mm²/m)",
+                            "配筋",
+                            "指定 (mm²/m)",
+                            "検定比",
+                            "判定",
+                        ],
+                    );
+                    for (k, (name, v)) in sepika_core::model::FixedSlabReinforcement::POSITIONS
+                        .into_iter()
+                        .zip(&f.checks)
+                        .enumerate()
+                    {
+                        t.row(cells![
+                            id.0,
+                            name,
+                            display::fixed(
+                                sepika_core::units::to_display::moment_kn_m_per_m(
+                                    v.moment_nmm_per_mm
+                                ),
+                                3
+                            ),
+                            v.depth_mm,
+                            display::fixed(v.required_mm2_per_m, 1),
+                            v.bars.to_string(),
+                            display::fixed(v.provided_mm2_per_m, 1),
+                            display::ratio(v.ratio),
+                            if v.ok { "OK" } else { "NG" }
+                        ])
+                        .at(
+                            format!("floor-slab-{i}-bar-{k}"),
+                            format!("床板 #{}　{name}", id.0),
+                            format!("/slabs/{i}/1/flexure/Ok/checks/{k}"),
+                        )
+                        .flag(!v.ok)
+                        .source(self.checks.source_id.as_ref());
+                    }
+                }
+                Err(reason) => c.note(format!("床板 #{}　床配筋は未検定（{reason}）", id.0)),
+            }
             if let Some(b) = &s.basis {
                 c.table(
-                    "床板の算定条件",
+                    "床板の算定条件（一方向版・参考）",
                     &[
                         "床板",
                         "曲げ係数",
-                        "かぶり mm",
+                        "鉄筋中心距離 mm",
                         "鉄筋許容引張 N/mm²",
                         "応力中心距離比",
                         "必要鉄筋量",

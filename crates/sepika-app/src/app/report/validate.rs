@@ -342,6 +342,22 @@ impl Report<'_> {
             }
         }
         for (_, s) in self.checks.slabs {
+            if let Ok(f) = &s.flexure {
+                finite("床板の検定スパン", &f.spans_mm.map(Some))?;
+                for v in &f.checks {
+                    finite(
+                        "床配筋の長期曲げ",
+                        &[
+                            v.moment_nmm_per_mm,
+                            v.depth_mm,
+                            v.required_mm2_per_m,
+                            v.provided_mm2_per_m,
+                            v.ratio,
+                        ]
+                        .map(Some),
+                    )?;
+                }
+            }
             if let Some(b) = &s.basis {
                 finite(
                     "床板の検定条件",

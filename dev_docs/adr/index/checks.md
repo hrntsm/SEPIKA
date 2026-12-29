@@ -2,6 +2,8 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0359](../0359-slab-span-basis.md) | 周辺固定床の新規配筋は梁芯間を既定にし、内法も選べるようにする | — |
+| [0358](../0358-fixed-slab-reinforcement.md) | 周辺固定を明示した長方形床の長期曲げと指定配筋の照合。検定スパンの選択と既定値は後続へ | [0359](../0359-slab-span-basis.md) |
 | [0355](../0355-approved-main-rebar.md) | 大臣認定主筋の長期・短期の許容応力度とRC梁・柱のQD1 | — |
 | [0259](../0259-combination-checks.md) | 一括検定の対象と支配組合せの集約。結果の保持・照合と設計案比較は後続へ | [0261](../0261-design-execution.md)、[0260](../0260-single-project-model.md) |
 | [0199](../0199-explicit-section-force-availability.md) | 通常の断面検定は有限な断面力と理由付きの欠落を区別する | — |
