@@ -63,16 +63,25 @@ impl SectionShape {
         Ok(section)
     }
 
-    fn build_section(
-        &self,
-        id: SectionId,
-        name: String,
-        area: f64,
-        iy: f64,
-        iz: f64,
-        j: f64,
-    ) -> Section {
-        let (depth, width, as_y, as_z) = match *self {
+    /// 初期剛性用 As の方向別入力に対応する H形・等厚の箱形断面・中実丸鋼。
+    pub fn supports_steel_shear_area_input(&self) -> bool {
+        matches!(
+            self,
+            Self::SteelH { .. } | Self::SteelBox { .. } | Self::SteelRoundBar { .. }
+        ) && !self.has_unequal_box_thickness()
+    }
+
+    /// 方向別入力対象の形状算定値 (Asy, Asz) [mm²]。順に局所 Qz, Qy に対応する。
+    pub fn steel_shear_areas_mm2(&self) -> Option<(f64, f64)> {
+        if !self.supports_steel_shear_area_input() {
+            return None;
+        }
+        let (_, _, as_y, as_z) = self.dimensions_and_shear_areas(|| self.calc_area());
+        Some((as_y, as_z))
+    }
+
+    fn dimensions_and_shear_areas(&self, area_mm2: impl FnOnce() -> f64) -> (f64, f64, f64, f64) {
+        match *self {
             SectionShape::SteelH {
                 height,
                 width,
@@ -124,7 +133,8 @@ impl SectionShape {
                 h_web_shear_area(height, web_thick),
             ),
             SectionShape::SteelPipe { outer_dia, .. } => {
-                (outer_dia, outer_dia, area / 2.0, area / 2.0)
+                let as_mm2 = area_mm2() / 2.0;
+                (outer_dia, outer_dia, as_mm2, as_mm2)
             }
             SectionShape::SteelFlatBar { width, thick } => (
                 thick,
@@ -132,18 +142,36 @@ impl SectionShape {
                 width * thick / KAPPA_RC,
                 width * thick / KAPPA_RC,
             ),
-            SectionShape::SteelRoundBar { dia } => (dia, dia, area * 0.9, area * 0.9),
+            SectionShape::SteelRoundBar { dia } => {
+                let as_mm2 = area_mm2() * 0.9;
+                (dia, dia, as_mm2, as_mm2)
+            }
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 (d, b, b * d / KAPPA_RC, b * d / KAPPA_RC)
             }
-            SectionShape::RcColumnCircle { d, .. } => (d, d, area / KAPPA_RC, area / KAPPA_RC),
+            SectionShape::RcColumnCircle { d, .. } => {
+                let as_mm2 = area_mm2() / KAPPA_RC;
+                (d, d, as_mm2, as_mm2)
+            }
             SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => (
                 1000.0,
                 thickness,
                 1000.0 * thickness / KAPPA_RC,
                 1000.0 * thickness / KAPPA_RC,
             ),
-        };
+        }
+    }
+
+    fn build_section(
+        &self,
+        id: SectionId,
+        name: String,
+        area: f64,
+        iy: f64,
+        iz: f64,
+        j: f64,
+    ) -> Section {
+        let (depth, width, as_y, as_z) = self.dimensions_and_shear_areas(|| area);
         let thickness = match *self {
             SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
                 Some(thickness)

@@ -490,6 +490,111 @@ fn test_prepare_reports_diagnostics() {
     expect(&model, "有効せん断断面積");
 }
 
+mod steel_shear_area {
+    use super::precheck::{elastic_member_issues, model_issues, IssueSeverity, IssueTargets};
+    use super::*;
+    use sepika_core::model::PropertyBasis::{Shape, Supplied};
+    use sepika_core::section_shape::SectionShape;
+
+    fn girder(shape: SectionShape) -> Model {
+        let mut model = make_cantilever_model();
+        let mut section = shape.input_section(SectionId(0), "G1".into()).unwrap();
+        section.material = Some(MaterialId(0));
+        section.frame_use = Some(FrameSectionUse::Girder);
+        model.sections[0] = section;
+        model
+    }
+
+    fn box_shape(horizontal_thick_mm: f64, corner_r_mm: Option<f64>) -> SectionShape {
+        SectionShape::SteelBox {
+            height: 400.0,
+            width: 300.0,
+            thick: 12.0,
+            horizontal_thick: horizontal_thick_mm,
+            corner_r: corner_r_mm,
+        }
+    }
+
+    #[test]
+    fn automatic_directions_warn_without_blocking_preparation() {
+        for shape in [
+            SectionShape::SteelH {
+                height: 400.0,
+                width: 200.0,
+                web_thick: 8.0,
+                flange_thick: 13.0,
+                root_r: Some(13.0),
+            },
+            box_shape(12.0, Some(0.0)),
+            box_shape(12.0, Some(24.0)),
+            SectionShape::SteelRoundBar { dia: 40.0 },
+        ] {
+            let mut model = girder(shape);
+            for (asy, asz, qy, qz) in [
+                (Shape, Shape, true, true),
+                (Supplied, Shape, true, false),
+                (Shape, Supplied, false, true),
+                (Supplied, Supplied, false, false),
+            ] {
+                model.sections[0].property_basis.as_y = asy;
+                model.sections[0].property_basis.as_z = asz;
+                let issues = model_issues(&model);
+                assert_eq!(issues.len(), usize::from(qy || qz));
+                if let Some(issue) = issues.first() {
+                    assert_eq!(issue.code, "D06067");
+                    assert_eq!(issue.severity, IssueSeverity::Warning);
+                    assert_eq!(issue.targets, IssueTargets::Members(vec![ElemId(0)]));
+                    assert_eq!(issue.short.contains("Asz（Qy）"), qy);
+                    assert_eq!(issue.short.contains("Asy（Qz）"), qz);
+                    assert!(issue.short.contains("せん断変形を過小評価"));
+                }
+                assert!(elastic_member_issues(&model).is_empty());
+                Analysis::prepare(&model).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn unused_end_only_and_axial_sections_do_not_warn() {
+        let mut model = girder(SectionShape::SteelPipe {
+            outer_dia: 200.0,
+            thick: 10.0,
+        });
+        let mut section =
+            SectionShape::SteelRoundBar { dia: 40.0 }.to_section(SectionId(1), "G2".into());
+        section.material = Some(MaterialId(0));
+        section.frame_use = Some(FrameSectionUse::Girder);
+        model.sections.push(section);
+        assert!(model_issues(&model).is_empty());
+        model.set_member_end_sections(ElemId(0), [Some(SectionId(1)); 2]);
+        assert!(model_issues(&model).is_empty());
+        model.set_member_end_sections(ElemId(0), [None; 2]);
+        model.elements[0].section = Some(SectionId(1));
+        model.elements[0].kind = ElementKind::Brace;
+        model.sections[1].frame_use = Some(FrameSectionUse::Brace);
+        assert!(model_issues(&model).is_empty());
+    }
+
+    #[test]
+    fn unresolved_box_or_zero_supplied_area_remains_an_error() {
+        let mut zero = girder(SectionShape::SteelRoundBar { dia: 40.0 });
+        zero.sections[0].property_basis.as_z = Supplied;
+        zero.sections[0].as_z = 0.0;
+        for model in [
+            girder(box_shape(12.0, None)),
+            girder(box_shape(16.0, Some(0.0))),
+            zero,
+        ] {
+            let issues = model_issues(&model);
+            assert!(issues
+                .iter()
+                .any(|issue| issue.severity == IssueSeverity::Error));
+            assert!(issues.iter().all(|issue| issue.code != "D06067"));
+            assert!(Analysis::prepare(&model).is_err());
+        }
+    }
+}
+
 #[test]
 fn brace_unknown_box_radius_is_returned_as_prepare_error_before_factory_construction() {
     use sepika_core::section_shape::SectionShape;

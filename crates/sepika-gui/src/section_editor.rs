@@ -4,15 +4,15 @@
 use crate::app::App;
 use sepika_app::catalog::CatalogShape;
 use sepika_app::edit::{
-    AddCatalogSection, AddSectionShape, EditSectionShape, SectionField, SetSectionField,
-    SetSectionName, SetSectionSurfaceRadius,
+    AddCatalogSection, AddSectionShape, EditCommand, EditSectionShape, ResetSectionShearArea,
+    SectionField, SetSectionField, SetSectionName, SetSectionSurfaceRadius,
 };
 use sepika_app::ids::SectionId;
 use sepika_app::model::{
     BeamStirrup, CircleColumnHoop, CircleColumnHoopKind, RcBeamRebar, RcCircleColumnRebar,
     RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape, StandardRebar, WallBar, WallBars,
 };
-use sepika_app::model::{FrameSectionUse, Section};
+use sepika_app::model::{FrameSectionUse, PropertyBasis, Section};
 
 /// 断面作成UIのドラフト状態。App に保持して UI を跨いで維持。
 #[derive(Debug, Clone)]
@@ -27,6 +27,7 @@ pub struct SectionEditorDraft {
     pub synced_focus: Option<SectionId>,
     pub synced_shape: Option<SectionShape>,
     pub synced_frame_use: Option<FrameSectionUse>,
+    pub(crate) shear_area_input: Option<(egui::Id, String)>,
     pub(crate) shape_origin: ShapeDraftOrigin,
     pub h: f64,
     pub b: f64,
@@ -76,6 +77,7 @@ impl Default for SectionEditorDraft {
             synced_focus: None,
             synced_shape: None,
             synced_frame_use: None,
+            shear_area_input: None,
             shape_origin: ShapeDraftOrigin::Manual,
             h: 400.0,
             b: 200.0,
@@ -339,6 +341,14 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
         };
         Some((sec.id, radius, sec.shape.clone()?))
     });
+    if let Some(command) = shear_area_fields(
+        ui,
+        focused,
+        app.session.state().scoped.undo.revision(),
+        &mut app.ui.scoped.section_draft.shear_area_input,
+    ) {
+        app.apply_model_edit(command);
+    }
     if let Some((section, mut radius, shape)) = focused_radius {
         ui.horizontal(|ui| {
             let is_h = matches!(shape, SectionShape::SteelH { .. });
@@ -769,6 +779,75 @@ fn focused_section_index(
     } else {
         None
     }
+}
+
+fn shear_area_fields(
+    ui: &mut egui::Ui,
+    section: Option<&Section>,
+    revision: u64,
+    input: &mut Option<(egui::Id, String)>,
+) -> Option<Box<dyn EditCommand>> {
+    let previous = input.take();
+    let section = section?;
+    let id = section.id;
+    let mut command: Option<Box<dyn EditCommand>> = None;
+    for (field, label) in [
+        (SectionField::AsZ, "Asz（Qy）"),
+        (SectionField::AsY, "Asy（Qz）"),
+    ] {
+        let (area_mm2, basis) = field.steel_shear_area_mm2(section)?;
+        if field == SectionField::AsZ {
+            ui.label(format!(
+                "{}　初期弾性解析のせん断有効断面積 [mm²]",
+                section.display_name()
+            ));
+            ui.label("Enter でこの断面を使う全ての部材・端部に反映します。空欄でその方向のみ自動に戻します。");
+        }
+        let supplied = (basis == PropertyBasis::Supplied).then_some(area_mm2);
+        let input_id = egui::Id::new(("section_shear_area", id, label, revision));
+        let mut text = previous
+            .as_ref()
+            .filter(|(saved, _)| *saved == input_id)
+            .map_or_else(
+                || supplied.map_or_else(String::new, |v| v.to_string()),
+                |(_, text)| text.clone(),
+            );
+        ui.horizontal(|ui| {
+            ui.label(label);
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .id(input_id)
+                    .desired_width(110.)
+                    .hint_text("自動"),
+            );
+            let source = if supplied.is_some() {
+                "指定"
+            } else {
+                "自動"
+            };
+            ui.label(format!("現在　{source} {area_mm2}"));
+            let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            match crate::tables::steel_attrs::parse_positive_input(&text, label) {
+                Ok(value) if enter && value != supplied => {
+                    command = Some(match value {
+                        Some(value) => Box::new(SetSectionField { id, field, value }),
+                        None => Box::new(ResetSectionShearArea { id, field }),
+                    });
+                }
+                Err(reason) => {
+                    ui.colored_label(crate::theme::ERROR_RED, reason);
+                    if enter {
+                        response.request_focus();
+                    }
+                }
+                _ => {}
+            }
+            if response.has_focus() {
+                *input = Some((input_id, text));
+            }
+        });
+    }
+    command
 }
 
 fn steel_h_fields(ui: &mut egui::Ui, d: &mut SectionEditorDraft) {
@@ -1654,6 +1733,84 @@ mod tests {
                 |ui| section_editor_panel(ui, app),
             );
         }
+    }
+
+    #[test]
+    fn せん断有効断面積を方向別に指定し空欄で片方向を自動に戻す() {
+        let context = egui::Context::default();
+        let mut app = App::default();
+        let id = SectionId(0);
+        let mut section = build_shape(&SectionEditorDraft {
+            tf: 13.,
+            r: Some(0.),
+            ..Default::default()
+        })
+        .to_section(id, "G1".into());
+        section.frame_use = Some(FrameSectionUse::Girder);
+        assert!(app.load_model(sepika_core::model::Model {
+            sections: vec![section],
+            ..Default::default()
+        }));
+        app.ui.scoped.nav.focus_section = Some(id);
+        let draw = |app: &mut App, events| {
+            context.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    section_editor_panel(ui, app);
+                },
+            )
+        };
+        let enter = |app: &mut App, label: &str, text: &str| {
+            let revision = app.session.core.scoped.undo.revision();
+            let input = egui::Id::new(("section_shear_area", id, label, revision));
+            let _ = draw(app, vec![]);
+            context.memory_mut(|m| m.request_focus(input));
+            let _ = draw(app, vec![]);
+            let key = |key, modifiers| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let _ = draw(
+                app,
+                vec![
+                    key(egui::Key::A, egui::Modifiers::COMMAND),
+                    key(egui::Key::Backspace, egui::Modifiers::NONE),
+                    egui::Event::Text(text.into()),
+                ],
+            );
+            let _ = draw(app, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        };
+        let output = draw(&mut app, vec![]);
+        let labels = rendered_text(&output);
+        assert!(labels.iter().any(|(text, _)| text == "現在　自動 3200"));
+        assert!(labels.iter().any(|(text, _)| text == "現在　自動 5200"));
+        enter(&mut app, "Asz（Qy）", "1234.56789");
+        let section = &app.session.core.model.sections[0];
+        assert_eq!(section.as_z, 1234.56789);
+        assert_eq!(section.property_basis.as_z, PropertyBasis::Supplied);
+        assert_eq!(section.property_basis.as_y, PropertyBasis::Shape);
+        enter(&mut app, "Asy（Qz）", "4500");
+        enter(&mut app, "Asy（Qz）", "NaN");
+        assert_eq!(app.session.core.model.sections[0].as_y, 4500.);
+        app.ui.scoped.nav.focus_section = None;
+        let _ = draw(&mut app, vec![]);
+        app.ui.scoped.nav.focus_section = Some(id);
+        let output = draw(&mut app, vec![]);
+        assert!(!rendered_text(&output).iter().any(|(text, _)| text == "NaN"));
+        enter(&mut app, "Asy（Qz）", "");
+        let section = &app.session.core.model.sections[0];
+        assert_eq!((section.as_z, section.as_y), (1234.56789, 5200.));
+        assert_eq!(section.property_basis.as_y, PropertyBasis::Shape);
+        let output = draw(&mut app, vec![]);
+        assert!(rendered_text(&output)
+            .iter()
+            .any(|(text, _)| text == "現在　指定 1234.56789"));
     }
 
     #[test]

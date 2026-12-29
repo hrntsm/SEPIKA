@@ -2,6 +2,8 @@
 
 use super::*;
 use sepika_core::ids::*;
+use sepika_core::model::{PropertyBasis, Section};
+use sepika_core::section_shape::SectionShape;
 
 /// 断面プロパティ変更（名称・A・Iy・Iz・J 等）。
 pub struct SetSectionField {
@@ -26,13 +28,89 @@ pub enum SectionField {
     PanelThickness,
 }
 
+impl SectionField {
+    /// 方向別に編集できる鋼断面の初期剛性用 As [mm²] と算定元。AsY は局所 Qz、AsZ は局所 Qy。
+    pub fn steel_shear_area_mm2(self, section: &Section) -> Option<(f64, PropertyBasis)> {
+        if !section.shape.as_ref()?.supports_steel_shear_area_input() {
+            return None;
+        }
+        match self {
+            Self::AsY => Some((section.as_y, section.property_basis.as_y)),
+            Self::AsZ => Some((section.as_z, section.property_basis.as_z)),
+            _ => None,
+        }
+    }
+}
+
+/// 鋼断面の初期剛性用 As を指定した方向だけ現在の寸法から再算定する。
+pub struct ResetSectionShearArea {
+    pub id: SectionId,
+    pub field: SectionField,
+}
+
+impl EditCommand for ResetSectionShearArea {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(section) = model
+            .sections
+            .get(self.id.index())
+            .filter(|s| s.id == self.id)
+        else {
+            return Box::new(Noop);
+        };
+        let Some((as_y, as_z)) = section
+            .shape
+            .as_ref()
+            .and_then(SectionShape::steel_shear_areas_mm2)
+        else {
+            return Box::new(RejectedEdit(
+                "この断面のせん断有効断面積は自動に戻せません".into(),
+            ));
+        };
+        let value = match self.field {
+            SectionField::AsY => as_y,
+            SectionField::AsZ => as_z,
+            _ => return Box::new(Noop),
+        };
+        SetSectionField {
+            id: self.id,
+            field: self.field,
+            value,
+        }
+        .apply_with_basis(model, PropertyBasis::Shape)
+    }
+
+    fn label(&self) -> &str {
+        "せん断有効断面積を自動に戻す"
+    }
+}
+
 impl EditCommand for SetSectionField {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        self.apply_with_basis(model, PropertyBasis::Supplied)
+    }
+
+    fn label(&self) -> &str {
+        "断面プロパティ変更"
+    }
+}
+
+impl SetSectionField {
+    fn apply_with_basis(&self, model: &mut Model, source: PropertyBasis) -> Box<dyn EditCommand> {
         let idx = self.id.index();
         if idx >= model.sections.len() || model.sections[idx].id != self.id {
             return Box::new(Noop);
         }
         let sec = &mut model.sections[idx];
+        if let Some(current) = self.field.steel_shear_area_mm2(sec) {
+            if !self.value.is_finite() || self.value <= 0.0 {
+                return Box::new(RejectedEdit(
+                    "せん断有効断面積は正の有限値 [mm²] が必要です".into(),
+                ));
+            }
+            if current == (self.value, source) {
+                return Box::new(Noop);
+            }
+        }
         let old = sec.clone();
         match self.field {
             SectionField::Area => sec.area = self.value,
@@ -47,7 +125,6 @@ impl EditCommand for SetSectionField {
                 sec.panel_thickness = (self.value > 0.0).then_some(self.value);
             }
         }
-        use sepika_core::model::PropertyBasis;
         let basis = &mut sec.property_basis;
         match self.field {
             SectionField::Area => basis.area = PropertyBasis::Supplied,
@@ -56,8 +133,8 @@ impl EditCommand for SetSectionField {
             SectionField::J => basis.j = PropertyBasis::Supplied,
             SectionField::Depth => basis.depth = PropertyBasis::Supplied,
             SectionField::Width => basis.width = PropertyBasis::Supplied,
-            SectionField::AsY => basis.as_y = PropertyBasis::Supplied,
-            SectionField::AsZ => basis.as_z = PropertyBasis::Supplied,
+            SectionField::AsY => basis.as_y = source,
+            SectionField::AsZ => basis.as_z = source,
             SectionField::PanelThickness => {}
         }
         if matches!(self.field, SectionField::Width | SectionField::Depth) {
@@ -67,10 +144,6 @@ impl EditCommand for SetSectionField {
             }
         }
         Box::new(RestoreSection { old })
-    }
-
-    fn label(&self) -> &str {
-        "断面プロパティ変更"
     }
 }
 
@@ -253,6 +326,12 @@ impl EditCommand for EditSectionShape {
             return Box::new(crate::RejectedEdit(reason));
         }
         let old = model.sections[idx].clone();
+        if matches!(self.new_shape, SectionShape::SteelRoundBar { .. })
+            && old.shape.as_ref() == Some(&self.new_shape)
+        {
+            model.sections[idx] = candidate;
+            return Box::new(RestoreSection { old });
+        }
         let without_radius = |shape: &sepika_core::section_shape::SectionShape| {
             let mut dimensions = shape.clone();
             let radius = match &mut dimensions {
