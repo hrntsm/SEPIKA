@@ -195,6 +195,46 @@ fn 計算概要では記録を文ごとに分けて部材の識別子は詳細�
 }
 
 #[test]
+fn 計算書第13章は再読込後も非崩壊階の仮定を正負各方向に一度ずつ記載する() {
+    use sepika_solver::nonlinear::pushover::PushoverSign::{Negative, Positive};
+    use SeismicDir::{X, Y};
+
+    let mut app = beam();
+    for (dir, sign) in [
+        (Y, Negative),
+        (Y, Positive),
+        (X, Positive),
+        (X, Negative),
+        (X, Negative),
+    ] {
+        app.invalidate_pushover_reviews(dir, sign);
+        let mut section = DiagnosticSection::new(Scope::Holding(dir, sign), Status::Current);
+        section.add(sepika_core::diagnostic::Diagnostic::warning(
+            "D08018",
+            format!("{dir:?}{} 第2層 柱脚の応力伝達を仮定", sign.label()),
+        ));
+        app.record_review(section);
+    }
+    let path = crate::app::tests::test_tmp().join("holding-sign.ovika");
+    app.save_project_to(path.clone());
+    let mut loaded = App::default();
+    loaded.open_project_from(path);
+    let files = Report::collect(&loaded).unwrap().files().unwrap();
+    for key in ["html/13_計算診断.html", "data/diagnostics.json"] {
+        let text = &files[key];
+        assert_eq!(text.matches("D08018").count(), 4, "{key}");
+        for case in ["X正加力", "X負加力", "Y正加力", "Y負加力"] {
+            assert_eq!(
+                text.matches(&format!("{case} 第2層 柱脚の応力伝達を仮定"))
+                    .count(),
+                1,
+                "{key} {case}"
+            );
+        }
+    }
+}
+
+#[test]
 fn 未実行でも一式が閉じて診断の文字列を表やリンクとして解釈しない() {
     let mut app = App::default();
     app.calculation_error(Scope::Design, "a|b\n<script>[x](file)".to_owned());

@@ -378,7 +378,7 @@ impl App {
         }
         .expect("検定条件")
     }
-    pub(super) fn invalidate_directional_reviews(&mut self, dir: SeismicDir) {
+    pub(super) fn invalidate_pushover_reviews(&mut self, dir: SeismicDir, sign: PushoverSign) {
         let bond_signs = [PushoverSign::Positive, PushoverSign::Negative]
             .into_iter()
             .filter(|&sign| self.has_beam_inputs(dir, sign))
@@ -387,7 +387,7 @@ impl App {
             .scoped
             .review_diagnostics
             .retain(|r| match r.section.scope {
-                Some(DiagnosticScope::Holding(d, _)) => d != dir,
+                Some(DiagnosticScope::Holding(d, s)) => (d, s) != (dir, sign),
                 Some(DiagnosticScope::Ultimate(d, sign, pushover)) => {
                     d != dir || !(pushover || bond_signs.contains(&sign))
                 }
@@ -1220,7 +1220,7 @@ mod tests {
             sepika_core::ids::LoadCaseId(42),
         )));
         app.holding_input_changed(dir, sign, true);
-        app.invalidate_directional_reviews(dir);
+        app.invalidate_pushover_reviews(dir, sign);
         let csv = app.diagnostic_csv();
         assert!(csv.contains("D08011"));
         assert!(!csv.contains("D08012"));
@@ -1271,6 +1271,41 @@ mod tests {
         app.run_pushover();
         app
     }
+    #[test]
+    fn 増分解析の再実行は同じ方向と符号の保有水平耐力の診断だけを取り消す() {
+        use PushoverSign::{Negative, Positive};
+        use SeismicDir::{X, Y};
+
+        for sign in [Positive, Negative] {
+            let mut app = portal();
+            for (dir, s) in [(X, Positive), (X, Negative), (Y, Positive), (Y, Negative)] {
+                app.set_pushover_view_dir(dir);
+                app.core.analysis_cfg.push_sign = s;
+                let _ = app.run_holding_review();
+            }
+            app.core.analysis_cfg.push_dir = X;
+            app.core.analysis_cfg.push_sign = sign;
+            app.run_pushover();
+            assert!(
+                app.core.scoped.last_error.is_none(),
+                "{:?}",
+                app.core.scoped.last_error
+            );
+            let mut labels = app
+                .diagnostic_report()
+                .into_iter()
+                .filter(|section| section.stage == Stage::Holding && !section.rows.is_empty())
+                .map(|section| section.label)
+                .collect::<Vec<_>>();
+            labels.sort();
+            let opposite = match sign {
+                Positive => "X 負加力",
+                Negative => "X 正加力",
+            };
+            assert_eq!(labels, [opposite, "Y 正加力", "Y 負加力"]);
+        }
+    }
+
     #[test]
     fn 長期曲げ省略の診断は実行記録の条件で切り替わる() {
         let mut app = portal();
