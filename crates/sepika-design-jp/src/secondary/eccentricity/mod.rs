@@ -99,6 +99,7 @@ pub(crate) mod test_support {
         };
 
         let mat = Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),

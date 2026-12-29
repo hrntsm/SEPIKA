@@ -361,6 +361,7 @@ fn ovika_preserves_hysteresis_selection_and_rc_beam_reference_for_both_analyses(
         fc: Some(24.0),
         fy: None,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     model.materials.push(Material {

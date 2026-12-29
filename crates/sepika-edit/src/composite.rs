@@ -45,6 +45,10 @@ impl EditCommand for CompositeCommand {
             return Box::new(crate::RejectedEdit(reason));
         }
         if self.changes_assignment_boundaries() {
+            // 上下の支持梁を一括移動すると、片方だけ動いた途中の間柱は鉛直にならない。
+            if let Err(reason) = model.validate_frame_connections() {
+                return Box::new(crate::RejectedEdit(reason));
+            }
             let report = model.rebuild_assignment_regions_dropping_orphan_plates();
             if let Some(reason) = report.floor.rejection.or(report.wall.rejection) {
                 return Box::new(crate::RejectedEdit(reason));

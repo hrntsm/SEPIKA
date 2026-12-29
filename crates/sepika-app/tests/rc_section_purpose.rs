@@ -102,6 +102,7 @@ fn material(id: u32, concrete: bool) -> Material {
         fc: concrete.then_some(24.0),
         fy: (!concrete).then_some(345.0),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     }
 }
@@ -221,6 +222,7 @@ fn normal_model(kind: RcKind) -> (Model, SectionId) {
         stack.run(
             &mut model,
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent,
                 kind: kind.secondary_kind(),
                 ends: SecondaryMemberEnds::Supported([

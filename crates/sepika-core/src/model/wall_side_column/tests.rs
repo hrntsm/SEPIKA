@@ -36,6 +36,7 @@ fn material(id: u32, category: MaterialCategory) -> Material {
         fc: Some(24.),
         fy: Some(235.),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     }
 }

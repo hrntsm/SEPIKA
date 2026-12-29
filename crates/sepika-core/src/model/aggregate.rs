@@ -160,6 +160,9 @@ pub struct StoryLink {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
+    /// 作図時の追従関係。解析の多点拘束とは独立。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout_rules: Vec<LayoutRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub story_links: Vec<StoryLink>,
     /// 建物部材の取付条件。解析用の区間と交差節点は保存しない。
@@ -449,6 +452,10 @@ impl Model {
     /// 壁属性の参照先は壁要素に限る。二次部材 ID と荷重ケース番号は一意性だけを要求する。
     /// 未割当 `None`・断面用途・幾何・入力完成度は検査しない。
     pub fn validate_reference_ids(&self) -> Result<(), crate::error::CoreError> {
+        if !self.layout_rules.is_empty() {
+            self.layout_order()
+                .map_err(crate::error::CoreError::InvalidInput)?;
+        }
         let mut targets = std::collections::HashSet::new();
         let sources: std::collections::HashSet<_> = self
             .story_links
@@ -1122,6 +1129,8 @@ impl Model {
     /// 片持ち自由端を [`validate_secondary_members`] で、主架構アンカーの実在を
     /// 要素参照で検証する。
     fn validate_secondary_member_anchor_ends(&self) -> Result<(), crate::error::CoreError> {
+        self.validate_post_distances()
+            .map_err(crate::error::CoreError::InvalidInput)?;
         let members: Vec<&SecondaryMember> = self.beams().chain(self.posts()).collect();
         crate::model::validate_secondary_members(&members)?;
         for sm in &members {
@@ -1349,6 +1358,7 @@ impl Model {
             slab.plate.top_reinforcement = None;
         }
         model.story_links.clear();
+        model.layout_rules.clear();
         model.vibration_cases.clear();
         model.material_plan = MaterialPlan::default();
         model.section_splices.clear();
@@ -1411,6 +1421,7 @@ impl Model {
             && self.member_splices == other.member_splices
             && self.brace_joints == other.brace_joints
             && self.story_links == other.story_links
+            && self.layout_rules == other.layout_rules
             && self.frame_connections == other.frame_connections
             && self.edge_slabs == other.edge_slabs
             && self.section_splices == other.section_splices
@@ -1475,6 +1486,9 @@ impl Model {
             if let WeightScope::Node(id) = &mut a.scope {
                 f(id);
             }
+        }
+        for rule in &mut self.layout_rules {
+            rule.visit_nodes(&mut f);
         }
         for c in &mut self.frame_connections {
             if let FrameConnection::Attachment { node, .. } = c {
@@ -1717,6 +1731,15 @@ impl Model {
     /// モデル内の全ての `ElemId` 参照（要素自身の ID・部材荷重・部材別重量・側テーブル属性・
     /// 二次部材の主架構アンカー）へ `f` を適用する（[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_elem_ids(&mut self, mut f: impl FnMut(&mut ElemId)) {
+        for rule in &mut self.layout_rules {
+            if let LayoutRule::Direction {
+                reference, target, ..
+            } = rule
+            {
+                f(reference);
+                f(target);
+            }
+        }
         for link in &mut self.story_links {
             f(&mut link.source);
             f(&mut link.target);

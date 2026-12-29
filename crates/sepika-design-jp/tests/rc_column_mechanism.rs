@@ -263,13 +263,31 @@ fn check(
     check_stations(model, method, gravity_n, forces, &[0.0, 0.5, 1.0])
 }
 
-fn check_stations(
+fn station_report(
     model: &Model,
     method: QdMethod,
     gravity_n: Option<f64>,
     forces: [f64; 6],
     stations: &[f64],
-) -> Vec<CheckOutcome> {
+) -> sepika_design_jp::MemberDesignCheckReport {
+    station_report_with_amplification(
+        model,
+        method,
+        gravity_n,
+        forces,
+        stations,
+        Default::default(),
+    )
+}
+
+fn station_report_with_amplification(
+    model: &Model,
+    method: QdMethod,
+    gravity_n: Option<f64>,
+    forces: [f64; 6],
+    stations: &[f64],
+    rc_shear_amplification: [sepika_design_jp::RcShearAmplification; 2],
+) -> sepika_design_jp::MemberDesignCheckReport {
     let dist = |force| {
         [(
             COLUMN,
@@ -289,6 +307,7 @@ fn check_stations(
         &MemberDesignCheckOptions {
             term: LoadTerm::Short,
             qd_method: method,
+            rc_shear_amplification,
             long_member_forces: gravity.as_ref().map(|forces| &forces[..]),
             rc_column_face_forces: &response_faces,
             rc_column_gravity_face_forces: gravity_faces.as_ref().map_or(&[], |faces| &faces[..]),
@@ -296,6 +315,16 @@ fn check_stations(
         },
     )
     .unwrap()
+}
+
+fn check_stations(
+    model: &Model,
+    method: QdMethod,
+    gravity_n: Option<f64>,
+    forces: [f64; 6],
+    stations: &[f64],
+) -> Vec<CheckOutcome> {
+    station_report(model,method,gravity_n,forces,stations)
     .member_checks
     .into_iter()
     .filter(|(_, _, row)| !matches!(row, CheckOutcome::Skipped {reason} if reason.contains("細長さは別途照査")))
@@ -2799,4 +2828,417 @@ fn invalid_girder_rebar_category_preserves_independent_column_failures() {
             .unwrap();
         assert_eq!(failed.ratio, baseline.ratio);
     }
+}
+
+fn isolated_girder(model: &Model) -> Model {
+    let mut model = model.clone();
+    let mut girder = model.elements[GIRDER.index()].clone();
+    girder.id = ElemId(0);
+    model.elements = vec![girder];
+    for node in &mut model.nodes {
+        node.restraint = Dof6Mask::FIXED;
+    }
+    model
+}
+
+fn qd1_rebar_model() -> Model {
+    let mut model = yielding_head_model();
+    for node in &mut model.nodes[1..] {
+        node.coord[2] = 1850.0;
+    }
+    model.stories[1].elevation = Some(1850.0);
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut model.sections[0].shape else {
+        unreachable!()
+    };
+    rebar.x = vec![4];
+    rebar.y = vec![4];
+    let mut section = model.sections[GIRDER_SECTION.index()].clone();
+    section.id = SectionId(2);
+    section.rebar_material = Some(fixture::WRONG_REBAR);
+    model.elements[GIRDER.index()].section = Some(section.id);
+    model.sections.push(section);
+    model.materials[fixture::WRONG_REBAR.index()].category =
+        sepika_core::model::MaterialCategory::Rebar;
+    model
+}
+
+fn isolated_girder_report(
+    model: &Model,
+    with_gravity: bool,
+) -> sepika_design_jp::MemberDesignCheckReport {
+    let model = isolated_girder(model);
+    let member = ElemId(0);
+    let q0 = std::collections::HashMap::from([(member, 0.0)]);
+    let beam = |f| {
+        [(
+            member,
+            MemberForces {
+                at: vec![(0., f), (0.5, f), (1., f)],
+            },
+        )]
+    };
+    let gravity = beam([0.; 6]);
+    run_member_design_checks(
+        &model,
+        &beam([0., 1000., 0., 0., 0., 0.]),
+        &[],
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            qd_method: QdMethod::Qd1,
+            long_member_forces: Some(if with_gravity { &gravity } else { &[] }),
+            q_simple_by_elem: Some(&q0),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn midspan_qd1(report: &sepika_design_jp::MemberDesignCheckReport) -> (f64, f64) {
+    let shear = report
+        .member_checks
+        .iter()
+        .filter_map(|(id, x, row)| match row {
+            CheckOutcome::Checked(result) => Some((id, x, result)),
+            _ => None,
+        })
+        .chain(
+            report
+                .rc_section_references
+                .iter()
+                .map(|(id, x, result)| (id, x, result)),
+        )
+        .filter(|(id, x, _)| **id == ElemId(0) && **x == 0.5)
+        .flat_map(|(_, _, result)| &result.components)
+        .find(|c| c.kind == CheckKind::Shear)
+        .unwrap_or_else(|| panic!("{:?}", report.member_checks));
+    let sepika_design_jp::SectionComparison::RcShear {
+        demand_n: [Some(q), _],
+        method: [Some(QdMethod::Qd1), _],
+        ..
+    } = shear.section.as_ref().unwrap().comparison
+    else {
+        panic!("{shear:?}")
+    };
+    (q, shear.ratio)
+}
+
+#[test]
+fn qd1_uses_the_registered_girder_yield_strength_and_warns_for_approved_bars() {
+    let mut model = qd1_rebar_model();
+    let forces = [-100_000.0, 1000.0, 1000.0, 0.0, 0.0, 0.0];
+    for (name, fy, column_n, beam_n) in [
+        ("SD345", 345.0, 201_583.977_020, 47_583.281_167),
+        ("USD590", 590.0, 245_185.300_576, 81_374.306_923),
+        ("USD590A", 590.0, 245_185.300_576, 81_374.306_923),
+        (" USD590B ", 590.0, 245_185.300_576, 81_374.306_923),
+        ("USD685", 685.0, 262_091.936_241, 94_476.949_563),
+        ("USD685A", 685.0, 262_091.936_241, 94_476.949_563),
+        ("USD685B", 685.0, 262_091.936_241, 94_476.949_563),
+        ("USD685B", 600.0, 246_964.946_435, 82_753.532_464),
+    ] {
+        let mat = &mut model.materials[fixture::WRONG_REBAR.index()];
+        mat.name = name.into();
+        mat.fy = Some(fy);
+        let approved = name != "SD345";
+        mat.approved_rebar.long_term_n_mm2 = approved.then_some(292.5);
+        mat.approved_rebar.short_term_n_mm2 = approved.then_some(685.);
+        let column = station_report(
+            &model,
+            QdMethod::Qd1,
+            Some(forces[0]),
+            forces,
+            &[0., 0.5, 1.],
+        );
+        let (actual, ratio) = midspan_qd1(&column);
+        assert_near(actual, column_n, 1e-6);
+        assert_near(ratio, column_n / reference::COLUMN_ALLOWABLE_SHEAR_N, 1e-10);
+        let beam = isolated_girder_report(&model, true);
+        assert_near(midspan_qd1(&beam).0, beam_n, 1e-6);
+        for report in [&column, &beam] {
+            let warning = report
+                .diagnostics
+                .iter()
+                .find(|d| d.code == "D07048" && d.message.contains("QD1"));
+            assert_eq!(warning.is_some(), approved, "{:?}", report.diagnostics);
+            if let Some(warning) = warning {
+                for text in [
+                    name.trim(),
+                    "接続大梁",
+                    &format!("Fy={fy} N/mm²"),
+                    "大臣認定書・指定書",
+                    "適用条件",
+                ] {
+                    assert!(warning.message.contains(text), "{warning:?}");
+                }
+            }
+        }
+        if approved {
+            assert!(column
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("Qy方向") && d.message.contains("接続大梁 ID 1")));
+        }
+    }
+    model.elements[GIRDER.index()].end_cond[0] = EndCondition::Pinned;
+    let pinned = station_report(
+        &model,
+        QdMethod::Qd1,
+        Some(forces[0]),
+        forces,
+        &[0., 0.5, 1.],
+    );
+    let (q, ratio) = midspan_qd1(&pinned);
+    assert_near(q, 280_372.389_737, 1e-6);
+    assert!(ratio > 1.);
+    assert!(!pinned.diagnostics.iter().any(|d| d.code == "D07048"));
+}
+
+#[test]
+fn qd1_does_not_substitute_the_approved_allowable_for_missing_yield_strength() {
+    let mut model = qd1_rebar_model();
+    let mat = &mut model.materials[fixture::WRONG_REBAR.index()];
+    mat.name = "USD685B".into();
+    mat.approved_rebar.short_term_n_mm2 = Some(685.);
+    mat.fy = None;
+    let forces = [-100_000., 1000., 1000., 0., 0., 600e6];
+    let qd2 = station_report(
+        &model,
+        QdMethod::Qd2,
+        Some(forces[0]),
+        forces,
+        &[0., 0.5, 1.],
+    );
+    assert!(!qd2.diagnostics.iter().any(|d| d.code == "D07048"));
+    let missing_fy = "大梁 ID 1 の主筋の降伏強度 Fy";
+    let shows_missing_fy = |rows: &[(ElemId, f64, CheckOutcome)]| {
+        rows.iter().any(|(_, _, row)| match row {
+            CheckOutcome::Skipped { reason } => reason.contains(missing_fy),
+            CheckOutcome::Checked(result) => result
+                .components
+                .iter()
+                .any(|c| c.detail.contains(missing_fy)),
+        })
+    };
+    assert!(!shows_missing_fy(&qd2.member_checks));
+    for fy in [
+        None,
+        Some(0.),
+        Some(-1.),
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+    ] {
+        model.materials[fixture::WRONG_REBAR.index()].fy = fy;
+        let report = station_report(
+            &model,
+            QdMethod::Qd1,
+            Some(forces[0]),
+            forces,
+            &[0., 0.5, 1.],
+        );
+        let (q, ratio) = midspan_qd1(&report);
+        assert_near(q, 280_372.389_737, 1e-6);
+        assert!(ratio > 1.);
+        assert!(report.member_checks.iter().any(|(_, pos, row)| *pos == 0.5 &&
+            matches!(row, CheckOutcome::Checked(result) if result.components.iter().any(|c|
+                c.kind == CheckKind::Shear && c.detail.contains("Qy方向の柱頭") && c.detail.contains(missing_fy)
+                && c.detail.contains("両端柱降伏") && !c.detail.contains("Qz方向の柱頭")))),
+            "{:?}", report.member_checks);
+    }
+    model.materials[fixture::WRONG_REBAR.index()].fy = None;
+    let beam = isolated_girder_report(&model, true);
+    assert!(
+        beam.member_checks.iter().any(
+            |(_, _, row)| matches!(row,CheckOutcome::Skipped{reason} if reason.contains("降伏強度"))
+        ),
+        "{:?}",
+        beam.member_checks
+    );
+    let rows = check(&model, QdMethod::Qd1, Some(forces[0]), forces);
+    assert!(rows.iter().any(|row|matches!(row,CheckOutcome::Checked(r) if r.components.iter().any(|c|c.kind==CheckKind::AxialBending&&c.ratio>1.))),"{rows:?}");
+    model.elements[GIRDER.index()].end_cond[0] = EndCondition::Pinned;
+    let pinned = station_report(
+        &model,
+        QdMethod::Qd1,
+        Some(forces[0]),
+        forces,
+        &[0., 0.5, 1.],
+    );
+    assert!(!shows_missing_fy(&pinned.member_checks));
+}
+
+#[test]
+fn missing_girder_gravity_does_not_report_fy_used_for_qd1() {
+    let mut model = qd1_rebar_model();
+    let mat = &mut model.materials[fixture::WRONG_REBAR.index()];
+    mat.name = "USD685B".into();
+    mat.fy = Some(685.);
+    mat.approved_rebar.short_term_n_mm2 = Some(685.);
+    let report = isolated_girder_report(&model, false);
+    assert!(report.member_checks.iter().any(|(_, _, row)| matches!(row, CheckOutcome::Skipped { reason } if reason.contains("重力参照"))), "{:?}", report.member_checks);
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "D07048" && d.message.contains("QD1")));
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "D07048" && d.message.contains("短期用基準強度")));
+}
+
+#[test]
+fn fy_alone_keeps_qd1_and_its_warning_but_not_the_main_bar_allowable() {
+    let mut model = qd1_rebar_model();
+    let mat = &mut model.materials[fixture::WRONG_REBAR.index()];
+    mat.name = "USD685B".into();
+    mat.fy = Some(685.);
+    let forces = [-100_000., 1000., 1000., 0., 0., 600e6];
+    let column = station_report(
+        &model,
+        QdMethod::Qd1,
+        Some(forces[0]),
+        forces,
+        &[0., 0.5, 1.],
+    );
+    let beam = isolated_girder_report(&model, true);
+    assert_near(midspan_qd1(&column).0, 262_091.936_241, 1e-6);
+    assert_near(midspan_qd1(&beam).0, 94_476.949_563, 1e-6);
+    for report in [&column, &beam] {
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "D07048" && d.message.contains("Fy=685 N/mm²")));
+    }
+    assert!(column.member_checks.iter().any(|(_,_,row)|matches!(row,CheckOutcome::Checked(r) if r.components.iter().any(|c|c.kind==CheckKind::AxialBending&&c.ratio>1.))));
+    assert!(beam.member_checks.iter().any(|(_,_,row)| matches!(row,CheckOutcome::Skipped{reason} if reason.contains("短期用基準強度") && !reason.contains("降伏強度"))));
+    assert!(beam
+        .rc_section_references
+        .iter()
+        .all(|(_, _, r)| r.components.iter().all(|c| c.kind != CheckKind::Bending)));
+}
+
+#[test]
+fn missing_column_head_fy_withholds_qd1_but_keeps_short_term_warnings_and_overload() {
+    let mut model = column::column_model(false, 0.);
+    model.elements[0].rigid_zone.face_i = Some(0.);
+    model.elements[0].rigid_zone.face_j = Some(0.);
+    for (grade, name, fy) in [("USD685A", "柱脚", Some(685.)), ("USD685B", "柱頭", None)] {
+        let mut mat = model.materials[REBAR.index()].clone();
+        mat.id = sepika_core::ids::MaterialId(model.materials.len() as u32);
+        mat.name = grade.into();
+        mat.fy = fy;
+        mat.approved_rebar.short_term_n_mm2 = Some(685.);
+        let mut end = model.sections[0].clone();
+        end.id = SectionId(model.sections.len() as u32);
+        end.name = name.into();
+        end.rebar_material = Some(mat.id);
+        model.materials.push(mat);
+        model.sections.push(end);
+    }
+    model.set_member_end_sections(COLUMN, [Some(SectionId(1)), Some(SectionId(2))]);
+    let forces = [-100_000., 1_000., 1_000., 0., 0., 600e6];
+    let report = |model: &Model, method, ambiguous| {
+        let amplification = if ambiguous {
+            [1.5, 2.].map(|factor| sepika_design_jp::RcShearAmplification {
+                factor: Some(factor),
+                ..Default::default()
+            })
+        } else {
+            Default::default()
+        };
+        station_report_with_amplification(
+            model,
+            method,
+            Some(forces[0]),
+            forces,
+            &[0., 0.5, 1.],
+            amplification,
+        )
+    };
+    let warned = |result: &sepika_design_jp::MemberDesignCheckReport, grade: &str, label: &str| {
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "D07048" && d.message.contains(grade) && d.message.contains(label))
+    };
+    for (method, ambiguous) in [
+        (QdMethod::Qd1, false),
+        (QdMethod::Min, false),
+        (QdMethod::Min, true),
+    ] {
+        let result = report(&model, method, ambiguous);
+        let rows = &result.member_checks;
+        assert!(rows.iter().any(|(_, _, row)| matches!(row, CheckOutcome::Skipped { reason }
+            if ["QD1", "j端", "柱頭", "USD685B", "降伏強度 Fy"].iter().all(|text| reason.contains(*text))
+            && reason.contains("割増に必要な地震方向") == ambiguous)), "{rows:?}");
+        assert!(rows.iter().any(|(_, pos, row)| *pos == 1. &&
+            matches!(row, CheckOutcome::Checked(r) if r.components.iter().any(|c| c.kind == CheckKind::AxialBending && c.ratio > 1.))), "{rows:?}");
+        assert!(!rows.iter().any(|(_, _, row)| matches!(row, CheckOutcome::Checked(r) if r.components.iter().any(|c| c.kind == CheckKind::Shear))));
+        assert!(result
+            .rc_section_references
+            .iter()
+            .all(|(_, _, r)| r.components.iter().all(|c| c.kind != CheckKind::Shear)));
+        for grade in ["USD685A", "USD685B"] {
+            assert!(
+                warned(&result, grade, "短期用基準強度"),
+                "{:?}",
+                result.diagnostics
+            );
+            assert!(!warned(&result, grade, "QD1"), "{:?}", result.diagnostics);
+        }
+    }
+    model.materials[3].fy = Some(685.);
+    let restored = report(&model, QdMethod::Qd1, false);
+    assert_near(midspan_qd1(&restored).0, 206_101.275_220, 1e-6);
+    for grade in ["USD685A", "USD685B"] {
+        assert!(
+            warned(&restored, grade, "QD1"),
+            "{:?}",
+            restored.diagnostics
+        );
+    }
+}
+
+#[test]
+fn missing_short_term_allowable_does_not_suppress_independent_qd2_overload() {
+    let mut model = column::column_model(false, 0.0);
+    model.elements[COLUMN.index()].rigid_zone.face_i = Some(0.0);
+    let mut material = model.materials[REBAR.index()].clone();
+    material.id = fixture::WRONG_REBAR;
+    material.name = "USD685B".into();
+    material.fy = Some(685.0);
+    model.sections[0].rebar_material = Some(material.id);
+    model.materials.push(material);
+    let forces = [-100_000., 300_000., 0., 0., 0., 0.];
+    for method in [QdMethod::Qd2, QdMethod::Min] {
+        let rows = check(&model, method, Some(forces[0]), forces);
+        let shear = shear_component(&rows).unwrap_or_else(|| panic!("{rows:?}"));
+        assert_near(
+            shear.ratio,
+            450_000. / reference::COLUMN_ALLOWABLE_SHEAR_N,
+            1e-12,
+        );
+        if method == QdMethod::Min {
+            assert!(shear.detail.contains("QD2へ切替"), "{shear:?}");
+        }
+        assert!(rows.iter().any(
+            |row| matches!(row,CheckOutcome::Skipped{reason} if reason.contains("短期用基準強度"))
+        ));
+    }
+
+    let material = &mut model.materials[fixture::WRONG_REBAR.index()];
+    material.fy = None;
+    material.approved_rebar.short_term_n_mm2 = Some(685.);
+    let minimum = check(&model, QdMethod::Min, Some(forces[0]), forces);
+    assert!(shear_component(&minimum).is_none(), "{minimum:?}");
+    assert!(minimum.iter().any(|row| matches!(row, CheckOutcome::Skipped { reason }
+        if reason.contains("内法高さ") && reason.contains("降伏強度 Fy") && !reason.contains("QD2へ切替"))), "{minimum:?}");
+    let qd2 = check(&model, QdMethod::Qd2, Some(forces[0]), forces);
+    assert_near(
+        shear_component(&qd2).unwrap().ratio,
+        450_000. / reference::COLUMN_ALLOWABLE_SHEAR_N,
+        1e-12,
+    );
+    assert!(!qd2.iter().any(
+        |row| matches!(row, CheckOutcome::Skipped { reason } if reason.contains("降伏強度 Fy"))
+    ));
 }

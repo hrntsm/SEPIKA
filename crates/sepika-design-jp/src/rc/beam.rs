@@ -4,12 +4,12 @@
 use super::beam_flexure::flexure_at;
 use super::beam_short_shear::ShearExtrema;
 use super::beam_slab_qd1::BeamQd1Slab;
-#[cfg(test)]
-use super::AxisProps;
 use super::{
-    axis_props_from_shape, main_rebar_grade, rc_allow, rebar_allowable_tension,
-    rebar_info_from_shape, rebar_sigma_y_of, shear_alpha, shear_capacity, shear_rebar_grade,
+    axis_props_from_shape, rc_allow, rebar_info_from_shape, rebar_sigma_y_of, shear_alpha,
+    shear_capacity, shear_rebar_grade,
 };
+#[cfg(test)]
+use super::{rebar_allowable_tension, AxisProps};
 use crate::member_design_check::combine_incomplete_reasons;
 use crate::ultimate::rc_props::RcDirection;
 use crate::{
@@ -524,10 +524,6 @@ pub(crate) fn beam_end_yield_nmm(
             .shear_rebar_material
             .and_then(|id| model.materials.get(id.index()));
         let valid = crate::material_strength::main_rebar_category_issue(main).is_none()
-            && crate::material_strength::main_rebar_grade_requiring_approval(
-                super::main_rebar_grade(main),
-            )
-            .is_none()
             && shape.validate_rebar_size_materials(main, shear).is_ok();
         let walls = super::AttachedSection::resolve(model, elem, sec);
         if walls.active() {
@@ -536,19 +532,15 @@ pub(crate) fn beam_end_yield_nmm(
             }
             return super::attached::end_yield(model, sec, &walls, 0, 0.);
         }
-        beam_qd1_end_moments(shape, main, valid)
+        beam_qd1_end_moments(shape, main.filter(|_| valid))
     };
     Ok([end(0)?, end(1)?])
 }
 
-fn beam_qd1_end_pairs(
-    shape: &SectionShape,
-    ctx: &DesignCtx,
-    main_rebar_valid: bool,
-) -> Result<[[f64; 2]; 2], String> {
+fn beam_qd1_end_pairs(shape: &SectionShape, ctx: &DesignCtx) -> Result<[[f64; 2]; 2], String> {
     let [[top_i_nmm, bottom_i_nmm], [top_j_nmm, bottom_j_nmm]] = match &ctx.rc_beam_end_yield_nmm {
         Some(ends) => ends.clone()?,
-        None => [beam_qd1_end_moments(shape, ctx.rebar_material.as_ref(), main_rebar_valid)?; 2],
+        None => [beam_qd1_end_moments(shape, ctx.rebar_material.as_ref())?; 2],
     };
     let [slab_i_nmm, slab_j_nmm] = ctx.rc_beam_qd1_slab_end_moments_nmm.unwrap_or([0.0; 2]);
     Ok([
@@ -693,10 +685,12 @@ fn short_shear_alpha(
 pub(super) fn beam_qd1_end_moments(
     shape: &SectionShape,
     rebar_material: Option<&Material>,
-    main_rebar_valid: bool,
 ) -> Result<[f64; 2], String> {
     let sigma_y = rebar_sigma_y_of(rebar_material);
-    if !main_rebar_valid || !sigma_y.is_finite() || sigma_y <= 0.0 {
+    if crate::material_strength::main_rebar_category_issue(rebar_material).is_some()
+        || !sigma_y.is_finite()
+        || sigma_y <= 0.0
+    {
         return Err("QD1用の梁端降伏曲げモーメントに必要な主筋の降伏強度を確定できません".into());
     }
 
@@ -705,7 +699,7 @@ pub(super) fn beam_qd1_end_moments(
             .ok_or_else(|| format!("QD1用の梁端の{side}引張断面を確定できません"))?;
         let my_nmm =
             sepika_section::rc_capacity::rc_beam_yield_moment_nmm(props.at * sigma_y, props.d);
-        if !my_nmm.is_finite() || my_nmm <= 0.0 {
+        if props.at <= 0.0 || props.d <= 0.0 || !my_nmm.is_finite() || my_nmm <= 0.0 {
             return Err(format!(
                 "QD1用の梁端の{side}引張降伏曲げモーメントを確定できません"
             ));
@@ -761,9 +755,12 @@ pub(crate) fn beam_check(
         .expect("梁の断面諸元を算定できる形状のみ来る");
     let info =
         rebar_info_from_shape(shape, tension_is_top).expect("梁の鉄筋情報を算定できる形状のみ来る");
-    let grade = main_rebar_grade(ctx.rebar_material.as_ref());
-    let ft = rebar_allowable_tension(grade, info.main_dia.designation_or_diameter_mm(), long_term)
-        .filter(|_| main_rebar_valid);
+    let ft = crate::material_strength::main_rebar_allowable_tension(
+        ctx.rebar_material.as_ref(),
+        info.main_dia.designation_or_diameter_mm(),
+        long_term,
+    )
+    .filter(|_| main_rebar_valid);
     let mut components = Vec::new();
     if let Some(ft) = ft {
         match bending_component(forces, ctx, shape, ft, &allow, warnings) {
@@ -839,7 +836,7 @@ pub(crate) fn beam_check(
             mechanism_issue,
             recovered_q0,
             || {
-                let pairs = beam_qd1_end_pairs(shape, ctx, main_rebar_valid)?;
+                let pairs = beam_qd1_end_pairs(shape, ctx)?;
                 moment_pairs = Some(pairs);
                 Ok(moment_pair_sum_nmm(pairs[0]).max(moment_pair_sum_nmm(pairs[1])))
             },
@@ -1055,7 +1052,14 @@ pub(crate) fn beam_check(
         });
     }
 
-    if main_rebar_valid && bond_rebar_supported && !ctx.rc_beam_checks.average_only {
+    let approved_main = ctx
+        .rebar_material
+        .as_ref()
+        .is_some_and(Material::supports_approved_rebar_input);
+    if (main_rebar_valid || approved_main)
+        && bond_rebar_supported
+        && !ctx.rc_beam_checks.average_only
+    {
         match super::bond::flexural_check(forces, ctx, shape, fc_raw, mat.concrete_class) {
             Ok(c) => components.push(c),
             Err(e) => {
@@ -1306,22 +1310,14 @@ mod tests {
             my: Some(0.0),
             mz: Some(50_000_000.0),
         };
-        let ctx_plain = DesignCtx {
-            term: LoadTerm::Long,
-            kind: crate::MemberKind::Girder,
+        let mut ctx = DesignCtx {
             length: 6000.0,
-            beam_has_slab: false,
-            ..Default::default()
+            clear_length: None,
+            ..ctx_beam(LoadTerm::Long)
         };
-        let ctx_slab = DesignCtx {
-            term: LoadTerm::Long,
-            kind: crate::MemberKind::Girder,
-            length: 6000.0,
-            beam_has_slab: true,
-            ..Default::default()
-        };
-        let r0 = checked_beam(&forces, &mat, &ctx_plain, &shape);
-        let r1 = checked_beam(&forces, &mat, &ctx_slab, &shape);
+        let r0 = checked_beam(&forces, &mat, &ctx, &shape);
+        ctx.beam_has_slab = true;
+        let r1 = checked_beam(&forces, &mat, &ctx, &shape);
         let bend0 = r0
             .components
             .iter()
@@ -1459,22 +1455,14 @@ mod tests {
             my: Some(0.0),
             mz: Some(-50_000_000.0),
         };
-        let ctx_plain = DesignCtx {
-            term: LoadTerm::Long,
-            kind: crate::MemberKind::Girder,
+        let mut ctx = DesignCtx {
             length: 6000.0,
-            beam_has_slab: false,
-            ..Default::default()
+            clear_length: None,
+            ..ctx_beam(LoadTerm::Long)
         };
-        let ctx_slab = DesignCtx {
-            term: LoadTerm::Long,
-            kind: crate::MemberKind::Girder,
-            length: 6000.0,
-            beam_has_slab: true,
-            ..Default::default()
-        };
-        let r0 = checked_beam(&forces, &mat, &ctx_plain, &shape);
-        let r1 = checked_beam(&forces, &mat, &ctx_slab, &shape);
+        let r0 = checked_beam(&forces, &mat, &ctx, &shape);
+        ctx.beam_has_slab = true;
+        let r1 = checked_beam(&forces, &mat, &ctx, &shape);
         let bend0 = r0
             .components
             .iter()

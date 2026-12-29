@@ -190,6 +190,26 @@ impl Report<'_> {
                 format!("/current/materials/{i}"),
             );
         }
+        let mut approved = model
+            .materials
+            .iter()
+            .filter(|m| m.supports_approved_rebar_input())
+            .peekable();
+        if approved.peek().is_some() {
+            materials.note("梁・柱主筋の許容応力度に用いる指定書の基準強度です。認定書・指定書の適用条件は設計者が確認してください。");
+            let t = materials.table(
+                "認定主筋の基準強度",
+                &["ID", "名称", "長期用F (N/mm²)", "短期用F (N/mm²)"],
+            );
+            for m in approved {
+                t.row(cells![
+                    m.id.0,
+                    m.name,
+                    value(m.approved_rebar.long_term_n_mm2),
+                    value(m.approved_rebar.short_term_n_mm2)
+                ]);
+            }
+        }
         let t = materials.table("材料の使用部位", &["使用部位", "材料名"]);
         let mut used = HashSet::new();
         let by_id: BTreeMap<_, _> = model.materials.iter().map(|m| (m.id, m)).collect();

@@ -1511,6 +1511,7 @@ mod tests {
             section: Some(SectionId(0)),
             name: "B1".into(),
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             end_offsets_mm: [[0.0, 0.0, 100.0]; 2],
         });
@@ -1574,6 +1575,7 @@ mod tests {
             section: Some(SectionId(0)),
             name: "B2".into(),
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         });

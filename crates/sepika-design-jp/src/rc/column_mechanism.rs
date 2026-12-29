@@ -9,19 +9,19 @@ use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::geom::vec3::{cross, dot, local_frame_axes_and_fallback_reference, norm, sub};
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
-    Constraint, ElementData, ElementKind, EndCondition, Material, MaterialCategory, Model,
+    Constraint, ElementData, ElementKind, EndCondition, MaterialCategory, Model,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_element::frame::rigid_arm::resolve_lengths;
 use sepika_element::transform::LocalFrame;
-use sepika_section::rc_capacity::{rc_column_mu_simple, rc_mu_simple, RcCapacityInput};
+use sepika_section::rc_capacity::{rc_column_mu_simple, RcCapacityInput};
 use sepika_solver::common::constraint::Reducer;
 use smallvec::SmallVec;
 
 use super::beam::{
     beam_supports_slab, column_transmits_bending, restrains_direction, transmits_bending,
 };
-use super::section_props::{axis_props_from_shape, rebar_info_from_shape, AxisProps};
+use super::section_props::{axis_props_from_shape, rebar_info_from_shape};
 use crate::material_strength::{main_rebar_category_issue, rebar_sigma_y_of};
 use crate::member_design_check::combine_incomplete_reasons;
 use crate::ultimate::rc_props::RcDirection;
@@ -50,27 +50,31 @@ fn mechanism_moment(
     head: ColumnHead,
     allow_continuous_head_yield: impl FnOnce() -> bool,
     allow_foot_yield: impl FnOnce() -> bool,
-) -> f64 {
+) -> (f64, Option<usize>) {
     let mut moment = foot_my + head_my;
+    let mut adopted = None;
     let head_beams = head_beams.unwrap_or(0.0);
     let head_beam_my = match head {
         ColumnHead::Continuous => 0.5 * head_beams,
         ColumnHead::Terminal => head_beams,
-        ColumnHead::Unconfirmed => return moment,
+        ColumnHead::Unconfirmed => return (moment, None),
     };
     if beam_yield_is_lower(head_beam_my, head_my)
         && (head == ColumnHead::Terminal || allow_continuous_head_yield())
     {
-        moment = moment.min(foot_my + head_beam_my);
+        moment = foot_my + head_beam_my;
+        adopted = Some(1);
     }
     let foot_beam_my = 0.5 * foot_beams.unwrap_or(0.0);
     if head == ColumnHead::Continuous
         && beam_yield_is_lower(foot_beam_my, foot_my)
         && allow_foot_yield()
+        && head_my + foot_beam_my < moment
     {
-        moment = moment.min(head_my + foot_beam_my);
+        moment = head_my + foot_beam_my;
+        adopted = Some(0);
     }
-    moment
+    (moment, adopted)
 }
 
 /// 設計軸力 N = NL + n·|NE|（圧縮正）。`n` は引張正の部材軸力。
@@ -113,36 +117,6 @@ fn aligns_exclusively(
     s > sp + 1e-12 || ((s - sp).abs() <= 1e-12 && prefer_on_tie)
 }
 
-/// 局所上端引張・下端引張の順の梁降伏モーメント絶対値 [N·mm]。
-fn beam_my_simple(shape: &SectionShape, material: Option<&Material>) -> Option<[f64; 2]> {
-    let sigma_y = rebar_sigma_y_of(material);
-    if sigma_y <= 0.0 {
-        return None;
-    }
-    let mu_of = |props: AxisProps| -> Option<f64> {
-        if props.at <= 0.0 || props.d <= 0.0 {
-            return None;
-        }
-        let inp = RcCapacityInput {
-            b: props.b,
-            d: props.d_full,
-            at: props.at,
-            d_eff: props.d,
-            sigma_y,
-            fc: 0.0,
-            pw: 0.0,
-            sigma_wy: 0.0,
-            clear_span: 0.0,
-            sigma_0: 0.0,
-        };
-        let my = rc_mu_simple(&inp);
-        (my.is_finite() && my > 0.0).then_some(my)
-    };
-    let top = axis_props_from_shape(shape, RcDirection::Strong, true)?;
-    let bottom = axis_props_from_shape(shape, RcDirection::Strong, false)?;
-    Some([mu_of(top)?, mu_of(bottom)?])
-}
-
 fn column_my_at_n(
     model: &Model,
     elem: &ElementData,
@@ -174,7 +148,7 @@ fn column_my_at_n(
         return None;
     }
     let sigma_y = rebar_sigma_y_of(rebar);
-    if sigma_y <= 0.0 {
+    if !sigma_y.is_finite() || sigma_y <= 0.0 {
         return None;
     }
     let inp = RcCapacityInput {
@@ -327,6 +301,12 @@ enum GirderAxisRelation {
     Unconfirmed,
 }
 
+#[derive(Default)]
+struct GirderIssues {
+    unconfirmed_axes: SmallVec<[ElemId; 2]>,
+    missing_fy: SmallVec<[ElemId; 2]>,
+}
+
 fn sum_beam_my_at_node<'a>(
     model: &'a Model,
     topology: &'a ColumnMechanismTopology,
@@ -334,7 +314,7 @@ fn sum_beam_my_at_node<'a>(
     aligns: impl Fn([f64; 3]) -> bool,
     legacy_bending_axis: Option<[f64; 2]>,
     column_bending_axis: Option<&MemberAxis>,
-    unconfirmed_axes: &mut SmallVec<[ElemId; 2]>,
+    issues: &mut GirderIssues,
 ) -> Result<Option<GirderMoments<'a>>, String> {
     let mut sum = Some(GirderMoments::default());
     let mut material_issue = None;
@@ -406,7 +386,7 @@ fn sum_beam_my_at_node<'a>(
             }
         });
         if axis_relation == Some(GirderAxisRelation::Unconfirmed) {
-            unconfirmed_axes.push(other.id);
+            issues.unconfirmed_axes.push(other.id);
         }
         let affects_direction = assigned
             || matches!(
@@ -457,11 +437,16 @@ fn sum_beam_my_at_node<'a>(
         let Some(GirderAxisRelation::StrongBending { top_positive, side }) = axis_relation else {
             continue;
         };
+        if material.is_some_and(crate::material_strength::approved_main_rebar_fy_missing) {
+            issues.missing_fy.push(other.id);
+            sum = None;
+            continue;
+        }
         sum = sum
             .zip(if walls.active() {
                 super::attached::end_yield(model, sec, &walls, 0, 0.).ok()
             } else {
-                beam_my_simple(shape, material)
+                super::beam::beam_qd1_end_moments(shape, material).ok()
             })
             .and_then(|(mut sum, mut my)| {
                 if let Some(side) = side {
@@ -727,6 +712,7 @@ pub fn compute_column_mechanism_sum_my(
         Some([[n_long_i, n_combo_i], [n_long_j, n_combo_j]]),
         n_axial_factor,
         false,
+        &mut Vec::new(),
     )
 }
 
@@ -737,6 +723,7 @@ pub(crate) fn compute_column_mechanism(
     end_axials: Option<[[f64; 2]; 2]>,
     n_axial_factor: f64,
     verified_clear_height: bool,
+    diagnostics: &mut Vec<sepika_core::diagnostic::Diagnostic>,
 ) -> Option<ColumnMechanism> {
     if column.kind != ElementKind::Beam || column.nodes.len() < 2 {
         return None;
@@ -802,11 +789,11 @@ pub(crate) fn compute_column_mechanism(
         && topology.has_direct_rc_continuation(model, column, head, true)
         && topology.has_direct_rc_continuation(model, column, foot, false);
 
-    let sum_for = |strong: bool,
-                   load_h: Option<[f64; 2]>,
-                   peer_h: Option<[f64; 2]>,
-                   bending_axis: Option<[f64; 2]>,
-                   actual_bending_axis: &MemberAxis| {
+    let mut sum_for = |strong: bool,
+                       load_h: Option<[f64; 2]>,
+                       peer_h: Option<[f64; 2]>,
+                       bending_axis: Option<[f64; 2]>,
+                       actual_bending_axis: &MemberAxis| {
         let aligns = |axis| {
             horizontal_unit(axis).is_some_and(|axis_h| match (load_h, peer_h) {
                 (Some(load), Some(peer)) => aligns_exclusively(load, peer, axis_h, strong),
@@ -842,7 +829,7 @@ pub(crate) fn compute_column_mechanism(
             return (sum, None, false);
         }
         let check_axes = column.end_offsets_mm == [[0.0; 3]; 2];
-        let beam_sum = |node, unconfirmed_axes| {
+        let beam_sum = |node, issues| {
             sum_beam_my_at_node(
                 model,
                 topology,
@@ -850,18 +837,18 @@ pub(crate) fn compute_column_mechanism(
                 aligns,
                 bending_axis,
                 check_axes.then_some(actual_bending_axis),
-                unconfirmed_axes,
+                issues,
             )
         };
-        let mut foot_axes = SmallVec::new();
-        let mut head_axes = SmallVec::new();
-        let (i_axes, j_axes) = if i_is_bottom {
-            (&mut foot_axes, &mut head_axes)
+        let mut foot_issues = GirderIssues::default();
+        let mut head_issues = GirderIssues::default();
+        let (i_issues, j_issues) = if i_is_bottom {
+            (&mut foot_issues, &mut head_issues)
         } else {
-            (&mut head_axes, &mut foot_axes)
+            (&mut head_issues, &mut foot_issues)
         };
-        let beams_i = beam_sum(ni, i_axes);
-        let beams_j = beam_sum(nj, j_axes);
+        let beams_i = beam_sum(ni, i_issues);
+        let beams_j = beam_sum(nj, j_issues);
         let beam_ends =
             beams_i.and_then(|bi| beams_j.map(|bj| if i_is_bottom { (bi, bj) } else { (bj, bi) }));
         let axis = if strong { "Qy" } else { "Qz" };
@@ -871,16 +858,24 @@ pub(crate) fn compute_column_mechanism(
                 column.id.0
             )
         };
-        let excludes_foot_axes = !foot_axes.is_empty() && column_head != ColumnHead::Continuous;
-        let excludes_head_axes = !head_axes.is_empty();
+        let excludes_foot_axes =
+            !foot_issues.unconfirmed_axes.is_empty() && column_head != ColumnHead::Continuous;
+        let excludes_head_axes = !head_issues.unconfirmed_axes.is_empty();
         let excluded_girder_axis = excludes_head_axes || excludes_foot_axes;
         let mut hold = None;
-        for (end, ids, excludes) in [
-            ("柱頭", &head_axes, excludes_head_axes),
-            ("柱脚", &foot_axes, excludes_foot_axes),
+        for (end, issues, excludes) in [
+            ("柱頭", &head_issues, excludes_head_axes),
+            ("柱脚", &foot_issues, excludes_foot_axes),
         ] {
+            if !issues.missing_fy.is_empty() {
+                let ids = girder_ids_text(&issues.missing_fy);
+                hold = combine_incomplete_reasons(
+                    hold,
+                    Some(&format!("{axis}方向の{end}: 大梁 ID {ids} の主筋の降伏強度 Fy を正の有限値として確認できないため、梁降伏を除外しQD1の候補を両端柱降伏に限定")),
+                );
+            }
             if excludes {
-                let ids = girder_ids_text(ids);
+                let ids = girder_ids_text(&issues.unconfirmed_axes);
                 hold = combine_incomplete_reasons(
                     hold,
                     Some(&format!("{axis}方向の{end}: 大梁 ID {ids} と柱の検討曲げ軸の対応を確認できないため、梁降伏の候補を除外")),
@@ -940,23 +935,53 @@ pub(crate) fn compute_column_mechanism(
                 (col_j, col_i)
             };
             let moment = match (&foot_beams, &head_beams) {
-                (Some(foot_beams), Some(head_beams)) if check_axes => mechanism_moment(
-                    [foot_my, head_my],
-                    [
-                        foot_beams.confirmed_sum(excludes_foot_axes),
-                        head_beams.confirmed_sum(excludes_head_axes),
-                    ],
-                    column_head,
-                    || {
-                        beam_yield_is_lower(head_beams.sum_of_maxima, head_my)
-                            || ColumnMechanismTopology::allows_continuous_head_yield(
-                                model,
-                                &head_beams.girders,
-                                bending_axis,
-                            )
-                    },
-                    allow_foot_yield,
-                ),
+                (Some(foot_beams), Some(head_beams)) if check_axes => {
+                    let (moment, adopted) = mechanism_moment(
+                        [foot_my, head_my],
+                        [
+                            foot_beams.confirmed_sum(excludes_foot_axes),
+                            head_beams.confirmed_sum(excludes_head_axes),
+                        ],
+                        column_head,
+                        || {
+                            beam_yield_is_lower(head_beams.sum_of_maxima, head_my)
+                                || ColumnMechanismTopology::allows_continuous_head_yield(
+                                    model,
+                                    &head_beams.girders,
+                                    bending_axis,
+                                )
+                        },
+                        allow_foot_yield,
+                    );
+                    if let Some(side) = adopted {
+                        let (joint, girders) = [(foot, foot_beams), (head, head_beams)][side];
+                        for girder in &girders.girders {
+                            let end = usize::from(girder.nodes[1] == joint);
+                            let Some(sec) = model.member_section_at(
+                                girder,
+                                sepika_core::model::MemberPosition::end(end),
+                            ) else {
+                                continue;
+                            };
+                            let main = sec
+                                .rebar_material
+                                .and_then(|id| model.materials.get(id.index()));
+                            let Some(mut warning) =
+                                crate::material_strength::approved_rebar_warning(
+                                    main, &sec.name, None,
+                                )
+                            else {
+                                continue;
+                            };
+                            warning.message = format!(
+                                "RC柱 ID {} の{axis}方向、接続大梁 ID {} の{}",
+                                column.id.0, girder.id.0, warning.message
+                            );
+                            diagnostics.push(warning.member(column.id));
+                        }
+                    }
+                    moment
+                }
                 _ => col_i + col_j,
             };
             if hold.is_some() && !(moment.is_finite() && moment > 0.0) {
@@ -1048,6 +1073,7 @@ mod tests {
                 fc: Some(24.0),
                 fy: None,
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
             Material {
@@ -1061,6 +1087,7 @@ mod tests {
                 fc: None,
                 fy: Some(345.0),
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
         ];
@@ -1167,6 +1194,7 @@ mod tests {
                 fc: Some(24.0),
                 fy: None,
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
             Material {
@@ -1180,6 +1208,7 @@ mod tests {
                 fc: None,
                 fy: Some(345.0),
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
         ];
@@ -1258,6 +1287,7 @@ mod tests {
                 fc: Some(24.0),
                 fy: None,
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
             Material {
@@ -1271,6 +1301,7 @@ mod tests {
                 fc: None,
                 fy: Some(345.0),
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
         ];

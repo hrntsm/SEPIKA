@@ -175,6 +175,7 @@ fn unclassified_floor_and_wall_boundaries_allow_placement_but_not_complete_dupli
         };
         let command = |ends| {
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent,
                 kind,
                 ends: SecondaryMemberEnds::Supported(ends),

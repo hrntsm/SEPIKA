@@ -1,4 +1,10 @@
 use super::*;
+use crate::cad::{self, Mode};
+use crate::project::Coord;
+mod drawing;
+mod geometry;
+use crate::editing::layout;
+mod transform;
 use crate::editing::attributes::{self, Fields, Property};
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
 use crate::editing::{connections, foundation, loads, weights};
@@ -22,6 +28,16 @@ use sepika_app::{
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
+    Geometry(layout::Pick),
+    KeepEnd(usize, Option<bool>),
+    Cad(&'static str),
+    SnapMode(Mode),
+    CopyLoads(bool),
+    ArrayCount(usize, i32),
+    Reselect,
+    PickPlane,
+    PickFace(&'static str),
+    Recall(usize),
     Begin(Tool),
     CopyMode(usize, usize),
     CopyTo(usize),
@@ -89,6 +105,13 @@ pub(super) struct Editor {
     first_brace: Option<sepika_app::ids::ElemId>,
     end: Option<Snap>,
     pub hover: Option<Snap>,
+    pub hover_mode: Option<Mode>,
+    transform: editing::transform::Form,
+    geometry: layout::Form,
+    keep_end: [Option<bool>; 2],
+    pub handle_drag: Option<(View, [f32; 2])>,
+    plane_points: Option<Vec<Coord>>,
+    pub face_side: Option<&'static str>,
     source: Option<View>,
     areas: Vec<RegionId>,
     mode: usize,
@@ -146,6 +169,9 @@ impl Editor {
         true
     }
     pub(super) fn reset_draft(&mut self) {
+        self.geometry.failure.clear();
+        self.transform.clear_points();
+        self.handle_drag = None;
         self.transfer.details.clear();
         self.sheet.changes.clear();
         self.profile_preview = None;
@@ -154,17 +180,21 @@ impl Editor {
         self.second_start = None;
         self.end = None;
         self.hover = None;
+        self.hover_mode = None;
+        self.plane_points = None;
+        self.face_side = None;
         self.source = None;
         self.areas.clear();
         self.draft = Draft::default();
     }
     pub(super) fn input_changed(&mut self) {
+        self.geometry.failure.clear();
         if self.frame.choice == Some(frame_edit::Pick::Reset) {
             self.frame.choice = None;
         }
         self.loads.delete = false;
         self.repairs.clear();
-        if !self.draft.ops.is_empty() {
+        if !self.draft.ops.is_empty() && self.tool != Some(Tool::Transform(Transform::Copy)) {
             self.reset_draft()
         }
     }
@@ -177,9 +207,19 @@ impl Editor {
         Ok(input)
     }
     pub(super) fn in_progress(&self) -> bool {
-        self.first.is_some() || !self.draft.ops.is_empty()
+        self.first.is_some()
+            || self.plane_points.is_some()
+            || self.face_side.is_some()
+            || !self.draft.ops.is_empty()
     }
     pub(super) fn selection_changed(&mut self, s: &State) {
+        if self.tool == Some(Tool::Geometry) {
+            self.reset_draft();
+        }
+        if matches!(self.tool, Some(Tool::Transform(_))) {
+            self.reset_draft();
+            self.transform = Default::default();
+        }
         if self.tool == Some(Tool::Copy) && self.transfer.scoped {
             self.reset_draft();
         }
@@ -240,6 +280,12 @@ impl Editor {
         }
     }
     pub(super) fn drawing(&self) -> bool {
+        if self.tool == Some(Tool::Geometry) {
+            return true;
+        }
+        if matches!(self.tool, Some(Tool::Transform(_))) {
+            return self.transform.ready;
+        }
         self.tool.is_some_and(|t| {
             t.line()
                 || t.area()
@@ -250,6 +296,9 @@ impl Editor {
         })
     }
     pub(super) fn overlay(&self, s: &State, view: View, sheet: &mut Sheet) {
+        if self.tool == Some(Tool::Geometry) {
+            self.geometry_overlay(s, sheet);
+        }
         let Some(t) = self.tool else { return };
         if t == Tool::Loads(loads::Kind::Member)
             && let Ok(e) = loads::primary(s)
@@ -347,18 +396,17 @@ impl Editor {
                 }
             }
         }
-        if t.line() {
-            for i in 0..sheet.sites.len() {
-                let a = sheet.sites[i];
-                sheet.marker(
-                    a.mm,
-                    if matches!(a.point, SnapPoint::Node(_)) {
-                        6.
-                    } else {
-                        3.
-                    },
-                    0x5393ad,
-                );
+        if t.line() && self.drawing() {
+            sheet.guides_for_input(s);
+            if let Some(points) = &self.plane_points {
+                for &q in points {
+                    sheet.marker(q, 9., ORANGE)
+                }
+                if let Some(q) = self.hover
+                    && let Some(&o) = points.first()
+                {
+                    sheet.trace(&[o, q.mm], ORANGE, 1.5)
+                }
             }
             if let Some(a) = self.first {
                 sheet.marker(a.mm, 10., ORANGE);
@@ -373,7 +421,26 @@ impl Editor {
                 if let Some(b) = self.hover
                     && self.end.is_none()
                 {
-                    sheet.trace(&[a.mm, b.mm], 0x3381ca, 2.)
+                    sheet.trace(&[a.mm, b.mm], 0x3381ca, 2.);
+                    if let Tool::Transform(kind) = t
+                        && let Ok(motion) = editing::transform::Motion::new(
+                            s,
+                            kind,
+                            self.source.unwrap_or(s.view),
+                            a.mm,
+                            b.mm,
+                        )
+                    {
+                        for &i in &s.selection {
+                            if let [p, q] = s.project.members[i].reference[..] {
+                                sheet.trace(
+                                    &[motion.point(p, 0), motion.point(q, 1)],
+                                    0x3381ca,
+                                    2.,
+                                );
+                            }
+                        }
+                    }
                 }
             }
             if let Some(a) = self.hover {
@@ -533,6 +600,7 @@ impl Shell {
         self.editor = Editor::default();
         self.command.clear();
         self.previous.clear();
+        self.repeat_tool = None;
         self.table_scroll = Default::default();
         self.sheets.clear();
         self.drag = None;
@@ -571,6 +639,78 @@ impl Shell {
         use Command::*;
         ensure!(!self.loading, "ファイル操作中です");
         match action {
+            Geometry(pick) => {
+                self.editor.reset_draft();
+                self.editor
+                    .geometry
+                    .pick(&self.state, pick, &mut self.command)?;
+                return Ok("対象と条件を指定して Enter でプレビュー".into());
+            }
+            KeepEnd(i, keep) => {
+                self.editor.keep_end[i] = keep;
+                self.editor.reset_draft();
+                return Ok("新設端の位置保持方法を変更しました。始点から指定してください".into());
+            }
+            CopyLoads(copy) => {
+                self.editor.transform.loads = Some(copy);
+                self.editor.transform.clear_points();
+                self.editor.draft = Draft::default();
+                self.editor.end = None;
+                return Ok("複写する荷重の設定を変更しました".into());
+            }
+            ArrayCount(axis, step) => {
+                let mut n = self.editor.transform.counts();
+                n[axis] = (n[axis] as i32 + step).clamp(1, 1000) as usize;
+                self.editor.transform.counts = Some(n);
+                self.editor.transform.clear_points();
+                self.editor.draft = Draft::default();
+                self.editor.end = None;
+                return Ok(format!("配列　{} × {}（元を含む）", n[0], n[1]));
+            }
+            Reselect => {
+                self.editor.reset_draft();
+                self.editor.transform = Default::default();
+                self.command.clear();
+                return Ok("部材を選択し、Enter で対象を決めてください".into());
+            }
+            Cad(text) => return self.cad_command(text),
+            SnapMode(mode) => {
+                self.editor.hover = None;
+                self.editor.hover_mode = None;
+                self.state.cad.mode = mode;
+                return Ok(format!("スナップ　{}", mode.label()));
+            }
+            Recall(i) => {
+                let name = self
+                    .state
+                    .cad
+                    .saved
+                    .keys()
+                    .nth(i)
+                    .ok_or_else(|| anyhow!("未登録の平面です"))?;
+                return self.cad_command(&format!("plane use {name}"));
+            }
+            PickPlane => {
+                ensure!(
+                    !self.editor.in_progress(),
+                    "入力点を解除してから作業平面を定義してください"
+                );
+                self.editor.plane_points = Some(vec![]);
+                return Ok("作業平面の原点を指定してください".into());
+            }
+            PickFace(side) => {
+                ensure!(
+                    self.editor.first.is_none()
+                        && self.editor.plane_points.is_none()
+                        && self.editor.draft.ops.is_empty(),
+                    "入力点を解除してから部材を選択してください"
+                );
+                self.editor.face_side = Some(side);
+                self.editor.hover = None;
+                return Ok(format!(
+                    "作業平面の基準にする線材をクリックしてください（局所 {side} 側）"
+                ));
+            }
             Proceed => match self.editor.guard.take() {
                 Some(Guard::Open) => {
                     self.choose_file(cx);
@@ -773,6 +913,9 @@ impl Shell {
                     editor.transfer.from = s.level;
                     self.table_scroll = Default::default();
                 }
+                if t == Tool::Geometry {
+                    editor.geometry = layout::Form::begin(s, s.axis);
+                }
                 if t == Tool::Grid {
                     let selected = !s.selection.is_empty();
                     let page = if selected {
@@ -871,7 +1014,11 @@ impl Shell {
                     }
                     s.section_drawing = true;
                 }
-                if editor.drawing() {
+                if let Tool::Transform(k) = t {
+                    if !s.selection.is_empty() {
+                        editor.first = editor.transform.arm(s, k)?;
+                    }
+                } else if editor.drawing() && t != Tool::Geometry {
                     s.select([], Selection::Replace)
                 }
                 if t == Tool::Ends {
@@ -973,9 +1120,24 @@ impl Shell {
             self.install_new(p);
             return Ok("新規物件を作成しました".into());
         }
+        if let Tool::Transform(k) = t
+            && let Some(message) = self.submit_transform(k)?
+        {
+            return Ok(message);
+        }
         if t.line() && !self.command.is_empty() {
             let model = self.state.project.model();
             let raw = self.command.trim();
+            if matches!(raw.split_whitespace().next(), Some("plane" | "snap")) {
+                let text = raw.to_owned();
+                let result = self.cad_command(&text)?;
+                self.command.clear();
+                return Ok(result);
+            }
+            ensure!(
+                self.editor.face_side.is_none(),
+                "基準になる線材をクリックしてください"
+            );
             if raw.contains(':') && matches!(t, Tool::Girder | Tool::Brace) {
                 let (q, binding) = connections::reference(model, raw)?;
                 self.command.clear();
@@ -991,17 +1153,7 @@ impl Shell {
                     point: SnapPoint::Node(id),
                 }
             } else {
-                let relative = raw.starts_with('@');
-                let mut mm = editing::numbers::<3>(raw.trim_start_matches('@'))?;
-                if relative {
-                    let a = self
-                        .editor
-                        .first
-                        .ok_or_else(|| anyhow!("先に始点を指定してください"))?;
-                    for (x, y) in mm.iter_mut().zip(a.mm) {
-                        *x += y
-                    }
-                }
+                let mm = cad::coordinate(&self.state, raw, self.editor.base_point())?;
                 editing::point_at(model, mm)?
             };
             self.command.clear();
@@ -1015,9 +1167,29 @@ impl Shell {
                     self.editor.repairs.len()
                 ));
             }
+            if t == Tool::Geometry
+                && let ["shift", name, _] = self
+                    .command
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                && *name != self.state.project.axis(self.editor.geometry.axis)
+                && self.editor.geometry.revision == editing::batch::revision(&self.state)
+                && let Some(index) = self.state.project.axes.iter().position(|a| a.name == *name)
+            {
+                self.editor.geometry = layout::Form::begin(&self.state, index);
+            }
             let e = &self.editor;
             ensure!(!t.line() && !t.area(), "図面で配置位置を指定してください");
-            let draft = if t == Tool::Repair {
+            let draft = if t == Tool::Geometry {
+                match e.geometry.prepare(&self.state, &self.command) {
+                    Ok(d) => d,
+                    Err(err) => {
+                        self.editor.geometry.failure = err.to_string();
+                        return Err(err);
+                    }
+                }
+            } else if t == Tool::Repair {
                 connections::repair(&self.state.project, &e.repairs)?
             } else if t == Tool::Crossing {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
@@ -1082,6 +1254,18 @@ impl Shell {
             let msg = format!("{}　確認後に Enter で確定", draft.text);
             self.editor.draft = draft;
             return Ok(msg);
+        }
+        if t == Tool::Geometry {
+            ensure!(
+                self.editor.geometry.revision == editing::batch::revision(&self.state),
+                "モデルが変わりました。作図拘束を開き直してください"
+            );
+        }
+        if let Tool::Transform(_) = t {
+            ensure!(
+                self.editor.transform.revision == editing::batch::revision(&self.state),
+                "モデルが変わりました。対象を選び直してください"
+            );
         }
         if t == Tool::Copy || t == Tool::Grid {
             let rev = if t == Tool::Copy {
@@ -1152,6 +1336,8 @@ impl Shell {
         if matches!(
             t,
             Tool::Move
+                | Tool::Geometry
+                | Tool::Transform(_)
                 | Tool::Girder
                 | Tool::Column
                 | Tool::Brace
@@ -1195,6 +1381,28 @@ impl Shell {
     ) -> Result<String> {
         let e = &mut self.editor;
         let t = e.tool.unwrap();
+        if let Some(points) = &mut e.plane_points {
+            if points.len() == 2 {
+                cad::three_points(&mut self.state, view, [points[0], points[1], q.mm])?;
+                e.plane_points = None;
+                e.hover = None;
+                return Ok("3点で作業平面を設定しました".into());
+            }
+            ensure!(
+                points.first() != Some(&q.mm),
+                "原点と異なる点を指定してください"
+            );
+            points.push(q.mm);
+            return Ok(if points.len() == 1 {
+                "U軸の正方向の点を指定してください"
+            } else {
+                "V軸の正側の点を指定してください"
+            }
+            .into());
+        }
+        if let Tool::Transform(k) = t {
+            return self.transform_point(k, q, view);
+        }
         ensure!(
             e.draft.ops.is_empty(),
             "Enter で確定するか、入力点を解除してください"
@@ -1214,6 +1422,7 @@ impl Shell {
             }
             .into());
         };
+        let explicit = [e.binding.is_some(), binding.is_some()];
         let mut draft = if t == Tool::Brace && e.mode == 1 {
             editing::brace::cross(
                 &self.state.project,
@@ -1244,6 +1453,9 @@ impl Shell {
                 [e.binding.clone(), binding],
             )?
         };
+        if matches!(t, Tool::Column | Tool::Girder | Tool::Brace) && e.mode == 0 {
+            layout::retain_ends(&self.state, &mut draft, [a, b], e.keep_end, explicit)?;
+        }
         if t == Tool::Brace
             && e.mode == 6
             && let Some(first) = e.first_brace
@@ -1267,6 +1479,22 @@ impl Shell {
             .find(|sh| sh.rect.contains(pos))
             .ok_or_else(|| anyhow!("図面上を指定してください"))?;
         let t = self.editor.tool.unwrap();
+        if t == Tool::Geometry {
+            let pick = geometry::pick_at(
+                &self.state,
+                &self.editor.geometry,
+                sheet,
+                pos,
+                &mut self.command,
+            )?;
+            self.editor.reset_draft();
+            if let Some(p) = pick {
+                self.editor
+                    .geometry
+                    .pick(&self.state, p, &mut self.command)?
+            }
+            return Ok("対象を指定しました。Enter で変更を確認してください".into());
+        }
         if t == Tool::Levels && self.editor.levels.field.picking() {
             let m = self.state.project.model();
             let id = m
@@ -1331,10 +1559,18 @@ impl Shell {
             return Ok(format!("節点 N{} を選択しました", n.0));
         }
         if t.line() {
-            let snap = sheet
-                .snap(pos)
-                .or_else(|| sheet.member_snap(&self.state, pos, t))
-                .ok_or_else(|| anyhow!("節点・格子点を指定するか座標を入力してください"))?;
+            if let Some(side) = self.editor.face_side {
+                let id = pick::point(&sheet.shapes, pos, false)
+                    .first()
+                    .copied()
+                    .ok_or_else(|| anyhow!("基準になる線材を指定してください"))?;
+                let key = &self.state.project.members[id].key;
+                let text = format!("plane member {side} {key}");
+                self.state.view = view;
+                return self.cad_command(&text);
+            }
+            let (snap, _) = sheet.drawing_point(&self.state, pos, self.editor.base_point())?;
+            self.state.view = view;
             return self.draw_point(snap, view, None);
         }
         let floor = matches!(t, Tool::Beam | Tool::Slab);
@@ -1552,9 +1788,13 @@ impl Controls<'_, '_> {
             Tool::Offset => "コマンド欄に X,Y,Z 偏心量を mm で入力。現在値を置き換えます。",
             Tool::Delete => "対象と支持関係を確認してください。削除は一度の Undo で戻せます。",
             Tool::Move => "既存節点と移動先を指定。接続する部材も移動します。",
+            Tool::Transform(_) => {
+                "主架構の線材を編集します。共有節点は接続を維持します。オレンジの変更案を確認して確定してください。"
+            }
             Tool::Copy => {
                 "「元に揃える」「連動」は解除・削除を含みます。確定前に変更一覧を確認してください。"
             }
+            Tool::Geometry => "移動量は mm。図上で追従点を切替。変更案を確認して Enter で確定。",
             Tool::Grid => "セルを選択し、F2 または直接入力。Shift で範囲選択。Enter で確認・確定。",
         };
         box_ = box_
@@ -2296,6 +2536,12 @@ impl Controls<'_, '_> {
         if t == Tool::Grid {
             box_ = box_.child(self.grid_fields());
         }
+        if t == Tool::Geometry {
+            box_ = box_.child(self.geometry_fields(input));
+        }
+        if matches!(t, Tool::Column | Tool::Girder | Tool::Brace) && e.mode == 0 {
+            box_ = box_.child(self.hold_fields());
+        }
         if matches!(
             t,
             Tool::Assign
@@ -2307,17 +2553,22 @@ impl Controls<'_, '_> {
         ) {
             box_ = box_.child(tip(&s.summary()))
         }
-        if t.line() {
-            box_ = box_.child(
+        if matches!(t, Tool::Transform(_) | Tool::Move) {
+            box_ = box_.child(self.transform_controls(t));
+        }
+        if t.line() && e.drawing() {
+            box_ = box_.child(self.drawing_controls()).child(
                 div()
                     .text_size(px(12.))
-                    .child("座標 X,Y,Z　相対 @X,Y,Z　節点 #番号"),
+                    .child("座標 X,Y,Z　平面 uv U,V　相対は先頭に @　節点 #番号"),
             );
             for (name, q) in [
                 ("始点", e.first),
                 ("始点②", e.second_start.as_ref().map(|q| q.0)),
                 (
-                    if e.second_start.is_some() {
+                    if e.first.is_none() {
+                        "候補"
+                    } else if e.second_start.is_some() {
                         "取付点"
                     } else {
                         "終点"
@@ -2338,15 +2589,18 @@ impl Controls<'_, '_> {
                     .my(px(6.))
                     .child(btn("入力を解除", Clear, false))
                     .child(spacer())
-                    .when(t != Tool::Brace || e.mode == 0, |d| {
-                        d.child(btn("連続", Continuous, e.continuous))
-                    }),
+                    .when(
+                        !matches!(t, Tool::Transform(_)) && (t != Tool::Brace || e.mode == 0),
+                        |d| d.child(btn("連続", Continuous, e.continuous)),
+                    ),
             );
         }
         if !e.draft.text.is_empty() {
             box_ = box_.child(tip(&e.draft.text).bg(rgb(PEACH)).text_color(rgb(HOT)))
         }
-        let caption = if t == Tool::Repair && e.repairs.is_empty() {
+        let caption = if matches!(t, Tool::Transform(_)) && !e.drawing() {
+            "対象を決定　Enter"
+        } else if t == Tool::Repair && e.repairs.is_empty() {
             "候補を検索"
         } else if t == Tool::New {
             "作成"

@@ -65,6 +65,7 @@ fn model(kind: ElementKind, cantilever: bool) -> Model {
             shear: Some(80000.),
             fc: None,
             fy: Some(1e10),
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         }],

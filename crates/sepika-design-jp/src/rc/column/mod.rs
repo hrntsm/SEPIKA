@@ -1,9 +1,9 @@
 //! 鉄筋コンクリート造柱の断面検定（RC 規準14条: 軸力・軸力+曲げ・せん断）。
 
 use super::{
-    axis_props_from_shape, legacy_column_design_shear, main_rebar_grade, rc_allow,
-    rebar_allowable_tension, rebar_info_from_shape, rebar_sigma_y_of, shear_alpha,
-    shear_rebar_grade, AxisProps, ColumnGravityMode, ColumnMechanism,
+    axis_props_from_shape, legacy_column_design_shear, rc_allow, rebar_info_from_shape,
+    rebar_sigma_y_of, shear_alpha, shear_rebar_grade, AxisProps, ColumnGravityMode,
+    ColumnMechanism,
 };
 use crate::member_design_check::combine_incomplete_reasons;
 use crate::ultimate::rc_props::RcDirection;
@@ -177,6 +177,18 @@ fn seismic_column_design_shear(
             (QdMethod::Qd2, _) => 0.0,
             (_, Some(Err(_))) => return None,
             (_, Some(Ok(Some(sum_my)))) => *sum_my,
+            _ if ctx
+                .rebar_material
+                .as_ref()
+                .is_some_and(crate::material_strength::approved_main_rebar_fy_missing) =>
+            {
+                let axis = ["Qy", "Qz"][q_index - 1];
+                *incomplete = combine_incomplete_reasons(
+                    incomplete.take(),
+                    Some(&format!("RC柱の{axis}方向のQD1は未算定です。検定位置の主筋の降伏強度 Fy を正の有限値として確認できません")),
+                );
+                return None;
+            }
             _ => match fallback {
                 Some(value) => value,
                 None => {
@@ -348,8 +360,8 @@ fn axial_bending(
 ) -> (Vec<CheckComponent>, Option<String>, String) {
     let ft = main_rebar_valid
         .then(|| {
-            rebar_allowable_tension(
-                main_rebar_grade(ctx.rebar_material.as_ref()),
+            crate::material_strength::main_rebar_allowable_tension(
+                ctx.rebar_material.as_ref(),
                 info.main_dia.designation_or_diameter_mm(),
                 ctx.term == LoadTerm::Long,
             )
@@ -700,9 +712,6 @@ pub(super) fn column_check(
             }
         );
     let shear_reference_valid = |boundary_shear_only: bool, incomplete: &mut Option<String>| {
-        if !shear_reference_valid {
-            return false;
-        }
         if let ColumnGravityMode::Ordinary {
             boundary_shear_issue,
             qd1_hold,
@@ -719,8 +728,12 @@ pub(super) fn column_check(
                 return false;
             }
         }
-        true
+        shear_reference_valid
     };
+    let has_rebar = ctx
+        .rebar_material
+        .as_ref()
+        .is_some_and(|material| material.category == sepika_core::model::MaterialCategory::Rebar);
     let demand_without_main_rebar = |q, index| {
         if strict_gravity {
             let qd = ctx.seismic_qd.as_ref().expect("設計用せん断力を使う条件");
@@ -854,7 +867,7 @@ pub(super) fn column_check(
             (None, None)
         } else if short_damage_control {
             (forces.qy.map(f64::abs), forces.qz.map(f64::abs))
-        } else if !main_rebar_valid {
+        } else if !has_rebar {
             (
                 demand_without_main_rebar(forces.qy, 1),
                 demand_without_main_rebar(forces.qz, 2),
@@ -969,7 +982,7 @@ pub(super) fn column_check(
             (None, None)
         } else if short_damage_control {
             (forces.qy.map(f64::abs), forces.qz.map(f64::abs))
-        } else if !main_rebar_valid {
+        } else if !has_rebar {
             (
                 demand_without_main_rebar(forces.qy, 1),
                 demand_without_main_rebar(forces.qz, 2),

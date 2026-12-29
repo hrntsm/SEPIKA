@@ -637,6 +637,7 @@ pub fn generate_frame(spec: &FrameSpec) -> Result<FrameGenResult, String> {
             fc: preset.fc,
             fy: preset.fy,
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         let mut section = crate::section_shape::SectionShape::RcSlab {

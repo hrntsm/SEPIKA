@@ -332,6 +332,7 @@ mod tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             kind: SecondaryMemberKind::Beam,
             ends: crate::model::SecondaryMemberEnds::Detached(coords),

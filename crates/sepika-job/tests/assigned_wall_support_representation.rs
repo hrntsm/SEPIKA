@@ -20,6 +20,7 @@ fn fixture() -> Model {
         fc: None,
         fy: Some(235.),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     for (i, usage) in [FrameSectionUse::Girder, FrameSectionUse::Column]
@@ -49,6 +50,7 @@ fn fixture() -> Model {
         fc: Some(24.),
         fy: None,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     let mut wall = SectionShape::RcWall {

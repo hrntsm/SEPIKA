@@ -71,6 +71,7 @@ fn grid(xs: &[f64], ys: &[f64], levels: &[f64]) -> Model {
             density: if steel { 7.85e-9 } else { 2.4e-9 },
             fc: (!steel).then_some(21.),
             fy: steel.then_some(295.),
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             shear: None,

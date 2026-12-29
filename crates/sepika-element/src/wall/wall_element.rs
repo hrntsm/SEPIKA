@@ -1582,6 +1582,7 @@ fn explicit_wall_test_rebar(model: &mut Model) {
         shear: None,
         fc: None,
         fy: Some(345.0),
+        approved_rebar: Default::default(),
         strength_factor: Some(1.0),
         concrete_class: Default::default(),
     });
@@ -1644,6 +1645,7 @@ mod tests {
                 ..shape.to_section(SectionId(0), "W150".into())
             }],
             materials: vec![Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),
@@ -2791,6 +2793,7 @@ mod shear_yield_tests {
     fn test_wall_qu_requires_fy_for_supported_grade() {
         let (mut model, data) = wall_model();
         model.materials[1] = Material {
+            approved_rebar: Default::default(),
             strength_factor: Some(1.0),
             concrete_class: Default::default(),
             id: MaterialId(1),
@@ -3062,6 +3065,7 @@ mod capacity_issue_tests {
             elements,
             sections,
             materials: vec![Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),

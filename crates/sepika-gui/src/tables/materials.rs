@@ -15,6 +15,9 @@ const STRENGTH_FACTOR_HELP: &str = "保有水平耐力計算（増分解析）�
     任意登録した梁・柱の主筋は、割増が空欄なら1.0。指定した場合はFyとの積を使用。大臣認定品の適用条件は認定・指定書で確認。";
 const YIELD_STRENGTH_HELP: &str =
     "鋼材は時刻歴応答解析等の公称降伏応力度。設計用の基準強度 F は、対応する材種と実板厚で決まります。";
+const APPROVED_REBAR_HELP: &str =
+    "大臣認定品の梁・柱主筋に指定された長期用・短期用の基準強度 [N/mm²]。\
+    指定書で値と適用条件を確認してください。空欄は未指定です。名称や区分の変更で両欄を消去します。";
 
 /// プリセット追加 UI の選択状態（区分・グレード名）。
 /// `ui.data`/`data_mut` の temp storage に保持する。
@@ -264,6 +267,30 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
     }
     let n = app.session.state().model.materials.len();
     ui.label(format!("材料一覧（{} 件）", n));
+    let mut approved = app
+        .session
+        .state()
+        .model
+        .materials
+        .iter()
+        .filter(|m| m.supports_approved_rebar_input())
+        .peekable();
+    if approved.peek().is_some() {
+        ui.colored_label(
+            crate::theme::WARN_TEXT,
+            sepika_app::check_view::APPROVED_REBAR_WARNING,
+        );
+        ui.horizontal_wrapped(|ui| {
+            for mat in approved {
+                ui.label(format!(
+                    "#{} {} {}",
+                    mat.id.0,
+                    mat.name,
+                    sepika_app::check_view::approved_rebar_limits(mat)
+                ));
+            }
+        });
+    }
     let mut pending_name: Option<(u32, String)> = None;
     let mut pending_category: Option<(u32, MaterialCategory)> = None;
     let mut pending_field: Option<(sepika_app::ids::MaterialId, MaterialField, String)> = None;
@@ -286,6 +313,8 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
             Col::num("Fc"),
             Col::num("Fy").hover(YIELD_STRENGTH_HELP),
             Col::num("割増").hover(STRENGTH_FACTOR_HELP),
+            Col::num("長期用F").hover(APPROVED_REBAR_HELP),
+            Col::num("短期用F").hover(APPROVED_REBAR_HELP),
             Col::actions(),
         ],
         n,
@@ -350,7 +379,7 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
                     pending_category = Some((mat_id.0, category));
                 }
             });
-            let cells: [(MaterialField, String, bool); 6] = [
+            let cells = [
                 (MaterialField::Young, format!("{}", mat.young), true),
                 (MaterialField::Poisson, format!("{}", mat.poisson), true),
                 (MaterialField::Density, format!("{:.3e}", mat.density), true),
@@ -371,9 +400,31 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
                         .unwrap_or_default(),
                     false,
                 ),
+                (
+                    MaterialField::LongTermF,
+                    mat.approved_rebar
+                        .long_term_n_mm2
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                    false,
+                ),
+                (
+                    MaterialField::ShortTermF,
+                    mat.approved_rebar
+                        .short_term_n_mm2
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                    false,
+                ),
             ];
             for (field, current, required) in cells {
                 row.col(|ui| {
+                    if matches!(field, MaterialField::LongTermF | MaterialField::ShortTermF)
+                        && !mat.supports_approved_rebar_input()
+                    {
+                        ui.label("—").on_hover_text(APPROVED_REBAR_HELP);
+                        return;
+                    }
                     if field == MaterialField::StrengthFactor
                         && mat.category == MaterialCategory::Steel
                     {
@@ -463,18 +514,6 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
         },
     );
 
-    if let Some((id, name)) = pending_name {
-        app.apply_model_edit(Box::new(SetMaterialName {
-            id: sepika_app::ids::MaterialId(id),
-            name,
-        }));
-    }
-    if let Some((id, category)) = pending_category {
-        app.apply_model_edit(Box::new(SetMaterialCategory {
-            id: sepika_app::ids::MaterialId(id),
-            category,
-        }));
-    }
     if let Some((id, field, text)) = pending_field {
         ui.data_mut(|d| d.remove::<(sepika_app::ids::MaterialId, MaterialField, u64)>(active_id));
         if apply_material_text(app, id, field, &text).is_ok() {
@@ -483,6 +522,28 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
                 d.remove::<String>(cell_id);
                 d.remove::<bool>(cell_id.with("changed"));
             });
+        }
+    }
+    let clear_strengths = |id| {
+        for field in [MaterialField::LongTermF, MaterialField::ShortTermF] {
+            let cell_id = material_cell_id(id, field, material_id_revision);
+            ui.memory_mut(|m| m.surrender_focus(cell_id));
+            ui.data_mut(|d| {
+                d.remove::<String>(cell_id);
+                d.remove::<bool>(cell_id.with("changed"));
+            });
+        }
+    };
+    if let Some((id, name)) = pending_name {
+        let id = sepika_app::ids::MaterialId(id);
+        if app.apply_model_edit(Box::new(SetMaterialName { id, name })) {
+            clear_strengths(id);
+        }
+    }
+    if let Some((id, category)) = pending_category {
+        let id = sepika_app::ids::MaterialId(id);
+        if app.apply_model_edit(Box::new(SetMaterialCategory { id, category })) {
+            clear_strengths(id);
         }
     }
     apply_pending_actions(app, pending_focus, pending_delete);

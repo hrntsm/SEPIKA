@@ -180,6 +180,7 @@ pub(crate) struct SavedSelection {
 }
 
 pub struct State {
+    pub cad: crate::cad::Settings,
     pub(crate) before_pick: Option<SavedSelection>,
     pub project: Project,
     pub axis: usize,
@@ -235,6 +236,7 @@ impl Default for State {
             axis: 6,
             project,
             before_pick: None,
+            cad: Default::default(),
             selection: Default::default(),
             hover: None,
             through: false,
@@ -400,6 +402,9 @@ impl State {
         if self.stage != 4 {
             return None;
         }
+        self.current_checks()
+    }
+    fn current_checks(&self) -> Option<&sepika_app::app::ratio_preview::PeriodChecks> {
         let report = self.project.ratios.as_ref()?.as_ref().ok()?;
         Some(if self.short_checks {
             &report.short
@@ -414,9 +419,49 @@ impl State {
         &self,
         index: usize,
     ) -> Option<&sepika_app::app::ratio_preview::MemberRatios> {
-        let period = self.ratios()?;
+        if self.stage != 4 {
+            return None;
+        }
+        self.current_member_checks(index)
+    }
+    fn current_member_checks(
+        &self,
+        index: usize,
+    ) -> Option<&sepika_app::app::ratio_preview::MemberRatios> {
+        let period = self.current_checks()?;
         let elem = self.project.members[index].element?;
         period.members.get(&self.project.model().elements[elem].id)
+    }
+    pub fn check_summary(&self, index: usize) -> String {
+        if self.project.members[index].element.is_none() {
+            return "主架構の一括検定対象外".into();
+        }
+        let Some(period) = self.current_checks() else {
+            return if matches!(self.project.ratios, Some(Err(_))) {
+                "検定停止".into()
+            } else {
+                "未検定".into()
+            };
+        };
+        let Some(member) = self.current_member_checks(index) else {
+            return if !period.failures.is_empty() {
+                "未検定（組合せエラー）"
+            } else if period.combinations.is_empty() {
+                "対象組合せなし"
+            } else {
+                "検定結果なし"
+            }
+            .into();
+        };
+        let peak = &member.peak;
+        let mut text = peak.verdict.to_string();
+        if peak.ratio.is_some() {
+            text.push_str(&format!("　{}", crate::scene::results::ratio_text(peak)));
+        }
+        if !period.failures.is_empty() {
+            text.push_str("　未検定の組合せあり");
+        }
+        text
     }
     pub fn gravity_trace(&self) -> Option<&sepika_app::analysis::GravityTrace> {
         self.project
@@ -455,6 +500,7 @@ impl State {
             })
     }
     pub fn load(&mut self, p: Project) {
+        self.cad = Default::default();
         self.commit_pick();
         self.sources_open = false;
         self.stage = 0;

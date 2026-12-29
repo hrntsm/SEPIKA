@@ -1305,6 +1305,75 @@ mod tests {
     }
 
     #[test]
+    fn usd_main_bar_limits_and_warning_survive_save_recheck_and_resave() {
+        use sepika_core::ids::{LoadCaseId, MaterialId};
+        use sepika_edit::{MaterialField, SetMaterialField};
+        mod input {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../sepika-design-jp/tests/fixtures/rc_beam_asymmetric_model.rs"
+            ));
+        }
+
+        let mut model = input::model(false);
+        let mut main = model.materials[1].clone();
+        main.id = MaterialId(2);
+        main.name = "USD685A".into();
+        main.fy = Some(685.0);
+        model.sections[0].rebar_material = Some(main.id);
+        model.materials.push(main);
+        let mut app = App::default();
+        assert!(app.load_model(model));
+        for (field, value) in [
+            (MaterialField::LongTermF, 292.5),
+            (MaterialField::ShortTermF, 590.0),
+        ] {
+            assert!(app.apply_model_edit(Box::new(SetMaterialField {
+                id: MaterialId(2),
+                field,
+                value: Some(value)
+            })));
+        }
+        app.run_preparation();
+        app.run_linear_static(LoadCaseId(0));
+        let check = |app: &App| {
+            let main = &app.session.state().model.materials[2];
+            assert_eq!(main.fy, Some(685.0));
+            assert_eq!(main.approved_rebar.long_term_n_mm2, Some(292.5));
+            assert_eq!(main.approved_rebar.short_term_n_mm2, Some(590.0));
+            let results = app.current_design_results().unwrap();
+            let positions = elem_check_positions(&results.member_checks, ElemId(0));
+            assert!(build_tooltip_rows(positions)
+                .0
+                .contains(&CheckKind::Bending));
+            assert!(
+                results.diagnostics.iter().any(|d| d.code == "D07048"
+                    && d.message.contains("195 N/mm²")
+                    && d.message.contains("指定書")),
+                "{:?}",
+                results.diagnostics
+            );
+        };
+        check(&app);
+        let path = std::env::temp_dir().join(format!("sepika-1937-{}.ovika", uuid::Uuid::new_v4()));
+        for _ in 0..2 {
+            app.save_project_to(path.clone());
+            app = App::default();
+            app.open_project_from(path.clone());
+            check(&app);
+            app.run_design_check();
+            check(&app);
+        }
+        std::fs::remove_file(path).unwrap();
+        assert!(app.apply_model_edit(Box::new(SetMaterialField {
+            id: MaterialId(2),
+            field: MaterialField::LongTermF,
+            value: None
+        })));
+        assert!(app.current_design_results().is_none());
+    }
+
+    #[test]
     fn usd_main_bar_reason_and_independent_ng_survive_saved_gui_check() {
         use sepika_core::ids::{LoadCaseId, MaterialId};
 

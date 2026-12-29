@@ -286,6 +286,7 @@ mod tests {
             id: sepika_core::ids::SecondaryMemberId(id),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -322,6 +323,7 @@ mod tests {
             fc: None,
             fy: None,
             concrete_class: sepika_core::units::ConcreteClass::Normal,
+            approved_rebar: Default::default(),
             strength_factor: None,
         }
     }
@@ -412,6 +414,7 @@ mod tests {
                 id: sepika_core::ids::SecondaryMemberId(1),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 gravity_end_shares: None,
+                post_distances: None,
                 lateral_bracing_exclusions: None,
                 kind: SecondaryMemberKind::Post,
                 ends: sepika_core::model::SecondaryMemberEnds::Detached([

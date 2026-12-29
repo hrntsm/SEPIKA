@@ -26,6 +26,20 @@ impl MaterialCategory {
     }
 }
 
+/// 梁・柱主筋の大臣指定の基準強度 [N/mm²]。未指定の期間は `None`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ApprovedRebarStrengths {
+    pub long_term_n_mm2: Option<f64>,
+    pub short_term_n_mm2: Option<f64>,
+}
+
+impl ApprovedRebarStrengths {
+    pub fn is_empty(&self) -> bool {
+        self.long_term_n_mm2.is_none() && self.short_term_n_mm2.is_none()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Material {
     pub id: MaterialId,
@@ -51,9 +65,18 @@ pub struct Material {
     /// `None`（既定）の場合は自動判定。
     #[serde(default)]
     pub strength_factor: Option<f64>,
+    /// 主筋許容応力度の算定に用いる指定値。既定は長期・短期とも未指定。
+    #[serde(default, skip_serializing_if = "ApprovedRebarStrengths::is_empty")]
+    pub approved_rebar: ApprovedRebarStrengths,
 }
 
 impl Material {
+    /// 梁・柱主筋の指定書の基準強度を入力できる材料か。
+    pub fn supports_approved_rebar_input(&self) -> bool {
+        self.category == MaterialCategory::Rebar
+            && crate::material_grade::main_rebar_grade_requiring_approval(&self.name).is_some()
+    }
+
     /// 標準生成経路のコンクリートで、ヤング係数を標準式から得る材料か。
     pub fn is_standard_concrete(&self) -> bool {
         self.category == MaterialCategory::Concrete
@@ -137,7 +160,54 @@ mod tests {
             fc: None,
             fy: None,
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
+        }
+    }
+
+    #[test]
+    fn 指定値がない材料を読み込んでも名称や降伏強度から補わない() {
+        let mut rebar = steel(7.85e-9);
+        rebar.category = MaterialCategory::Rebar;
+        rebar.name = "USD685".into();
+        rebar.fy = Some(685.0);
+        let data = serde_json::to_value(&rebar).unwrap();
+        assert!(data.get("approved_rebar").is_none());
+        let loaded: Material = serde_json::from_value(data).unwrap();
+        assert!(loaded.supports_approved_rebar_input());
+        assert_eq!(loaded.approved_rebar, ApprovedRebarStrengths::default());
+        assert_eq!(loaded.fy, Some(685.0));
+        for (long, short) in [
+            (None, None),
+            (Some(292.5), None),
+            (None, Some(590.0)),
+            (Some(292.5), Some(590.0)),
+        ] {
+            rebar.approved_rebar.long_term_n_mm2 = long;
+            rebar.approved_rebar.short_term_n_mm2 = short;
+            let named = rmp_serde::to_vec_named(&rebar).unwrap();
+            let compact = rmp_serde::to_vec(&rebar).unwrap();
+            if long.is_none() && short.is_none() {
+                let original = rmp_serde::to_vec(&(
+                    rebar.id,
+                    &rebar.name,
+                    rebar.category,
+                    rebar.young,
+                    rebar.poisson,
+                    rebar.density,
+                    rebar.shear,
+                    rebar.fc,
+                    rebar.fy,
+                    rebar.concrete_class,
+                    rebar.strength_factor,
+                ))
+                .unwrap();
+                assert_eq!(compact, original);
+            }
+            for bytes in [named, compact] {
+                let restored: Material = rmp_serde::from_slice(&bytes).unwrap();
+                assert_eq!(restored, rebar);
+            }
         }
     }
 

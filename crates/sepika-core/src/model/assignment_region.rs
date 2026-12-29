@@ -1074,7 +1074,7 @@ fn push_same_kind_overlaps(
 /// 2 線分が同一材軸上で正の長さにわたって重なるなら、重なり区間の中点 [mm] を返す。
 /// 平行に並ぶだけ（同一材軸でない）場合と、端点で接するだけ（重なり長さ 0）の場合は
 /// `None`。
-fn collinear_overlap_midpoint(
+pub fn collinear_overlap_midpoint(
     a0: [f64; 3],
     a1: [f64; 3],
     b0: [f64; 3],

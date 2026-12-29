@@ -22,6 +22,7 @@ fn 解析準備は孤立版と入力荷重を候補で診断しモデルを確�
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         for (id, frame_use) in [FrameSectionUse::Girder, FrameSectionUse::Column]

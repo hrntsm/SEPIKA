@@ -394,6 +394,7 @@ mod tests {
     /// 材料 0 = 鋼材、材料 1 = コンクリート。
     fn test_material(id: u32, category: MaterialCategory) -> Material {
         Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(id),

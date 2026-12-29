@@ -1,13 +1,11 @@
 //! RC 部材の構造規定。
 
-use sepika_core::model::Material;
+use sepika_core::model::{Material, Model, Section};
 use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
 use sepika_core::units::ConcreteClass;
 
 use super::section_props::{axis_props_from_shape, rebar_info_from_shape, RcRebarInfo};
-use crate::material_strength::{
-    main_rebar_category_issue, main_rebar_grade, rebar_allowable_tension,
-};
+use crate::material_strength::{main_rebar_allowable_tension, main_rebar_category_issue};
 use crate::ultimate::rc_props::RcDirection;
 use crate::{CheckComponent, CheckKind, DesignCtx, MemberForcesAt};
 
@@ -245,22 +243,21 @@ pub(crate) fn beam_provisions(shape: &SectionShape, girder: bool) -> Option<Beam
     })
 }
 
-/// 実配筋と照査値 [mm²]、幾何の照査だけで適合が確定したかを返す。
+/// 実配筋と照査値 [mm²]、幾何の照査だけで下限を満たしたかを返す。
 pub(crate) fn beam_minimum_tension_area(
-    shape: &SectionShape,
-    mat: &Material,
+    model: &Model,
+    sec: &Section,
     ctx: &DesignCtx,
     forces: &MemberForcesAt,
 ) -> Result<(f64, f64, bool), &'static str> {
-    let SectionShape::RcBeamRect { b, rebar, .. } = shape else {
+    let Some(shape @ SectionShape::RcBeamRect { b, rebar, .. }) = sec.shape.as_ref() else {
         return Err("梁の断面と配筋を確認できません");
     };
     let mz_nmm = forces.mz.ok_or("長期曲げモーメントが欠落しています")?;
+    let material = |id: sepika_core::ids::MaterialId| model.materials.get(id.index());
+    let main = sec.rebar_material.and_then(material);
     if shape
-        .validate_rebar_size_materials(
-            ctx.rebar_material.as_ref(),
-            ctx.shear_rebar_material.as_ref(),
-        )
+        .validate_rebar_size_materials(main, sec.shear_rebar_material.and_then(material))
         .is_err()
     {
         return Err("鉄筋材料と径の指定が一致しません");
@@ -281,16 +278,20 @@ pub(crate) fn beam_minimum_tension_area(
         return Ok((at_mm2, geometry_limit_mm2, true));
     }
 
-    let rebar_material = ctx.rebar_material.as_ref().ok_or("主筋材料が未割当です")?;
+    let rebar_material = main.ok_or("主筋材料が未割当です")?;
     if main_rebar_category_issue(Some(rebar_material)).is_some() {
         return Err("入力から主筋の材料を確認できません");
     }
-    let ft = rebar_allowable_tension(
-        main_rebar_grade(Some(rebar_material)),
+    let ft = main_rebar_allowable_tension(
+        Some(rebar_material),
         rebar.main_dia.designation_or_diameter_mm(),
         true,
     )
     .ok_or("主筋の長期許容引張応力度を確認できません")?;
+    let mat = sec
+        .material
+        .and_then(material)
+        .ok_or("コンクリート材料が未割当です")?;
     let fc_raw = mat
         .fc
         .filter(|fc| fc.is_finite() && *fc > 0.0)

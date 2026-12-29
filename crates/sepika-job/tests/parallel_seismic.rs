@@ -167,6 +167,7 @@ fn parallel_rotation_constraint_preserves_the_original_member_torsion_stiffness(
         fc: None,
         fy: Some(235.0),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     let mut section = SectionShape::SteelBox {

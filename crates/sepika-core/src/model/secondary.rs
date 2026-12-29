@@ -94,6 +94,33 @@ pub enum EndSupport {
     Free,
 }
 
+/// 間柱の取付位置を支持材の i 端または j 端からの距離 [mm] で保持する。
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PostDistance {
+    pub from_j: bool,
+    pub mm: f64,
+}
+
+impl PostDistance {
+    /// 支持材の両端のうち全体 X、Y の順で小さい側を距離の基準にする。
+    pub fn from_anchor(a: [f64; 3], b: [f64; 3], position: f64) -> Self {
+        let from_j = a > b;
+        let ratio = if from_j { 1. - position } else { position };
+        Self {
+            from_j,
+            mm: ratio * crate::geom::vec3::dist(a, b),
+        }
+    }
+
+    pub fn attachment(self) -> AttachmentPosition {
+        if self.from_j {
+            AttachmentPosition::FromJ(self.mm)
+        } else {
+            AttachmentPosition::FromI(self.mm)
+        }
+    }
+}
+
 /// 二次部材（小梁・間柱）。全体解析の対象外。
 ///
 /// 実体は床領域（[`super::FloorRegion::secondary_beams`]）または壁領域
@@ -112,6 +139,9 @@ pub struct SecondaryMember {
     /// 小梁の各支持端の取付きを大梁の横補剛から除外するか。未指定は両端を候補にする。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lateral_bracing_exclusions: Option<[bool; 2]>,
+    /// 両支持端の距離指定。省略時はアンカーの比率を保持する。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_distances: Option<[PostDistance; 2]>,
     pub kind: SecondaryMemberKind,
     /// 両端の支持部材への取付き位置（片持ちは支持端と自由端ベクトル）。
     pub ends: SecondaryMemberEnds,
@@ -143,6 +173,7 @@ impl Default for SecondaryMember {
             end_offsets_mm: [[0.0; 3]; 2],
             display_local_axis: None,
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             kind: SecondaryMemberKind::Beam,
             ends: SecondaryMemberEnds::Detached([[0.0; 3]; 2]),
@@ -156,6 +187,9 @@ impl SecondaryMember {
     /// 端順序を反転した後、偏心・負担率・表示断面を同じ物理端へ対応づける。
     pub fn reverse_end_attributes(&mut self) {
         self.end_offsets_mm.reverse();
+        if let Some(distances) = &mut self.post_distances {
+            distances.reverse();
+        }
         self.gravity_end_shares = self.gravity_end_shares.map(|mut shares| {
             shares.reverse();
             shares
@@ -276,6 +310,72 @@ fn ends_end_support(ends: &SecondaryMemberEnds) -> [EndSupport; 2] {
 }
 
 impl Model {
+    fn post_anchors(
+        &self,
+        post: &SecondaryMember,
+        distances: [PostDistance; 2],
+    ) -> Result<[SecondaryMemberAnchor; 2], String> {
+        let SecondaryMemberEnds::Supported(mut ends) = post.ends else {
+            return Err("間柱の距離指定には上下の支持材が必要です".into());
+        };
+        if post.kind != SecondaryMemberKind::Post {
+            return Err("取付距離は間柱だけに指定できます".into());
+        }
+        for (anchor, distance) in ends.iter_mut().zip(distances) {
+            let (a, b) = self
+                .support_member_axis(anchor.support)
+                .ok_or("間柱の支持材がありません")?;
+            let len_mm = crate::geom::vec3::dist(a, b);
+            let ratio = distance.mm / len_mm;
+            if !(ratio > 0. && ratio < 1.) {
+                return Err(format!(
+                    "間柱 #{} の取付距離が支持材の内側に収まりません",
+                    post.id.0
+                ));
+            }
+            anchor.position = if distance.from_j { 1. - ratio } else { ratio };
+        }
+        Ok(ends)
+    }
+
+    pub(super) fn validate_post_distances(&self) -> Result<(), String> {
+        for post in self.posts().chain(self.beams()) {
+            if let Some(distances) = post.post_distances {
+                let ends = self.post_anchors(post, distances)?;
+                if ends.iter().zip(post.ends.anchors()).any(|(a, b)| {
+                    !b.position.is_finite() || (a.position - b.position).abs() > 1e-10
+                }) {
+                    return Err(format!(
+                        "間柱 #{} の取付距離と支持位置が一致しません",
+                        post.id.0
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn follow_post_distances(&mut self) -> Result<(), String> {
+        let mut updates = std::collections::HashMap::new();
+        for post in self.posts() {
+            if let Some(distances) = post.post_distances {
+                updates.insert(post.id, self.post_anchors(post, distances)?);
+            }
+        }
+        if !updates.is_empty() {
+            for post in self
+                .unassigned_posts
+                .iter_mut()
+                .chain(self.wall_regions.iter_mut().flat_map(|r| &mut r.posts))
+            {
+                if let Some(&ends) = updates.get(&post.id) {
+                    post.ends = SecondaryMemberEnds::Supported(ends);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// 表示参照方向を返す。未指定の小梁は全体Z、間柱は検定入力の強軸方向（省略0度）とする。
     pub fn secondary_display_axis(&self, member: &SecondaryMember) -> SecondaryDisplayAxis {
         member.display_local_axis.unwrap_or_else(|| {
@@ -1045,6 +1145,7 @@ mod tests {
             section: Some(SectionId(0)),
             end_offsets_mm: [[10.0, 20.0, 30.0], [-40.0, 20.0, 30.0]],
             gravity_end_shares: Some([0.0, 1.0]),
+            post_distances: None,
             lateral_bracing_exclusions: None,
             display_local_axis: Some(SecondaryDisplayAxis {
                 ref_vector: [0.0, 0.0, 1.0],
@@ -1222,6 +1323,7 @@ mod tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             id: SecondaryMemberId(id),
             kind: SecondaryMemberKind::Beam,
@@ -1301,6 +1403,7 @@ mod tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             id: SecondaryMemberId(0),
             kind: SecondaryMemberKind::Post,

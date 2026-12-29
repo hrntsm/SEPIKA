@@ -75,6 +75,7 @@ fn two_story_model() -> Model {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -353,6 +354,7 @@ fn test_base_master_ignores_non_structural_slaves() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        post_distances: None,
         lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
@@ -582,6 +584,7 @@ fn two_columns_with_dl_model() -> Model {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -733,6 +736,7 @@ fn rc_base_column_with_base_beam_model() -> Model {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1235,6 +1239,7 @@ fn rc_beam_with_slab_model() -> Model {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1659,6 +1664,7 @@ fn secondary_beam_model() -> Model {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1679,6 +1685,7 @@ fn secondary_beam_model() -> Model {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        post_distances: None,
         lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(1),
         kind: SecondaryMemberKind::Beam,
@@ -1779,6 +1786,7 @@ fn test_secondary_beam_steel_weight_factor_applies_to_design_and_mass() {
         FrameSectionUse::Column,
     ));
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1812,6 +1820,7 @@ fn test_secondary_beam_steel_weight_factor_applies_to_design_and_mass() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        post_distances: None,
         lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(1),
         kind: SecondaryMemberKind::Beam,
@@ -1927,6 +1936,7 @@ fn secondary_beam_on_girder_midspan_model(with_beam: bool) -> Model {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1966,6 +1976,7 @@ fn secondary_beam_on_girder_midspan_model(with_beam: bool) -> Model {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(0),
             kind: SecondaryMemberKind::Beam,
@@ -2060,6 +2071,7 @@ fn single_beam_model(
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -2298,6 +2310,7 @@ fn test_face_reduction_applies_to_horizontal_concrete_beam() {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -2495,6 +2508,7 @@ fn wall_model() -> Model {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -3899,6 +3913,7 @@ fn test_finish_area_weight_beam_perimeter_three_side() {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -4084,6 +4099,7 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
             });
         }
         model.materials.push(Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -4228,6 +4244,7 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),

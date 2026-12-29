@@ -499,10 +499,10 @@ fn applicable(fc_mpa: f64, concrete_class: ConcreteClass) -> Result<(), String> 
 pub(super) fn deformed_bar(dia: RebarSize, ctx: &DesignCtx, main_rebar_valid: bool) -> bool {
     matches!(dia, RebarSize::Standard(_))
         || (main_rebar_valid
-            && ctx
-                .rebar_material
-                .as_ref()
-                .is_some_and(|m| m.category == sepika_core::model::MaterialCategory::Rebar))
+            && ctx.rebar_material.as_ref().is_some_and(|m| {
+                m.category == sepika_core::model::MaterialCategory::Rebar
+                    && !m.supports_approved_rebar_input()
+            }))
 }
 
 fn flexural_component(

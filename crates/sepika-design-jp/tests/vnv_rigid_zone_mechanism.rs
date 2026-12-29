@@ -98,6 +98,7 @@ fn portal_frame(rigid: f64, seismic_weight: f64) -> Model {
         ],
         sections: vec![sec(0, 100.0, 100.0), sec(1, 300.0, 300.0)],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),

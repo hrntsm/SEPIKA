@@ -246,6 +246,9 @@ impl EditCommand for SetNodeCoord {
         if inverse.is_noop() || inverse.rejection().is_some() {
             return inverse;
         }
+        if let Err(reason) = model.validate_frame_connections() {
+            return Box::new(RejectedEdit(reason));
+        }
         if let Err(reason) = validate_coordinate_loads(before, model) {
             return Box::new(RejectedEdit(reason));
         }
@@ -280,8 +283,11 @@ impl EditCommand for SetNodeCoord {
             Ok(v) => v,
             Err(reason) => return Box::new(RejectedEdit(reason)),
         };
-        if let Err(reason) = model.validate_frame_connections() {
-            return Box::new(RejectedEdit(reason));
+        if sepika_core::geom::vec3::dist(model.nodes[idx].coord, self.coord) > 1e-6 {
+            return Box::new(RejectedEdit(format!(
+                "節点 #{} の移動先が作図拘束と一致しません",
+                self.node.0
+            )));
         }
         let loads = refresh_full_length_loads(model, |n| {
             n == self.node || following.iter().any(|(id, _)| *id == n)
@@ -403,6 +409,16 @@ impl EditCommand for DeleteNode {
         let idx = self.id.index();
         if idx >= model.nodes.len() || model.nodes[idx].id != self.id {
             return Box::new(Noop);
+        }
+        if model
+            .layout_rules
+            .iter()
+            .any(|r| r.references_node(self.id))
+        {
+            return Box::new(RejectedEdit(format!(
+                "節点 #{} の作図拘束を解除してください",
+                self.id.0
+            )));
         }
         if model.elements.iter().any(|e| e.nodes.contains(&self.id))
             || model
@@ -766,6 +782,9 @@ impl EditCommand for DeleteMember {
             return Box::new(RejectedEdit(reason));
         }
         let idx = self.id.index();
+        if model.layout_rules.iter().any(|r| matches!(r,sepika_core::model::LayoutRule::Direction {reference,target,..} if *reference==self.id || *target==self.id)) {
+            return Box::new(RejectedEdit(format!("部材 #{} の方向拘束を解除してください",self.id.0)));
+        }
         if model
             .load_cases
             .iter()

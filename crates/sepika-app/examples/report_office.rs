@@ -62,6 +62,7 @@ fn add_material(model: &mut Model, grade: &str) -> Result<MaterialId, String> {
         fc: preset.fc,
         fy: preset.fy,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
 
@@ -404,6 +405,7 @@ fn add_floor_beams(
             display_local_axis: None,
             end_offsets_mm: [[0., 0., dz_mm]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
         });
     }

@@ -1379,6 +1379,7 @@ mod tests {
             fc: None,
             fy: Some(fy),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         };
         Model {

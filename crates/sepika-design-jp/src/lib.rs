@@ -504,9 +504,9 @@ pub struct DesignCtx {
     /// 地震時短期の設計用せん断力 QD = min(QD1, QD2) の算定文脈（RC）。
     /// None の場合は解析せん断力をそのまま用いる。
     pub seismic_qd: Option<SeismicQd>,
-    /// Errは指定を要する条件で入力を確定できない理由。
-    /// RC 柱の方向別メカニズム ΣMy [N·mm]。適用できる算定値が未指定の方向は
-    /// 検定位置軸力の `2·Mu` で代替する。材料区分の不適合は QD1 に伝える。
+    /// RC柱の方向別降伏モーメント和 ΣMy [N·mm]。`Err` の方向は理由付きでQD1を未算定とする。
+    /// 単独検定で未指定の方向は検定位置の軸力と主筋から `2·Mu` を求める。
+    /// このときUSD590系・USD685系のFyが正の有限値でなければ、QD1と最小値選択は未算定。
     pub column_sum_my: Option<rc::ColumnMechanism>,
     /// 単独検定で、寸法未確認のスラブが取り付く場合は true。
     pub beam_has_slab: bool,

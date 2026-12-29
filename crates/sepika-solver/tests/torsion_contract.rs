@@ -61,6 +61,7 @@ fn cantilever(shape: SectionShape, kind: ElementKind) -> Model {
                 fc: None,
                 fy: Some(235.0),
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
             Material {
@@ -74,6 +75,7 @@ fn cantilever(shape: SectionShape, kind: ElementKind) -> Model {
                 fc: Some(24.0),
                 fy: None,
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
         ],

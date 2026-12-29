@@ -18,11 +18,13 @@ pub mod connections;
 pub mod edge;
 pub mod foundation;
 pub mod frame;
+pub mod layout;
 pub mod levels;
 pub mod loads;
 pub mod materials;
 pub mod profile;
 pub mod splice;
+pub mod transform;
 pub mod wall;
 pub mod weights;
 use attributes::Property;
@@ -58,6 +60,8 @@ pub enum Tool {
     Delete,
     New,
     Move,
+    Transform(transform::Kind),
+    Geometry,
     Copy,
     Grid,
 }
@@ -99,6 +103,8 @@ impl Tool {
             Self::Delete => "削除",
             Self::New => "架構作成",
             Self::Move => "節点移動",
+            Self::Transform(k) => k.name(),
+            Self::Geometry => "通り芯・作図拘束",
             Self::Copy => "階複製",
             Self::Grid => "表入力",
         }
@@ -117,7 +123,10 @@ impl Tool {
         })
     }
     pub fn line(self) -> bool {
-        matches!(self, Self::Column | Self::Girder | Self::Brace | Self::Move)
+        matches!(
+            self,
+            Self::Column | Self::Girder | Self::Brace | Self::Move | Self::Transform(_)
+        )
     }
     pub fn area(self) -> bool {
         matches!(self, Self::Beam | Self::Post | Self::Slab | Self::Wall)
@@ -738,15 +747,22 @@ pub fn divide_members(
     }
     for t in fractions {
         let mut anchors = [anchor(i, t), anchor(j, 1. - t)];
-        let mut pts = vec![];
-        for a in anchors {
+        let at = |a: SecondaryMemberAnchor| -> Result<(Coord, PostDistance)> {
             let (u, v) = m
                 .support_member_axis(a.support)
                 .ok_or_else(|| anyhow!("支持先を特定できません"))?;
-            pts.push(std::array::from_fn(|k| u[k] + a.position * (v[k] - u[k])));
-        }
+            let point = std::array::from_fn(|k| u[k] + a.position * (v[k] - u[k]));
+            Ok((point, PostDistance::from_anchor(u, v, a.position)))
+        };
+        let (p, start) = at(anchors[0])?;
+        let (q, end) = at(anchors[1])?;
+        let mut pts = vec![p, q];
+        let mut post_distances = distance_mm.map(|_| [start, end]);
         if post && pts[0][2] > pts[1][2] {
             anchors.reverse();
+            if let Some(pair) = &mut post_distances {
+                pair.reverse();
+            }
             pts.reverse()
         }
         if let Some(work) = &mut trial {
@@ -756,12 +772,17 @@ pub fn divide_members(
                     .is_some_and(|s| s.frame_use == Some(FrameSectionUse::Column)),
                 "柱断面を指定してください"
             );
-            let binding = |a: SecondaryMemberAnchor| -> Result<_> {
+            let binding = |side: usize| -> Result<_> {
+                let a = anchors[side];
                 let SupportMemberId::Primary(id) = a.support else {
                     bail!("上下の支持先を大梁としてください")
                 };
                 ensure!(m.is_girder(id), "上下の支持先を大梁としてください");
-                Ok(Some((id, AttachmentPosition::Ratio(a.position))))
+                let position = post_distances
+                    .map_or(AttachmentPosition::Ratio(a.position), |pair| {
+                        pair[side].attachment()
+                    });
+                Ok(Some((id, position)))
             };
             let ends = [point_at(work, pts[0])?, point_at(work, pts[1])?];
             ensure!(
@@ -782,7 +803,7 @@ pub fn divide_members(
                 Tool::Column,
                 ends,
                 section,
-                [binding(anchors[0])?, binding(anchors[1])?],
+                [binding(0)?, binding(1)?],
                 &mut d,
             )?;
             for op in &d.ops[first..] {
@@ -804,6 +825,7 @@ pub fn divide_members(
         }
         d.lines.push(pts);
         d.ops.push(Box::new(PlaceSecondaryMember {
+            post_distances,
             parent,
             kind: if post {
                 SecondaryMemberKind::Post
@@ -2180,6 +2202,9 @@ mod tests {
         for short in [false, true] {
             s.short_checks = short;
             let check = s.member_ratios(girder).unwrap();
+            let summary = s.check_summary(girder);
+            assert!(summary.contains(check.peak.verdict));
+            assert!(summary.contains(&crate::scene::results::ratio_text(&check.peak)));
             assert!(check.stations.len() >= 3);
             assert!(check.peak.ratio.is_some(), "{check:?}");
             let p = check
@@ -2202,8 +2227,14 @@ mod tests {
                 }
             }
         }
+        let short = s.check_summary(girder);
+        s.stage = 0;
+        assert_eq!(s.check_summary(girder), short);
+        assert!(s.member_ratios(girder).is_none());
+        s.stage = 4;
         s.project.history(false).unwrap();
         assert!(s.ratios().is_none());
+        assert_eq!(s.check_summary(girder), "未検定");
     }
 
     #[test]
@@ -4754,6 +4785,93 @@ mod tests {
             2
         );
     }
+    #[test]
+    fn 間柱の距離と等分は再読込後も別の基準でスパン変更に追従する() {
+        for frame_post in [false, true] {
+            for offset in [Some(2800.), None] {
+                let mut s = bay();
+                let region = regions(&s, View::Elevation).remove(0);
+                let section = SectionId(if frame_post { 1 } else { 3 });
+                let d = divide_members(
+                    s.project.model(),
+                    &region,
+                    Some(section),
+                    2,
+                    false,
+                    frame_post,
+                    offset,
+                )
+                .unwrap();
+                s.project.commit(d.ops, "間柱配置").unwrap();
+                let path = std::env::temp_dir()
+                    .join(format!("sepika-post-distance-{}.ovika", std::process::id()));
+                s.project.save(path.clone()).unwrap();
+                let mut p = Project::open(path.clone()).unwrap();
+                std::fs::remove_file(path).unwrap();
+                let positions = |m: &Model| {
+                    if frame_post {
+                        let e = m
+                            .elements
+                            .iter()
+                            .find(|e| m.post_restraints(e.id).is_some())
+                            .unwrap();
+                        [
+                            m.nodes[e.nodes[0].index()].coord[0],
+                            m.nodes[e.nodes[1].index()].coord[0],
+                        ]
+                    } else {
+                        let (a, b) = m
+                            .secondary_member_end_points(m.posts().next().unwrap())
+                            .unwrap();
+                        [a[0], b[0]]
+                    }
+                };
+                let ends: Vec<_> = p
+                    .model()
+                    .nodes
+                    .iter()
+                    .filter(|n| n.coord[0] == 9000. && n.coord[1] == 0.)
+                    .map(|n| (n.id, n.coord[2]))
+                    .collect();
+                assert_eq!(ends.len(), 2);
+                let resize = |x| {
+                    ends.iter()
+                        .map(|&(node, z)| {
+                            Box::new(SetNodeCoord {
+                                node,
+                                coord: [x, 0., z],
+                            }) as Edit
+                        })
+                        .collect()
+                };
+                if frame_post && offset.is_none() {
+                    let (node, z) = ends[0];
+                    assert!(
+                        p.commit(
+                            vec![Box::new(SetNodeCoord {
+                                node,
+                                coord: [7000., 0., z]
+                            })],
+                            "片側のみ"
+                        )
+                        .is_err()
+                    );
+                    assert_eq!(positions(p.model()), [4500.; 2]);
+                }
+                p.commit(resize(7000.), "スパン変更").unwrap();
+                assert_eq!(positions(p.model()), [offset.unwrap_or(3500.); 2]);
+                if offset.is_some() {
+                    assert!(p.commit(resize(2000.), "材外").is_err());
+                    assert_eq!(positions(p.model()), [2800.; 2]);
+                }
+                p.history(false).unwrap();
+                assert_eq!(positions(p.model()), [offset.unwrap_or(4500.); 2]);
+                p.history(true).unwrap();
+                assert_eq!(positions(p.model()), [offset.unwrap_or(3500.); 2]);
+            }
+        }
+    }
+
     #[test]
     fn 間柱の上下で梁を分割し柱検定と鉛直滑りを反映する() {
         use crate::state::Selection;

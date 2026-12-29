@@ -47,7 +47,34 @@ impl EditCommand for ReplaceAxes {
     }
 }
 
-fn rename_load_axis(model: &mut Model, old: &str, new: &str) {
+fn rename_references(model: &mut Model, old: &str, new: &str) {
+    use sepika_core::model::{AttachmentPosition, FrameConnection, GirderEnd, LayoutRule};
+    let rename = |name: &mut String| {
+        if name == old {
+            *name = new.to_owned()
+        }
+    };
+    for rule in &mut model.layout_rules {
+        if let LayoutRule::Axes { offsets_mm, .. } = rule {
+            for (name, _) in offsets_mm {
+                rename(name);
+            }
+        }
+    }
+    for connection in &mut model.frame_connections {
+        if let FrameConnection::Attachment {
+            position: AttachmentPosition::Axis(name),
+            ..
+        } = connection
+        {
+            rename(name);
+        }
+    }
+    for profile in &mut model.girder_profiles {
+        if let GirderEnd::Axis(name) = &mut profile.end {
+            rename(name);
+        }
+    }
     for pos in model
         .load_cases
         .iter_mut()
@@ -89,7 +116,7 @@ impl EditCommand for RenameAxis {
         };
         let name = std::mem::replace(&mut axis.name, self.name.clone());
         let source = std::mem::replace(&mut axis.source, AxisSource::Manual);
-        rename_load_axis(model, &name, &self.name);
+        rename_references(model, &name, &self.name);
         Box::new(RestoreAxisName {
             group: self.group,
             axis: self.axis,
@@ -126,7 +153,7 @@ impl EditCommand for RestoreAxisName {
         };
         let name = std::mem::replace(&mut axis.name, self.name.clone());
         let source = std::mem::replace(&mut axis.source, self.source);
-        rename_load_axis(model, &name, &self.name);
+        rename_references(model, &name, &self.name);
         Box::new(RestoreAxisName {
             group: self.group,
             axis: self.axis,

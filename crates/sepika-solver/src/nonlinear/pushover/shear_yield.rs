@@ -524,6 +524,7 @@ mod ratio_contract_tests {
             shear: None,
             fc: Some(24.0),
             fy: None,
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         };

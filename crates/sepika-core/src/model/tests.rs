@@ -333,6 +333,7 @@ fn test_secondary(kind: SecondaryMemberKind, id: u32, name: &str) -> SecondaryMe
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        post_distances: None,
         lateral_bracing_exclusions: None,
         id: SecondaryMemberId(id),
         kind,
@@ -514,6 +515,7 @@ fn test_shear_modulus_uses_override_standard_steel_value_or_elastic_constants() 
     let mut mat = Material {
         concrete_class: Default::default(),
         id: MaterialId(0),
+        approved_rebar: Default::default(),
         strength_factor: None,
         name: "Test".to_string(),
         category: MaterialCategory::Steel,
@@ -792,6 +794,7 @@ fn time_history_defaults_independently_for_steel_nm_end_springs() {
         fc: None,
         fy: Some(235.),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     for (shape, independent_time_history) in [
@@ -1454,6 +1457,7 @@ fn infer_free_end_for_cantilever_beam() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        post_distances: None,
         lateral_bracing_exclusions: None,
         id: SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
@@ -1541,6 +1545,7 @@ fn push_secondary_beam(model: &mut Model, nodes: [u32; 2], name: &str) {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        post_distances: None,
         lateral_bracing_exclusions: None,
         id,
         kind: SecondaryMemberKind::Beam,
@@ -1650,6 +1655,7 @@ fn infer_free_end_for_cantilever_post() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        post_distances: None,
         lateral_bracing_exclusions: None,
         id: SecondaryMemberId(0),
         kind: SecondaryMemberKind::Post,

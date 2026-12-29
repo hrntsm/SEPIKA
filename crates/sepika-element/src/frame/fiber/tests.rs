@@ -86,6 +86,7 @@ fn rounded_beam_fiber_mass_and_default_fiber_geometry_follow_independent_propert
             fc: Some(24.0),
             fy: None,
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         let mut section = shape.to_section(SectionId(0), "角丸断面".into());
@@ -621,6 +622,7 @@ pub(super) fn build_test_model(shear_mod: Option<f64>) -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1116,6 +1118,7 @@ fn test_vertical_column_rz_nonsingular() {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1639,6 +1642,7 @@ pub(super) fn rc_fiber_model() -> Model {
         sections: vec![sec],
         materials: vec![
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),
@@ -1652,6 +1656,7 @@ pub(super) fn rc_fiber_model() -> Model {
                 fy: None,
             },
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(1),

@@ -1,5 +1,5 @@
 use sepika_core::ids::ElemId;
-use sepika_core::model::{Material, MemberLoadKind, Model};
+use sepika_core::model::{MemberLoadKind, Model};
 use sepika_core::section_shape::SectionShape;
 
 use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult, DesignCtx, MemberForcesAt};
@@ -113,7 +113,7 @@ pub(super) fn include_minimum_tension(
     first: usize,
     elem: ElemId,
     check_positions: &crate::design_position::CheckPositions<'_>,
-    mat: &Material,
+    model: &Model,
     ctx: &DesignCtx,
     stations: Result<Vec<MemberForcesAt>, &str>,
 ) {
@@ -126,15 +126,12 @@ pub(super) fn include_minimum_tension(
     };
     for force in stations {
         let pos = force.pos;
-        let Some(shape) = check_positions
-            .section_at(elem, pos)
-            .and_then(|sec| sec.shape.as_ref())
-        else {
+        let Some(sec) = check_positions.section_at(elem, pos) else {
             skip_minimum_tension(rows, elem, pos, "検定位置の配筋を確認できません");
             continue;
         };
         let (actual_mm2, required_mm2, geometry_only) =
-            match crate::rc::beam_minimum_tension_area(shape, mat, ctx, &force) {
+            match crate::rc::beam_minimum_tension_area(model, sec, ctx, &force) {
                 Ok(areas) => areas,
                 Err(reason) => {
                     skip_minimum_tension(rows, elem, pos, reason);

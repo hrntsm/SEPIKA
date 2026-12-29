@@ -1,3 +1,4 @@
+use crate::editing::transform::Kind as Transform;
 use crate::editing::{Tool, attributes::Property};
 use crate::{
     gpu::Renderer,
@@ -165,6 +166,7 @@ pub struct Shell {
     drag: Option<Drag>,
     command: String,
     previous: String,
+    repeat_tool: Option<Tool>,
     history: Vec<String>,
     started: bool,
     dirty: bool,
@@ -206,6 +208,7 @@ impl Shell {
             drag: None,
             command: String::new(),
             previous: String::new(),
+            repeat_tool: None,
             history: vec!["表示例　Ctrl＋O で SEPIKA の物件（.ovika）を開けます".into()],
             started: false,
             dirty: true,
@@ -273,6 +276,7 @@ impl Shell {
                         shell.picking = None;
                         shell.command.clear();
                         shell.previous.clear();
+                        shell.repeat_tool = None;
                         if let Err(e) = crate::prefs::save(&shell.state) {
                             shell.log(format!("Warn　配置の保存に失敗しました　{e}"))
                         }
@@ -346,6 +350,18 @@ impl Shell {
         cx.notify();
     }
     fn finish_pick(&mut self, p: [f32; 2], cx: &mut Context<Self>) {
+        if let Some((view, start)) = self.editor.handle_drag.take() {
+            if (p[0] - start[0]).hypot(p[1] - start[1]) > 3.
+                && self
+                    .sheets
+                    .iter()
+                    .any(|sh| sh.rect.contains(start) && sh.rect.contains(p))
+            {
+                let result = self.draw_click(view, p);
+                self.note_build(result, cx);
+            }
+            return;
+        }
         let Some(mut drag) = self.picking.take() else {
             return;
         };
@@ -479,6 +495,34 @@ impl Shell {
                 Build::Cancel
             };
             self.run(Action::Build(cmd), cx);
+            return;
+        }
+        if a == Action::Submit
+            && self.command.is_empty()
+            && self.editor.tool.is_none()
+            && !self.state.pick_active()
+            && let Some(t) = self.repeat_tool
+        {
+            self.run(Action::Build(Build::Begin(t)), cx);
+            return;
+        }
+        let input = if self.command.is_empty() {
+            &self.previous
+        } else {
+            &self.command
+        };
+        if a == Action::Submit
+            && self.editor.tool.is_none()
+            && matches!(input.split_whitespace().next(), Some("plane" | "snap"))
+            && !self.state.pick_active()
+        {
+            let text = input.clone();
+            let result = self.cad_command(&text);
+            if result.is_ok() && !self.command.is_empty() {
+                self.repeat_tool = None;
+                self.previous = std::mem::take(&mut self.command);
+            }
+            self.note_build(result, cx);
             return;
         }
         if a == Action::Submit && self.editor.tool.is_some() {
@@ -773,6 +817,11 @@ impl Shell {
             }
             Action::Build(cmd) => {
                 let result = self.build_action(cmd, cx);
+                if result.is_ok()
+                    && let Build::Begin(t) = cmd
+                {
+                    self.repeat_tool = Some(t);
+                }
                 self.note_build(result, cx);
                 return;
             }
@@ -963,11 +1012,13 @@ impl Shell {
                     return;
                 }
                 if let Some(name) = solve_case(&cmd) {
+                    self.repeat_tool = None;
                     self.previous = cmd.clone();
                     self.solve(name.to_owned(), cx);
                     return;
                 }
                 if let Some(a) = parse(&cmd, &s.project) {
+                    self.repeat_tool = None;
                     self.previous = cmd;
                     self.run(a, cx);
                     return;
@@ -1004,6 +1055,7 @@ impl Shell {
                             | Tool::Frame(_)
                             | Tool::Materials
                             | Tool::Levels
+                            | Tool::Geometry
                             | Tool::ColumnBase
                     )
                 )
@@ -1112,6 +1164,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "fit" | "ze" | "全体表示" => Action::Fit,
         "split" => Action::Split,
         "table" => Action::Dock(Dock::Members),
+        "geometry" | "拘束" | "通り芯" => Action::Build(Build::Begin(Tool::Geometry)),
         "grid" | "表入力" | "一括編集" => Action::Build(Build::Begin(Tool::Grid)),
         "copystory" | "階複製" => Action::Build(Build::Begin(Tool::Copy)),
         "sections" | "断面リスト" => Action::Dock(Dock::Sections),
@@ -1194,9 +1247,14 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "walloffset" | "壁位置" => {
             Action::Build(Build::Begin(Tool::Attribute(Property::Alignment)))
         }
-        "move" => Action::Build(Build::Begin(Tool::Move)),
+        "move" | "移動" => Action::Build(Build::Begin(Tool::Transform(Transform::Translate))),
+        "movenode" | "節点移動" => Action::Build(Build::Begin(Tool::Move)),
+        "movei" | "i端移動" => Action::Build(Build::Begin(Tool::Transform(Transform::End(0)))),
+        "movej" | "j端移動" => Action::Build(Build::Begin(Tool::Transform(Transform::End(1)))),
+        "rotate" | "回転" => Action::Build(Build::Begin(Tool::Transform(Transform::Rotate))),
+        "copy" | "複写" => Action::Build(Build::Begin(Tool::Transform(Transform::Copy))),
+        "array" | "配列" => Action::Build(Build::Begin(Tool::Transform(Transform::Array))),
         "delete" => Action::Build(Build::Begin(Tool::Delete)),
-        "copy" => Action::Build(Build::Begin(Tool::Copy)),
         "through" => Action::Through,
         "profile" => Action::Profiles,
         "select" => Action::Pick,
@@ -1367,16 +1425,28 @@ impl Render for Shell {
                     return;
                 }
                 if shell.drag.is_none() && shell.editor.drawing() {
-                    let snap = shell
+                    if shell.editor.face_side.is_some() {
+                        return;
+                    }
+                    let hit = shell
                         .sheets
                         .iter()
                         .find(|sh| sh.rect.contains(p))
                         .and_then(|sh| {
-                            sh.snap(p)
-                                .or_else(|| sh.member_snap(&shell.state, p, shell.editor.tool?))
+                            if shell.editor.tool?.line() {
+                                sh.drawing_point(&shell.state, p, shell.editor.base_point())
+                                    .ok()
+                                    .map(|(q, m)| (q, Some(m)))
+                            } else {
+                                sh.snap(p).map(|q| (q, None))
+                            }
                         });
-                    if shell.editor.hover.map(|a| a.mm) != snap.map(|a| a.mm) {
+                    let (snap, mode) = hit.map_or((None, None), |(q, m)| (Some(q), m));
+                    if shell.editor.hover.map(|a| a.mm) != snap.map(|a| a.mm)
+                        || shell.editor.hover_mode != mode
+                    {
                         shell.editor.hover = snap;
+                        shell.editor.hover_mode = mode;
                         shell.dirty = true;
                         cx.notify()
                     }
@@ -1480,6 +1550,25 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn 部材の編集と階複製と節点移動を区別する() {
+        let p = Project::example();
+        for (key, t) in [
+            ("move", Tool::Transform(Transform::Translate)),
+            ("movenode", Tool::Move),
+            ("movei", Tool::Transform(Transform::End(0))),
+            ("movej", Tool::Transform(Transform::End(1))),
+            ("rotate", Tool::Transform(Transform::Rotate)),
+            ("copy", Tool::Transform(Transform::Copy)),
+            ("array", Tool::Transform(Transform::Array)),
+            ("copystory", Tool::Copy),
+        ] {
+            assert!(
+                parse(key, &p) == Some(Action::Build(Build::Begin(t))),
+                "{key}"
+            );
+        }
+    }
     #[test]
     fn 線形解析は省略時に固定荷重を選び明示したケース名を保持する() {
         assert_eq!(solve_case("SOLVE"), Some("DL"));

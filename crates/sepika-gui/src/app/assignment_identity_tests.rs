@@ -15,6 +15,7 @@ fn guiは除去確認キャンセルで未更新とし確認後に一undoで全�
         let command = || {
             let sm = fixture::divider(wall);
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent: if wall {
                     SecondaryParent::Wall(WallRegionId(0))
                 } else {
@@ -84,6 +85,7 @@ fn guiは境界衝突の拒否理由と未更新を表示し確認待ちにも�
     let before = app.session.core.model.clone();
     let sm = fixture::divider(false);
     assert!(!app.apply_model_edit(Box::new(PlaceSecondaryMember {
+        post_distances: None,
         parent: SecondaryParent::Floor(FloorRegionId(0)),
         kind: sm.kind,
         ends: sm.ends,
@@ -214,6 +216,7 @@ fn gui_redo拒否は理由を表示しモデル履歴と選択を維持し正常
             let valid = app.session.core.model.clone();
             let sm = fixture::divider(wall);
             assert!(!app.apply_model_edit(Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent: if wall {
                     SecondaryParent::Wall(WallRegionId(0))
                 } else {

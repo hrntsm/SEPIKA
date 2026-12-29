@@ -116,6 +116,7 @@ fn wall_post_model() -> Model {
     post_section.frame_use = Some(FrameSectionUse::Post);
     model.sections.push(post_section);
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -129,6 +130,7 @@ fn wall_post_model() -> Model {
         fy: Some(235.0),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(1),
@@ -178,6 +180,7 @@ fn wall_post_model() -> Model {
         id: SecondaryMemberId(0),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: Some([0.5, 0.5]),
+        post_distances: None,
         lateral_bracing_exclusions: None,
         kind: SecondaryMemberKind::Post,
         ends: SecondaryMemberEnds::Supported([

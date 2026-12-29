@@ -8,6 +8,7 @@ use sepika_core::section_shape::{
 
 pub(crate) fn make_material(fc: f64, grade: &str) -> Material {
     Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -88,6 +89,7 @@ pub(crate) fn make_section(shape: SectionShape) -> Section {
 /// 鉄筋の材料（材料名がグレード名、`fy` が降伏点）。
 pub(crate) fn make_rebar_material(grade: &str, fy: f64) -> Material {
     Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(1),
@@ -341,6 +343,7 @@ fn test_fc_missing_fallback() {
     let shape = rc_rect_shape(300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2);
     let sec = make_section(shape);
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -625,6 +628,85 @@ fn test_rc_column_circle_check_checked() {
         .iter()
         .any(|c| c.kind == crate::CheckKind::AxialBending));
     assert!(result.basis.contains("円形柱"), "basis={}", result.basis);
+}
+
+#[test]
+fn single_column_uses_approved_fy_only_for_directions_requiring_a_qd1_fallback() {
+    use crate::{CheckKind, QdMethod, SectionComparison, SeismicQd};
+
+    let mat = make_material(24., "Fc24");
+    let forces = MemberForcesAt {
+        pos: 0.,
+        n: Some(-100_000.),
+        qy: Some(1_000_000.),
+        qz: Some(800_000.),
+        mx: Some(0.),
+        my: Some(0.),
+        mz: Some(1e9),
+    };
+    let shear = |result: &crate::CheckResult| {
+        result
+            .components
+            .iter()
+            .find_map(|c| match &c.section.as_ref()?.comparison {
+                SectionComparison::RcShear { demand_n, .. } => Some(*demand_n),
+                _ => None,
+            })
+    };
+    for shape in [rc_column_rect_shape(), rc_column_circle_shape()] {
+        let sec = make_section(shape);
+        let mut ctx = ctx_column(LoadTerm::Short);
+        ctx.rc_damage_control = false;
+        ctx.seismic_qd = Some(SeismicQd {
+            long_at: vec![(0., [Some(0.); 6])],
+            n_factor: 1.5,
+            n_mechanism: 1.,
+            q_simple: None,
+            clear_length: 3000.,
+            method: QdMethod::Min,
+        });
+        let mut main = make_rebar_material("USD685B", 685.);
+        main.approved_rebar.short_term_n_mm2 = Some(685.);
+        main.fy = None;
+        ctx.rebar_material = Some(main);
+        for method in [QdMethod::Qd1, QdMethod::Min] {
+            ctx.seismic_qd.as_mut().unwrap().method = method;
+            let row = RcDesign.check(&forces, &sec, &mat, &ctx);
+            assert!(
+                matches!(&row, CheckOutcome::Skipped { reason }
+                if reason.contains("Qy方向") && reason.contains("Qz方向") && reason.contains("降伏強度 Fy")),
+                "{row:?}"
+            );
+            let rows: Vec<_> = RcDesign.check_outcomes(&forces, &sec, &mat, &ctx).collect();
+            assert!(rows.iter().any(|row| matches!(row, CheckOutcome::Skipped { reason } if reason.contains("降伏強度 Fy"))), "{rows:?}");
+            assert!(rows.iter().any(|row| matches!(row, CheckOutcome::Checked(r)
+                if shear(r).is_none() && r.components.iter().any(|c| c.kind == CheckKind::AxialBending && c.ratio > 1.))), "{rows:?}");
+        }
+
+        ctx.seismic_qd.as_mut().unwrap().method = QdMethod::Qd2;
+        let qd2 = RcDesign.check(&forces, &sec, &mat, &ctx).unwrap_checked();
+        assert_eq!(shear(&qd2), Some([Some(1_500_000.), Some(1_200_000.)]));
+
+        ctx.seismic_qd.as_mut().unwrap().method = QdMethod::Min;
+        ctx.column_sum_my = Some(ColumnMechanism {
+            qy: Ok(Some(3e9)),
+            qz: Ok(None),
+            girder_yield_holds: [None, None],
+            excluded_girder_axes: [false; 2],
+        });
+        let rows: Vec<_> = RcDesign.check_outcomes(&forces, &sec, &mat, &ctx).collect();
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row, CheckOutcome::Skipped { reason }
+            if reason.contains("Qz方向") && !reason.contains("Qy方向"))),
+            "{rows:?}"
+        );
+        assert!(rows.iter().any(|row| matches!(row, CheckOutcome::Checked(r) if shear(r) == Some([Some(1_000_000.), None]))), "{rows:?}");
+
+        ctx.column_sum_my.as_mut().unwrap().qz = Ok(Some(180e6));
+        let explicit = RcDesign.check(&forces, &sec, &mat, &ctx).unwrap_checked();
+        assert_eq!(shear(&explicit), Some([Some(1_000_000.), Some(60_000.)]));
+    }
 }
 
 #[test]
@@ -1198,6 +1280,37 @@ mod rc_gravity_contract_tests {
             crate::rc::beam_end_yield_nmm(&model, &model.elements[0]).unwrap();
         assert_eq!(top_i, top_j);
         assert!((bottom_i / bottom_j - 2. / 3.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn attached_girder_yield_uses_registered_fy_independently_of_approved_limits() {
+        use crate::rc::attached::{end_yield, AttachedSection, Strip};
+
+        let (mut model, _) = rc_girder_fixture();
+        let mut wall = AttachedSection::default();
+        wall.strips.push(Strip {
+            plane: 0,
+            start_mm: 300.,
+            end_mm: 600.,
+            thickness_mm: 150.,
+            longitudinal: Some(0.002),
+            transverse: Some(0.002),
+            long_ft: Some(195.),
+            short_ft: Some(345.),
+            shear_ft: Some(345.),
+        });
+        let moments = |model: &Model| end_yield(model, &model.sections[0], &wall, 0, 0.);
+        let standard = moments(&model).unwrap();
+        let main = &mut model.materials[1];
+        main.name = "USD685B".into();
+        main.approved_rebar.short_term_n_mm2 = Some(685.);
+        main.fy = Some(345.);
+        assert_eq!(moments(&model).unwrap(), standard);
+        model.materials[1].fy = Some(685.);
+        let registered = moments(&model).unwrap();
+        assert!(registered[0] > standard[0] || registered[1] > standard[1]);
+        model.materials[1].fy = None;
+        assert!(moments(&model).is_err());
     }
 
     #[test]

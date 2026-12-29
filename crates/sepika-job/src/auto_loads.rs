@@ -633,6 +633,7 @@ mod tests {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         let shapes = [
@@ -717,6 +718,7 @@ mod tests {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         let section_id = SectionId(model.sections.len() as u32);
@@ -1090,6 +1092,7 @@ mod tests {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         model.sections[0].material = Some(MaterialId(0));
@@ -1198,6 +1201,7 @@ mod tests {
             ..Default::default()
         };
         model.materials.push(Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1244,6 +1248,7 @@ mod tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             id: SecondaryMemberId(0),
             kind: sepika_core::model::SecondaryMemberKind::Beam,
@@ -1512,6 +1517,7 @@ mod cascade_tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(4),
             kind: SecondaryMemberKind::Beam,
@@ -1532,6 +1538,7 @@ mod cascade_tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(6),
             kind: SecondaryMemberKind::Beam,
@@ -1586,6 +1593,7 @@ mod cascade_tests {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         }];
         let mut sections = vec![Section {

@@ -13,6 +13,7 @@ pub fn steel_post_model() -> Model {
         fc: None,
         fy: Some(235.0),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     let mut sec = SectionShape::SteelBox {
@@ -89,6 +90,7 @@ pub fn steel_post_model() -> Model {
         section: Some(SectionId(0)),
         name: "間柱P1".into(),
         gravity_end_shares: Some([1.0, 0.0]),
+        post_distances: None,
         lateral_bracing_exclusions: None,
         ..Default::default()
     };

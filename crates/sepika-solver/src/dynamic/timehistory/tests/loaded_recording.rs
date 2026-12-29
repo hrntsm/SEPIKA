@@ -43,6 +43,7 @@ fn model(rotated: bool, kind: ElementKind) -> Model {
             shear: Some(80000.),
             fc: None,
             fy: Some(1e8),
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         }],

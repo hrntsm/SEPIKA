@@ -40,6 +40,7 @@
 
 mod links;
 mod placement;
+mod profiles;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -448,11 +449,13 @@ pub struct CopyModes {
     pub secondary: CopyMode,
 }
 
+#[derive(Clone)]
 pub struct StoryTransfer {
     from: StoryId,
     to: Vec<StoryId>,
     modes: CopyModes,
     members: Option<HashSet<ElemId>>,
+    held: HashSet<ElemId>,
     legacy: bool,
     placement: bool,
 }
@@ -504,6 +507,7 @@ impl StoryTransfer {
             to,
             modes,
             members: None,
+            held: HashSet::new(),
             legacy: false,
             placement: false,
         }
@@ -518,7 +522,7 @@ impl StoryTransfer {
         self
     }
     fn includes(&self, id: ElemId) -> bool {
-        self.members.as_ref().is_none_or(|ids| ids.contains(&id))
+        !self.held.contains(&id) && self.members.as_ref().is_none_or(|ids| ids.contains(&id))
     }
 
     /// 複製を試したときの結果を、モデルを変えずに求める（ダイアログの事前表示用）。
@@ -585,7 +589,7 @@ impl StoryTransfer {
         }
         model.validate_section_uses().map_err(|e| e.to_string())?;
         let mut probe = model.clone();
-        let report = copy_into(&mut probe, self);
+        let report = copy_into(model, &mut probe, self);
         if let Some(reason) = report.rejection {
             return Err(reason);
         }
@@ -816,20 +820,30 @@ impl Ctx {
 }
 
 /// 複製の本体。
-fn copy_into(model: &mut Model, cmd: &StoryTransfer) -> CopyStoryReport {
+fn copy_into(before: &Model, model: &mut Model, cmd: &StoryTransfer) -> CopyStoryReport {
     let mut report = CopyStoryReport::default();
+    let mut held = HashMap::new();
     if cmd.placement {
-        if let Err(reason) = placement::build(model, cmd, &mut report) {
+        if let Err(reason) = placement::build(model, cmd, &mut report, &mut held) {
             report.rejection = Some(reason);
             return report;
         }
     }
     let ctx = Ctx::build(model);
+    let mut transfer = cmd.clone();
     for &to in &cmd.to {
         if to == cmd.from {
             continue;
         }
-        copy_one(model, &ctx, cmd, to, &mut report);
+        transfer.held = held.remove(&to).unwrap_or_default();
+        copy_one(model, &ctx, &transfer, to, &mut report);
+        if report.rejection.is_some() {
+            break;
+        }
+        if let Err(reason) = profiles::copy_new(before, model, &ctx, &transfer, to, &mut report) {
+            report.rejection = Some(reason);
+            break;
+        }
     }
     report.mismatched_sections.sort();
     report.mismatched_sections.dedup();
@@ -2098,7 +2112,7 @@ fn copy_secondary(
         .cloned()
         .collect();
     let mut mapped: HashMap<SectionId, SectionId> = HashMap::new();
-    for sm in src {
+    for mut sm in src {
         let nodes = secondary_nodes(model, &sm);
         if nodes.is_none() && !cmd.placement {
             report.skipped += 1;
@@ -2160,7 +2174,7 @@ fn copy_secondary(
             continue;
         }
         let (id, ends) = if let Some(supports) = &supports {
-            let Some(ends) = supports.ends(sm.ends) else {
+            let Some(ends) = supports.ends(sm.ends, &mut sm.post_distances) else {
                 report.detail(
                     to,
                     None,
@@ -2210,6 +2224,7 @@ fn copy_secondary(
             end_offsets_mm: sm.end_offsets_mm,
             gravity_end_shares: sm.gravity_end_shares,
             lateral_bracing_exclusions: sm.lateral_bracing_exclusions,
+            post_distances: sm.post_distances,
             kind: sm.kind,
             ends,
             section,

@@ -179,6 +179,24 @@ impl SectionCheck {
     }
 }
 impl crate::CheckResult {
+    pub(crate) fn uses_qd1(&self) -> bool {
+        self.components
+            .iter()
+            .filter_map(|c| c.section.as_ref())
+            .any(|s| {
+                let SectionComparison::RcShear {
+                    demand_n, method, ..
+                } = &s.comparison
+                else {
+                    return false;
+                };
+                demand_n
+                    .iter()
+                    .zip(method)
+                    .any(|(q, m)| q.is_some() && matches!(m, Some(QdMethod::Qd1 | QdMethod::Min)))
+            })
+    }
+
     pub(crate) fn set_cut_side(&mut self, side: CutSide) {
         for check in self
             .components

@@ -54,6 +54,15 @@ impl Controls<'_, '_> {
                 p = p.child(categories()).child(bold("物件材料"));
                 for v in m.materials.iter().filter(|v| v.category == f.category) {
                     p = p.child(tip(materials::summary(v)));
+                    if v.supports_approved_rebar_input() {
+                        p = p.child(choice("指定書の基準強度を変更", C::ApprovedRebar(v.id)));
+                        if f.choice == C::ApprovedRebar(v.id) {
+                            p = p.child(tip(
+                                "長期用F,短期用F [N/mm²] の順に入力。空欄にした値は消去します。"
+                                    .into(),
+                            ));
+                        }
+                    }
                     if !f.users.iter().any(|u| u.name == v.name) {
                         p = p.child(btn("ユーザー標準に保存", P::Save(v.id), false));
                     }
@@ -87,6 +96,9 @@ impl Controls<'_, '_> {
                     .child(choice("物件固有の材料を入力", C::Custom));
                 if f.choice == C::Custom {
                     p=p.child(tip("材料名,E,ν,ρ,強度 を入力\nρ は t/m³、E と Fc または fy は N/mm²。コンクリートは普通。規格外の名称は検定対象外になる場合があります。".into()));
+                    if f.category == Category::Rebar {
+                        p = p.child(tip("USD590系・USD685系の主筋は fy の後に ,長期用F,短期用F を追加。指定書の基準強度 [N/mm²] を確認してください。空欄は未指定です。".into()));
+                    }
                 }
             }
             Page::Rules => {
