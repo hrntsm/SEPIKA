@@ -26,17 +26,30 @@ pub struct SteelStoryCheck {
     pub lateral_bracing: Option<bool>,
     pub collapse_without_fd: Option<bool>,
     pub basis: String,
+    #[serde(default)]
+    pub bounds: super::steel_range::SteelReview,
 }
 
 pub fn steel_frame(frame: FrameType) -> bool {
     matches!(frame, FrameType::SteelFrame | FrameType::SteelBrace)
 }
 
-pub(super) fn reviewed(model: &Model, steel_checks: Option<&SteelDsChecks>) -> bool {
+pub(super) fn reviewed(
+    model: &Model,
+    steel_checks: Option<&SteelDsChecks>,
+    noncollapsed: &[super::holding_ds::NoncollapsedStoryDs],
+) -> bool {
     steel_checks.is_some_and(|checks| {
         let scopes = story_scopes(model);
         !scopes.is_empty()
             && scopes.iter().all(|(layer, scope)| {
+                if let Some(range) = noncollapsed
+                    .iter()
+                    .find(|row| row.layer == *layer)
+                    .and_then(|row| row.steel_range.as_ref())
+                {
+                    return range.holds.is_empty();
+                }
                 checks.get(layer).is_some_and(|check| {
                     !check.pending(scope.braced)
                         && (check.mechanism_clear != Some(true)
@@ -137,6 +150,8 @@ impl SteelJoints<'_> {
         &self,
         column: &ElementData,
         check: &SteelStoryCheck,
+        uniform_joints: &mut bool,
+        mixed_base: &mut bool,
     ) -> Result<MemberRank, String> {
         let original = self.raw(column)?;
         let clear = check.mechanism_clear == Some(true);
@@ -166,6 +181,7 @@ impl SteelJoints<'_> {
                         return Err(format!("S柱脚の接続部材 ID {} はRC側の降伏・脆性破壊または記録不足のため、種別の個別確認が必要です", member.id.0));
                     }
                     rc_base = true;
+                    *mixed_base = true;
                 }
             }
             if rc_base && !self.at_node(node).any(|m| is_steel_girder(self.model, m)) {
@@ -195,6 +211,7 @@ impl SteelJoints<'_> {
                     ));
                 }
                 let rank = self.raw(member)?;
+                *uniform_joints &= rank == original;
                 // 非ヒンジ柱自身の断面種別を、接続梁による置換後に再び混ぜない。
                 if !is_beam && check.non_hinge(member.id) {
                     continue;
@@ -286,6 +303,9 @@ pub(super) struct SteelGroup {
     pub group: GroupType,
     pub pending: bool,
     pub columns: Vec<(ElemId, MemberRank)>,
+    pub uniform_joints: bool,
+    pub has_fd: bool,
+    pub mixed_base: bool,
     pub details: Vec<String>,
 }
 
@@ -302,12 +322,15 @@ impl SteelJoints<'_> {
         let mut fd = Vec::new();
         let mut details = Vec::new();
         let floor = layer + 1;
+        let mut uniform_joints = true;
+        let mut mixed_base = false;
         for &id in frame_ids {
             let member = self.model.element(id).ok_or("柱梁部材がありません")?;
             let raw = self.raw(member)?;
             let rank = match MemberKind::try_of_element(member, self.model)? {
                 MemberKind::Column => {
-                    let rank = self.column_rank(member, check)?;
+                    let rank =
+                        self.column_rank(member, check, &mut uniform_joints, &mut mixed_base)?;
                     let kind = if check.non_hinge(id) {
                         "非ヒンジ柱"
                     } else {
@@ -363,19 +386,18 @@ impl SteelJoints<'_> {
         };
         let pending =
             check.pending(braced) || !fd.is_empty() && check.collapse_without_fd.is_none();
-        let status = if pending {
-            "確認不足・採用保留"
-        } else {
-            "確認入力あり"
-        };
+
         details.push(format!(
-            "層{floor} 柱梁群候補 {group:?}、{status}、根拠 {}",
+            "層{floor} 柱梁群候補 {group:?}、根拠 {}",
             check.basis
         ));
         Ok(SteelGroup {
             group,
             pending,
             columns,
+            uniform_joints,
+            mixed_base,
+            has_fd: !fd.is_empty(),
             details,
         })
     }
@@ -413,8 +435,36 @@ mod tests {
     }
 
     #[test]
+    fn 全柱梁が同種なら崩壊形を入力せずに群を判定し境界の検討は独立に残す() {
+        use super::super::steel_range::SteelRange;
+        let mut check = SteelStoryCheck {
+            frame_connections: Some(true),
+            lateral_bracing: Some(true),
+            basis: "接合・補剛確認済み".into(),
+            ..Default::default()
+        };
+        let judge = |check: &SteelStoryCheck| {
+            let steel = run([FA; 3], check).unwrap();
+            assert!(steel.uniform_joints);
+            SteelRange::evaluate(&steel, &[], check, Err("筋かいなし".into()), 0.25, false).unwrap()
+        };
+        let result = judge(&check);
+        assert_eq!(result.frames, [GroupType::A]);
+        assert_eq!(result.table_ds, [0.25]);
+        assert!(result.holds.iter().any(|r| r.contains("柱脚")));
+        check.bounds.base = true;
+        check.bounds.resistance = true;
+        check.bounds.cold_formed = true;
+        check.bounds.basis = "該当条件を別途照査済み".into();
+        assert!(judge(&check).holds.is_empty());
+        check.frame_connections = Some(false);
+        assert_eq!(judge(&check).table_ds, [0.40]);
+        assert!(!run([FA, FA, FB], &check).unwrap().uniform_joints);
+    }
+
+    #[test]
     fn 別途解析に元の崩壊形や適合確認を引き継がない() {
-        let old = SteelStoryCheck {
+        let mut old = SteelStoryCheck {
             mechanism_clear: Some(true),
             frame_connections: Some(true),
             lateral_bracing: Some(false),
@@ -422,6 +472,7 @@ mod tests {
             basis: "元架構".into(),
             ..Default::default()
         };
+        old.bounds.story_min_n = 2_000_000;
         let trial = old.for_separate_analysis();
         assert!(trial.failed(true));
         assert!(trial.pending(true));

@@ -16,6 +16,7 @@ pub fn adoption_reasons(
     wall_failure_run: Option<&PushoverResult>,
     first_collapse_ds: bool,
     steel_checks: Option<&SteelDsChecks>,
+    noncollapsed: &[super::holding_ds::NoncollapsedStoryDs],
 ) -> Vec<String> {
     let wall_failure_run = wall_failure_run.filter(|run| run.rc_wall_shear_break().is_some());
     let mut reasons = Vec::new();
@@ -77,6 +78,7 @@ pub fn adoption_reasons(
         wall_failure_run,
         first_collapse_ds,
         steel_checks,
+        noncollapsed,
     ) {
         reasons.push(reason);
     }
@@ -90,6 +92,7 @@ fn ds_conditions(
     wall_failure_run: Option<&PushoverResult>,
     first_collapse_ds: bool,
     steel_checks: Option<&SteelDsChecks>,
+    noncollapsed: &[super::holding_ds::NoncollapsedStoryDs],
 ) -> Option<String> {
     let members: Vec<_> = model
         .elements
@@ -164,7 +167,7 @@ fn ds_conditions(
                 && member_structure_kind(model, e) == StructureKind::S
         })
         .collect();
-    let steel_reviewed = reviewed(model, steel_checks);
+    let steel_reviewed = reviewed(model, steel_checks, noncollapsed);
     if !steel_reviewed && !steel_columns.is_empty() {
         reasons.push("S造の柱梁群は崩壊形・非ヒンジ柱・接合部・横補剛と根拠が未確認です。FD柱・梁がある場合は除去時の局部崩壊も確認してください。".into());
     }

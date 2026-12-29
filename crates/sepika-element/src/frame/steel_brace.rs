@@ -34,6 +34,32 @@ fn compression_ratio(lambda_b: f64) -> f64 {
     }
 }
 
+/// 増分解析の実材軸（i→j）と軸力の限界値の正の大きさ [N]。
+pub struct BraceLimits {
+    pub axis: [f64; 3],
+    pub tension_n: f64,
+    pub compression_n: f64,
+}
+
+/// 材料強度で組み立てた通常の鋼ブレースのみを対象とする。
+pub fn incremental_brace_limits(elem: &ElementData, model: &Model) -> Result<BraceLimits, String> {
+    if elem.kind != sepika_core::model::ElementKind::Brace {
+        return Err("通常の筋かい以外の軸耐力は未対応です".into());
+    }
+    let b = SteelBrace::try_new(
+        elem,
+        model,
+        StrengthBasis::MaterialStrength,
+        AnalysisKind::Incremental,
+    )?
+    .ok_or("鋼以外の筋かいです")?;
+    Ok(BraceLimits {
+        axis: b.truss.axis.rot[0],
+        tension_n: b.tension_n,
+        compression_n: b.compression_n,
+    })
+}
+
 impl SteelBrace {
     pub(crate) fn applies(elem: &ElementData, model: &Model, kind: AnalysisKind) -> bool {
         kind == AnalysisKind::Incremental

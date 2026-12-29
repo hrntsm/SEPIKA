@@ -11,7 +11,8 @@ use super::holding_members::{
     holding_group_for_member, holding_rank_members, rank_new_rc_beam, rc_rank_clear_span,
     rc_rank_hold, rc_wall_ds_geometry,
 };
-use super::steel_ds::{steel_frame, SteelDsChecks, SteelJoints};
+use super::steel_ds::{steel_frame, SteelDsChecks, SteelGroup, SteelJoints};
+use super::steel_range::SteelRange;
 use super::width_thickness::{s_member_rank_by_kihon, steel_member_use_of};
 use crate::ultimate::RcBondAdoption;
 use sepika_core::diagnostic::Diagnostic;
@@ -68,6 +69,8 @@ pub struct DsGroupRecord {
     pub candidate: Result<(MemberRank, f64), String>,
     pub state: DsCandidateState,
     pub noncollapsed: bool,
+    #[serde(default)]
+    pub steel_range: Option<SteelRange>,
 }
 
 /// 別途解析の試算。確認耐力の合否や設計採用を表さない。
@@ -108,6 +111,8 @@ pub struct NoncollapsedStoryDs {
     pub sign: sepika_solver::nonlinear::pushover::PushoverSign,
     /// その階の部材種別や負担率が確定できない場合は理由を返す。
     pub design: Result<StoryDsDemand, String>,
+    #[serde(default)]
+    pub steel_range: Option<SteelRange>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -124,6 +129,9 @@ impl NoncollapsedStoryDs {
     /// Dsを算定した場合の注意。形状係数の不足によるQun未算定とは独立して扱う。
     pub fn caution(&self) -> Option<Diagnostic> {
         self.design.as_ref().ok()?;
+        if self.steel_range.is_some() {
+            return None;
+        }
         let mut d = Diagnostic::warning("D07038", NONCOLLAPSED_CAUTION)
             .at(format!("第{}層", self.layer + 1));
         d.step = Some(self.step);
@@ -404,8 +412,7 @@ struct StoryMembers {
     ids: Vec<(ElemId, Option<ForceGroup>)>,
     ranks: Vec<MemberRank>,
     steel_ids: Vec<ElemId>,
-    steel_group: Option<GroupType>,
-    steel_pending: bool,
+    steel_group: Option<SteelGroup>,
     rank_error: Option<String>,
     frame: Vec<(u8, f64)>,
     walls: Vec<(u8, f64)>,
@@ -1065,18 +1072,16 @@ impl DsInput<'_> {
                     &capacities_by_member,
                     check,
                 ) {
-                    Ok(result) => {
-                        steel_pending |= result.pending;
-                        story.steel_pending = result.pending;
-                        story.steel_group = Some(result.group);
-                        corrected.extend(result.columns);
+                    Ok(mut result) => {
+                        corrected.extend(result.columns.iter().copied());
                         story.ranks.extend(
                             story
                                 .steel_ids
                                 .iter()
                                 .map(|id| corrected.get(id).copied().unwrap_or(raw[id])),
                         );
-                        steel_details.extend(result.details);
+                        steel_details.extend(std::mem::take(&mut result.details));
+                        story.steel_group = Some(result);
                     }
                     Err(reason) => story.rank_error = Some(reason),
                 }
@@ -1109,15 +1114,51 @@ impl DsInput<'_> {
                 let noncollapsed = include_noncollapsed && !above_ground_indices.contains(&i);
                 let bond_pending = !members.bond_pending.is_empty();
                 let mut kinds = None;
+                let mut steel_range = None;
                 let candidate = members.rank(self.manual_rank).and_then(|rank| {
                     if noncollapsed && bond_pending {
                         return Err(members.bond_pending.join("\n"));
                     }
                     let force = layer_forces[i].as_ref().map_err(Clone::clone)?;
                     self.story_ds(&ds_response.cuts[i], members, rank, force, noncollapsed)
-                        .map(|(ds, frame, wall)| {
+                        .and_then(|(ds, frame, wall)| {
                             kinds = Some((frame, wall));
-                            (rank, ds)
+                            if let Some(steel) =
+                                members.steel_group.as_ref().filter(|_| noncollapsed)
+                            {
+                                let cut = &ds_response.cuts[i];
+                                if cut.forces.iter().any(|f| f.group == ForceGroup::Wall)
+                                    || members.walls.len()
+                                        != cut
+                                            .forces
+                                            .iter()
+                                            .filter(|f| f.group == ForceGroup::Brace)
+                                            .count()
+                                {
+                                    return Err(
+                                        "S造非崩壊階の壁または筋かいと層切断面が一致しません"
+                                            .into(),
+                                    );
+                                }
+                                let unspecified = Default::default();
+                                let check = self
+                                    .steel_checks
+                                    .and_then(|all| all.get(&i))
+                                    .unwrap_or(&unspecified);
+                                let range = SteelRange::evaluate(
+                                    steel,
+                                    &members.walls,
+                                    check,
+                                    cut.brace_bounds(self.model, view_dir, sign),
+                                    ds,
+                                    ds_point.verified_story_capacity || ds_point.through_bar_bond,
+                                )?;
+                                let selected =
+                                    range.selected().ok_or("該当するDs表値がありません")?;
+                                steel_range = Some(range);
+                                return Ok((rank, selected));
+                            }
+                            Ok((rank, ds))
                         })
                 });
                 let prescribed_wall = self.prescribed_wall_group(i, members);
@@ -1137,6 +1178,16 @@ impl DsInput<'_> {
                 } else {
                     None
                 };
+                let pending = steel_range.as_ref().map_or_else(
+                    || {
+                        members
+                            .steel_group
+                            .as_ref()
+                            .is_some_and(|group| group.pending)
+                    },
+                    |range| !range.holds.is_empty(),
+                );
+                steel_pending |= pending;
                 groups.push(DsGroupRecord {
                     layer: i,
                     members: members.ids.clone(),
@@ -1152,7 +1203,13 @@ impl DsInput<'_> {
                         DsCandidateState::Unavailable
                     } else if bond_pending {
                         DsCandidateState::Held(members.bond_pending.clone())
-                    } else if members.steel_pending {
+                    } else if let Some(range) = &steel_range {
+                        if pending {
+                            DsCandidateState::Held(range.holds.clone())
+                        } else {
+                            DsCandidateState::Candidate
+                        }
+                    } else if pending {
                         DsCandidateState::Held(vec![
                             "鉄骨の崩壊形・接合部・横補剛などの確認が未完了です".into(),
                         ])
@@ -1160,6 +1217,7 @@ impl DsInput<'_> {
                         DsCandidateState::Candidate
                     },
                     noncollapsed,
+                    steel_range,
                 });
                 StoryDs {
                     beta_u: layer_forces[i]
@@ -1234,8 +1292,8 @@ impl DsInput<'_> {
                         || check.collapse_without_fd == Some(true)
                 }) {
             GroupType::D
-        } else if let Some(group) = members.steel_group {
-            group
+        } else if let Some(group) = &members.steel_group {
+            group.group
         } else if self.manual_rank.is_none() {
             member_group(&members.frame).ok_or_else(|| {
                 let frame_present = cut.forces.iter().any(|force| {
@@ -1382,6 +1440,7 @@ mod tests {
                 candidate: Ok((MemberRank::FA, 0.4)),
                 state: DsCandidateState::Candidate,
                 noncollapsed: false,
+                steel_range: None,
             }],
             stories: vec![StoryDs {
                 beta_u: Ok(0.62),

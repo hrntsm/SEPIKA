@@ -785,7 +785,8 @@ impl App {
             })
             .collect();
         details.extend(wall_failure_ds);
-        let mut reasons = self.holding_reasons(&report.column_unavailable);
+        let mut reasons =
+            self.holding_reasons(&report.column_unavailable, &report.output.noncollapsed);
         if report.output.adoption_held && reasons.is_empty() {
             reasons.push("S造の柱梁群に未確認事項があるため、Dsの設計採用を保留します。".into());
         }
@@ -798,7 +799,11 @@ impl App {
         }
     }
 
-    pub(crate) fn holding_reasons(&self, column_unavailable: &[String]) -> Vec<String> {
+    pub(crate) fn holding_reasons(
+        &self,
+        column_unavailable: &[String],
+        noncollapsed: &[NoncollapsedStoryDs],
+    ) -> Vec<String> {
         let mut reasons = HoldingModel::new(&self.core.model).adoption_reasons(
             self.core.scoped.pushover_view_dir,
             self.current_rc_wall_failure_run(),
@@ -806,6 +811,7 @@ impl App {
             self.selected_holding_ds_adoption()
                 .filter(|s| self.core.design_rank_auto && self.holding_evaluation_is_current(s))
                 .map(|s| &s.steel_checks),
+            noncollapsed,
         );
         reasons.extend_from_slice(column_unavailable);
         reasons
@@ -970,7 +976,12 @@ impl App {
         candidate.map_err(|reason| {
             if report.output.adoption_held {
                 std::iter::once(reason)
-                    .chain(self.holding_reasons(&report.column_unavailable))
+                    .chain(
+                        self.holding_reasons(
+                            &report.column_unavailable,
+                            &report.output.noncollapsed,
+                        ),
+                    )
                     .collect::<Vec<_>>()
                     .join("\n")
             } else {
@@ -2174,7 +2185,7 @@ mod tests {
         assert!(ids.contains(&ElemId(5)));
         let mut app = App::default();
         app.core.model = model;
-        let reasons = app.holding_reasons(&[]).join("\n");
+        let reasons = app.holding_reasons(&[], &[]).join("\n");
         assert!(!reasons.contains("RC部材 ID 2:"), "{reasons}");
         assert!(!reasons.contains("RC部材 ID 3:"), "{reasons}");
         assert!(reasons.contains("RC部材 ID 5:"), "{reasons}");

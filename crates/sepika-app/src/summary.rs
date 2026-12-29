@@ -38,6 +38,54 @@ pub fn eccentricity_warning<'a>(
     Some(format!("Warn　偏心率 Re　{causes}立体解析のうち、EX時のX方向力とEY時のY方向力を使って算定しました。直交方向力によるねじりの影響でRe・Fesや必要保有水平耐力を過小評価するおそれがあります。"))
 }
 
+pub(crate) fn steel_range_description(
+    range: &sepika_design_jp::secondary::steel_range::SteelRange,
+) -> String {
+    let Some(ds) = range.selected() else {
+        return "Ds表値なし（算定不能）".into();
+    };
+    let mode = if range.unique() {
+        "表値が一意"
+    } else {
+        "安全側の最大値"
+    };
+    let state = if range.holds.is_empty() {
+        "条件確認済み".to_owned()
+    } else {
+        format!("設計採用保留（{}）", range.holds.join("、"))
+    };
+    let braces = if range.limits.is_none() && range.beta_max == 0. {
+        "筋かいなし".into()
+    } else {
+        format!("筋かい群 {:?}", range.braces)
+    };
+    let mut text = format!(
+        "初回の表値 {:.2}。柱梁群 {:?}、{braces}、βuの検討範囲 {:.6}～{:.6}、表値 {:?}。{mode} Ds={ds:.2}。{state}",
+        range.observed_ds,range.frames,range.beta_min,range.beta_max,range.table_ds
+    );
+    let b = &range.review;
+    if let Some(limits) = range.limits {
+        text.push_str(&format!(
+            "。筋かい水平耐力上限は軸力反転なしで {:.3} kN、反転を含めて {:.3} kN",
+            force_kn(limits.directional_n),
+            force_kn(limits.either_sign_n)
+        ));
+        if b.story_min_n > 0 || b.story_max_n > 0 || b.brace_min_n > 0 {
+            text.push_str(&format!(
+                "。層耐力下限 {} N、上限 {} N、筋かい下限 {} N（0は未指定）。軸力反転なしの確認 {}",
+                b.story_min_n,
+                b.story_max_n,
+                b.brace_min_n,
+                if b.no_reversal { "あり" } else { "なし" }
+            ));
+        }
+    }
+    if !b.basis.trim().is_empty() {
+        text.push_str(&format!("。確認根拠　{}", b.basis));
+    }
+    text
+}
+
 pub(crate) fn noncollapsed_description(story: &NoncollapsedStoryDs) -> String {
     let value = match &story.design {
         Ok(demand) => {
@@ -45,7 +93,15 @@ pub(crate) fn noncollapsed_description(story: &NoncollapsedStoryDs) -> String {
                 Ok(n) => format!("Qun={:.3} kN", force_kn(*n)),
                 Err(reason) => format!("Qun未算定（{reason}）"),
             };
-            format!("βu={:.6}、設計用Ds={:.3}、{qun}", demand.beta_u, demand.ds)
+            if let Some(range) = &story.steel_range {
+                format!(
+                    "初回βu={:.6}、{}。{qun}",
+                    demand.beta_u,
+                    steel_range_description(range)
+                )
+            } else {
+                format!("βu={:.6}、設計用Ds={:.3}、{qun}", demand.beta_u, demand.ds)
+            }
         }
         Err(reason) => format!("設計用Ds未算定（{reason}）"),
     };
@@ -540,7 +596,7 @@ pub fn build_report_csv(app: &App) -> String {
     for line in &shortfalls {
         out.push_str(&format!("保有水平耐力の比較,{}\n", csv_cell(&line.message)));
     }
-    let holding_reasons = app.holding_reasons(&[]);
+    let holding_reasons = app.holding_reasons(&[], &report.noncollapsed);
     if !holding_reasons.is_empty() {
         let label = if has_noncollapsed_ds || !shortfalls.is_empty() {
             "建物全体の合否"

@@ -14,6 +14,7 @@ pub(crate) mod section_lookup;
 pub(crate) mod shear;
 pub(crate) mod shear_capacity;
 pub(crate) mod steel_brace;
+pub use steel_brace::{incremental_brace_limits, BraceLimits};
 pub(crate) mod steel_concentrated;
 pub mod steel_shear;
 pub mod steel_yield;

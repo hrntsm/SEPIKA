@@ -613,6 +613,7 @@ impl HoldingDemand<'_> {
                     direction: view_dir,
                     sign,
                     run_id: ds_point.run_id.clone(),
+                    steel_range: evaluated.groups[i].steel_range.clone(),
                     design,
                 });
             }

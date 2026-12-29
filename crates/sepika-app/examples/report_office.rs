@@ -593,6 +593,45 @@ pub(crate) fn prepare_office(app: &mut App) -> Result<(), String> {
     check(app)
 }
 
+#[test]
+fn 青葉の二階は圧縮側の上限と軸力反転を含む上限を分ける() {
+    use sepika_solver::nonlinear::pushover::story_response::{CutForce, ForceGroup, StoryCut};
+    let model = office().unwrap();
+    let cut = StoryCut {
+        layer: 1,
+        elevation_mm: 5000.,
+        external_n: 0.,
+        reference_n: 0.,
+        support_n: 0.,
+        tolerance_n: 1.,
+        unavailable: None,
+        forces: model
+            .elements
+            .iter()
+            .filter(|e| e.kind == ElementKind::Brace)
+            .map(|e| CutForce {
+                elem: e.id,
+                group: ForceGroup::Brace,
+                force_n: 0.,
+            })
+            .collect(),
+    };
+    assert_eq!(cut.forces.len(), 6);
+    let positive = cut
+        .brace_bounds(&model, SeismicDir::Y, PushoverSign::Positive)
+        .unwrap();
+    let negative = cut
+        .brace_bounds(&model, SeismicDir::Y, PushoverSign::Negative)
+        .unwrap();
+    assert!((positive.directional_n - 514_893.).abs() < 1.);
+    assert!((negative.directional_n - 3_187_744.).abs() < 1.);
+    assert_eq!(positive.either_sign_n, negative.directional_n);
+    for sign in [PushoverSign::Positive, PushoverSign::Negative] {
+        let x = cut.brace_bounds(&model, SeismicDir::X, sign).unwrap();
+        assert!((x.directional_n - 3_760_911.).abs() < 1.);
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(
         std::env::args_os()

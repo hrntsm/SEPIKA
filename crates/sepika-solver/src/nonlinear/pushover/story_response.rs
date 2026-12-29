@@ -72,6 +72,55 @@ pub struct StoryCut {
     pub unavailable: Option<String>,
 }
 
+/// 切断面を横切る鋼筋かいの水平成分の上限 [N]。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BraceBounds {
+    pub directional_n: f64,
+    pub either_sign_n: f64,
+}
+
+impl StoryCut {
+    /// 下端から上端への方向余弦で、加力に抵抗する側と軸力符号を限定しない場合を集計する。
+    pub fn brace_bounds(
+        &self,
+        model: &Model,
+        dir: SeismicDir,
+        sign: PushoverSign,
+    ) -> Result<BraceBounds, String> {
+        let mut bounds = BraceBounds {
+            directional_n: 0.,
+            either_sign_n: 0.,
+        };
+        for f in self.forces.iter().filter(|f| f.group == ForceGroup::Brace) {
+            let e = model.element(f.elem).ok_or("筋かいの部材がありません")?;
+            let b = sepika_element::frame::incremental_brace_limits(e, model)?;
+            let dz = model
+                .node(e.nodes[1])
+                .ok_or("筋かいのj端がありません")?
+                .coord[2]
+                - model
+                    .node(e.nodes[0])
+                    .ok_or("筋かいのi端がありません")?
+                    .coord[2];
+            if dz * b.axis[2] <= 0. {
+                return Err("筋かいの上下端を特定できません".into());
+            }
+            let cosine = b.axis[dir.horizontal_index()] * dz.signum() * sign.factor();
+            bounds.directional_n += cosine.abs()
+                * if cosine < 0. {
+                    b.compression_n
+                } else {
+                    b.tension_n
+                };
+            bounds.either_sign_n += cosine.abs() * b.tension_n.max(b.compression_n);
+        }
+        if !bounds.directional_n.is_finite() || !bounds.either_sign_n.is_finite() {
+            return Err("筋かいの水平耐力上限が非有限です".into());
+        }
+        Ok(bounds)
+    }
+}
+
 /// 確定応答を参照・採用できない理由。部材を特定できない場合は `member` が `None`。
 #[derive(Debug)]
 pub struct ConfirmedResponseError {

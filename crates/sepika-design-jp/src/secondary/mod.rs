@@ -17,6 +17,7 @@ pub mod rc_column_ds_bond;
 pub mod rc_column_evaluation;
 pub mod rc_column_shape;
 pub mod steel_ds;
+pub mod steel_range;
 pub mod stiffness_ratio;
 pub mod story_columns;
 mod story_eccentricity;
