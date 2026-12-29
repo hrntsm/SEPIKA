@@ -60,11 +60,6 @@ pub fn max_width_thickness(shape: &SectionShape) -> Option<f64> {
             let web = ratio(height - flange_thick, web_thick)?;
             Some(flange.max(web))
         }
-        SectionShape::SteelAngle {
-            leg_a,
-            leg_b,
-            thick,
-        } => ratio(leg_a.max(leg_b), thick),
         SectionShape::SteelPipe { outer_dia, thick } => {
             (outer_dia.is_finite() && thick > 0.0 && outer_dia > 2.0 * thick)
                 .then_some(outer_dia / thick)

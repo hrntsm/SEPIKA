@@ -102,16 +102,6 @@ impl SectionShape {
                 2.0 * thick * (width - 2.0 * thick).max(0.0),
                 2.0 * thick * (height - 2.0 * thick).max(0.0),
             ),
-            SectionShape::SteelAngle {
-                leg_a,
-                leg_b,
-                thick,
-            } => (
-                leg_a.max(leg_b),
-                leg_a.min(leg_b),
-                leg_b * thick,
-                leg_a * thick,
-            ),
             SectionShape::SteelTee {
                 height,
                 width,

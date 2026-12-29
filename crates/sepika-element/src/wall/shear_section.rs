@@ -479,11 +479,6 @@ mod tests {
                 horizontal_thick: 12.0,
                 corner_r: Some(24.0),
             },
-            SectionShape::SteelAngle {
-                leg_a: 200.0,
-                leg_b: 150.0,
-                thick: 12.0,
-            },
             SectionShape::SteelChannel {
                 height: 300.0,
                 width: 100.0,

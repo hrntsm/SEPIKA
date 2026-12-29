@@ -226,10 +226,11 @@ mod tests {
         };
         assert_eq!(pipe.coating_surface_perimeter().unwrap(), PI * 400.0);
         assert_eq!(pipe.coating_envelope_perimeter().unwrap(), PI * 400.0);
-        assert!(SectionShape::SteelAngle {
-            leg_a: 100.0,
-            leg_b: 100.0,
-            thick: 10.0
+        assert!(SectionShape::SteelChannel {
+            height: 100.0,
+            width: 80.0,
+            web_thick: 8.0,
+            flange_thick: 10.0,
         }
         .coating_surface_perimeter()
         .is_err());

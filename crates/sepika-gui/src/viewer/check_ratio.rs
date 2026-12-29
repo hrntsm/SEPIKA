@@ -2621,7 +2621,7 @@ mod issue901_tests {
                         seismic_scope: None,
                         xi: 1.0,
                         outcome: CheckOutcome::Skipped {
-                            reason: "主軸未確認".into(),
+                            reason: "座屈長さ未確認".into(),
                         },
                     },
                 ],
@@ -2635,24 +2635,11 @@ mod issue901_tests {
         }
     }
 
-    fn angle_app() -> App {
-        use sepika_core::ids::{LoadCaseId, MaterialId, SectionId};
-        use sepika_core::model::{
-            FrameSectionUse, LoadCase, LoadCaseKind, LoadCombination, NodalLoad,
-        };
+    fn flat_bar_app() -> App {
+        use sepika_core::ids::LoadCaseId;
+        use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, NodalLoad};
         let base = crate::app::design_input_tests::pure_bending();
         let mut model = base.core.model.clone();
-        model.materials[0].name = "SS400".into();
-        model.nodes[1].coord = [6000.0, 0.0, 0.0];
-        let mut section = sepika_core::section_shape::SectionShape::SteelAngle {
-            leg_a: 100.0,
-            leg_b: 100.0,
-            thick: 10.0,
-        }
-        .to_section(SectionId(0), "L100x100x10".into());
-        section.frame_use = Some(FrameSectionUse::Girder);
-        section.material = Some(MaterialId(0));
-        model.sections = vec![section];
         model.load_cases = vec![
             LoadCase {
                 origin: Default::default(),
@@ -2673,7 +2660,7 @@ mod issue901_tests {
             LoadCase {
                 origin: Default::default(),
                 id: LoadCaseId(2),
-                name: "W".into(),
+                name: "Wx".into(),
                 kind: LoadCaseKind::Wind,
                 nodal: vec![NodalLoad::manual(
                     NodeId(1),
@@ -2681,19 +2668,26 @@ mod issue901_tests {
                 )],
                 member: vec![],
             },
+            LoadCase {
+                origin: Default::default(),
+                id: LoadCaseId(3),
+                name: "Wy".into(),
+                kind: LoadCaseKind::Wind,
+                nodal: vec![NodalLoad::manual(
+                    NodeId(1),
+                    [0.0, 1000.0, 0.0, 0.0, 0.0, 0.0],
+                )],
+                member: vec![],
+            },
         ];
-        model.combinations = [1.0, -1.0]
+        model.combinations = [LoadCaseId(2), LoadCaseId(3)]
             .into_iter()
             .enumerate()
-            .map(|(i, factor)| LoadCombination {
+            .map(|(i, wind)| LoadCombination {
                 id: sepika_core::ids::LoadCombinationId(i as u32),
                 display_only: false,
-                name: format!("G+P+{factor}W"),
-                terms: vec![
-                    (LoadCaseId(0), 1.0),
-                    (LoadCaseId(1), 1.0),
-                    (LoadCaseId(2), factor),
-                ],
+                name: format!("G+P+{}", model.load_cases[wind.index()].name),
+                terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0), (wind, 1.0)],
             })
             .collect();
         let mut app = App::default();
@@ -2743,13 +2737,13 @@ mod issue901_tests {
         }
     }
     #[test]
-    fn issue901_angle_mixed_positions_draw_unknown_gray_and_keep_reasons_for_all_filters() {
+    fn issue901_mixed_positions_draw_unknown_gray_and_keep_reasons_for_all_filters() {
         use sepika_element::frame::beam::MemberForces;
-        let mut app = angle_app();
+        let mut app = flat_bar_app();
         let mf = MemberForces {
             at: vec![
                 (0.0, [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-                (0.5, [-1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                (0.5, [0.0, 1000.0, 0.0, 0.0, 0.0, 0.0]),
                 (1.0, [0.0; 6]),
             ],
         };
@@ -2780,7 +2774,7 @@ mod issue901_tests {
             2
         );
         let (_, rows) = build_tooltip_rows(&checks[0].positions);
-        assert!(rows.iter().any(|r| matches!(&r.verdict, RowVerdict::Skipped(reason) if reason.contains("山形鋼") && reason.contains("主軸"))));
+        assert!(rows.iter().any(|r| matches!(&r.verdict, RowVerdict::Skipped(reason) if reason.contains("平鋼のせん断応力度"))));
         for filter in std::iter::once(CheckRatioFilter::Max)
             .chain(ALL_KINDS.into_iter().map(CheckRatioFilter::Kind))
         {
@@ -2795,12 +2789,12 @@ mod issue901_tests {
             assert!(rendered
                 .shapes
                 .iter()
-                .any(|s| has_text(&s.shape, "圧縮山形鋼")));
+                .any(|s| has_text(&s.shape, "平鋼のせん断応力度")));
         }
     }
     #[test]
-    fn issue901_angle_selected_combinations_do_not_reuse_tension_success_for_compression() {
-        let mut app = angle_app();
+    fn issue901_selected_combinations_do_not_reuse_axial_success_for_shear() {
+        let mut app = flat_bar_app();
         assert!(
             member_ratios_for_filter(
                 &app.current_design_results().unwrap().member_checks,
@@ -2815,7 +2809,7 @@ mod issue901_tests {
             "{:?}",
             app.session.core.scoped.last_error
         );
-        assert!(app.current_design_results().unwrap().member_checks[0].positions.iter().all(|p| matches!(&p.outcome, CheckOutcome::Skipped { reason } if reason.contains("主軸"))));
+        assert!(app.current_design_results().unwrap().member_checks[0].positions.iter().all(|p| matches!(&p.outcome, CheckOutcome::Skipped { reason } if reason.contains("平鋼のせん断応力度"))));
         for filter in std::iter::once(CheckRatioFilter::Max)
             .chain(ALL_KINDS.into_iter().map(CheckRatioFilter::Kind))
         {

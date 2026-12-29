@@ -47,11 +47,6 @@ pub fn section_steel_f(sec: &Section, mat: Option<&Material>) -> Result<f64, Str
                 vec![height, width],
                 height > flange_thick && width >= web_thick,
             ),
-            SectionShape::SteelAngle {
-                leg_a,
-                leg_b,
-                thick,
-            } => (vec![leg_a, leg_b], leg_a > thick && leg_b > thick),
             SectionShape::SteelPipe { outer_dia, thick } => {
                 (vec![outer_dia], outer_dia > 2.0 * thick)
             }

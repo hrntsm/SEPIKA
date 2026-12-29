@@ -36,9 +36,6 @@ pub struct SectionEditorDraft {
     pub horizontal_thick: f64,
     /// H のフィレット半径、角形鋼管の角R `[mm]`。未入力は H 形だけ 0 とする。
     pub r: Option<f64>,
-    pub leg_a: f64,
-    pub leg_b: f64,
-    pub leg_thick: f64,
     pub outer_dia: f64,
     pub thick: f64,
     pub rc_b: f64,
@@ -84,9 +81,6 @@ impl Default for SectionEditorDraft {
             t: 12.0,
             horizontal_thick: 12.0,
             r: None,
-            leg_a: 75.0,
-            leg_b: 75.0,
-            leg_thick: 9.0,
             outer_dia: 216.0,
             thick: 8.0,
             rc_b: 400.0,
@@ -113,7 +107,6 @@ impl Default for SectionEditorDraft {
 pub enum ShapeKind {
     SteelH,
     SteelBox,
-    SteelAngle,
     SteelChannel,
     SteelTee,
     SteelPipe,
@@ -131,7 +124,6 @@ impl ShapeKind {
         match self {
             ShapeKind::SteelH => "鋼 H形",
             ShapeKind::SteelBox => "鋼 箱形",
-            ShapeKind::SteelAngle => "鋼 L形",
             ShapeKind::SteelChannel => "鋼 C形",
             ShapeKind::SteelTee => "鋼 T形",
             ShapeKind::SteelPipe => "鋼 丸鋼管",
@@ -144,10 +136,9 @@ impl ShapeKind {
             ShapeKind::RcWall => "RC 耐震壁",
         }
     }
-    pub const ALL: [ShapeKind; 13] = [
+    pub const ALL: [ShapeKind; 12] = [
         ShapeKind::SteelH,
         ShapeKind::SteelBox,
-        ShapeKind::SteelAngle,
         ShapeKind::SteelChannel,
         ShapeKind::SteelTee,
         ShapeKind::SteelPipe,
@@ -442,9 +433,6 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
             }
             ShapeKind::SteelBox => {
                 steel_box_fields(ui, draft);
-            }
-            ShapeKind::SteelAngle => {
-                steel_angle_fields(ui, draft);
             }
             ShapeKind::SteelChannel => {
                 steel_channel_fields(ui, draft);
@@ -815,17 +803,6 @@ fn radius_field(ui: &mut egui::Ui, radius: &mut Option<f64>, unset_label: &str) 
     changed
 }
 
-fn steel_angle_fields(ui: &mut egui::Ui, d: &mut SectionEditorDraft) {
-    ui.horizontal(|ui| {
-        ui.label("A 脚長:");
-        num_field(ui, &mut d.leg_a);
-        ui.label("B 脚長:");
-        num_field(ui, &mut d.leg_b);
-        ui.label("t 厚:");
-        num_field(ui, &mut d.leg_thick);
-    });
-}
-
 fn steel_channel_fields(ui: &mut egui::Ui, d: &mut SectionEditorDraft) {
     ui.horizontal(|ui| {
         ui.label("H せい:");
@@ -1168,11 +1145,6 @@ fn build_shape(d: &SectionEditorDraft) -> SectionShape {
             thick: d.t,
             horizontal_thick: d.horizontal_thick,
             corner_r: d.r,
-        },
-        ShapeKind::SteelAngle => SectionShape::SteelAngle {
-            leg_a: d.leg_a,
-            leg_b: d.leg_b,
-            thick: d.leg_thick,
         },
         ShapeKind::SteelChannel => SectionShape::SteelChannel {
             height: d.h,

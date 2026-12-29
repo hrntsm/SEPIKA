@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn test_brace_tension_ok() {
-        let mut sec = rect_section(100.0, 100.0, "L-100x100x10");
+        let mut sec = rect_section(100.0, 100.0, "一般断面");
         sec.thickness = Some(10.0);
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn test_brace_compression_slender_fails() {
-        let mut sec = rect_section(20.0, 20.0, "L-20x20x3");
+        let mut sec = rect_section(20.0, 20.0, "一般断面");
         sec.thickness = Some(3.0);
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {

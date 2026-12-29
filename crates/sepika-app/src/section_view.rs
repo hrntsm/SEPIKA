@@ -56,22 +56,6 @@ pub fn section_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
             ]
         }
         SectionShape::SteelBox { height, width, .. } => rect_outline(*height, *width),
-        SectionShape::SteelAngle {
-            leg_a,
-            leg_b,
-            thick,
-        } => {
-            let (a, b, t) = (*leg_a, *leg_b, *thick);
-            let (cy, cz) = (a * 0.5, b * 0.5);
-            vec![
-                [-cy, -cz],
-                [-cy, b - cz],
-                [t - cy, b - cz],
-                [t - cy, t - cz],
-                [a - cy, t - cz],
-                [a - cy, -cz],
-            ]
-        }
         SectionShape::SteelChannel {
             height,
             width,
@@ -119,9 +103,7 @@ pub fn section_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
     };
     if matches!(
         shape,
-        SectionShape::SteelAngle { .. }
-            | SectionShape::SteelChannel { .. }
-            | SectionShape::SteelTee { .. }
+        SectionShape::SteelChannel { .. } | SectionShape::SteelTee { .. }
     ) {
         let geometry = SectionGeometry::of(shape).ok()?;
         for (dimension, direction) in [(0, [1.0, 0.0]), (1, [0.0, 1.0])] {

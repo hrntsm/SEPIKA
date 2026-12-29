@@ -41,7 +41,6 @@ pub fn shape_default_kind(shape: &SectionShape) -> StructureKind {
         | SectionShape::RcSlab { .. } => StructureKind::Rc,
         SectionShape::SteelH { .. }
         | SectionShape::SteelBox { .. }
-        | SectionShape::SteelAngle { .. }
         | SectionShape::SteelChannel { .. }
         | SectionShape::SteelTee { .. }
         | SectionShape::SteelPipe { .. }

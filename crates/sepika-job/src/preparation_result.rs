@@ -1018,7 +1018,6 @@ fn section_shape_label(shape: &sepika_core::section_shape::SectionShape) -> &'st
         SectionShape::SteelH { .. } => "H 形鋼",
         SectionShape::SteelBox { .. } => "角形鋼管",
         SectionShape::SteelPipe { .. } => "円形鋼管",
-        SectionShape::SteelAngle { .. } => "山形鋼",
         SectionShape::SteelChannel { .. } => "溝形鋼",
         SectionShape::SteelTee { .. } => "T 形鋼",
         SectionShape::SteelFlatBar { .. } => "平鋼",

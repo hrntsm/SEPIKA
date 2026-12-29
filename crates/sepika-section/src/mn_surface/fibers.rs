@@ -401,7 +401,6 @@ pub fn max_dimension(shape: &SectionShape) -> f64 {
         | SectionShape::SteelBox { height, width, .. }
         | SectionShape::SteelChannel { height, width, .. }
         | SectionShape::SteelTee { height, width, .. } => height.max(width),
-        SectionShape::SteelAngle { leg_a, leg_b, .. } => leg_a.max(leg_b),
         SectionShape::SteelPipe { outer_dia, .. } => outer_dia,
         SectionShape::SteelFlatBar { width, thick } => width.max(thick),
         SectionShape::SteelRoundBar { dia } => dia,
@@ -502,28 +501,6 @@ pub fn plastic_fibers_at(
                     steel,
                 );
             }
-        }
-        SectionShape::SteelAngle {
-            leg_a,
-            leg_b,
-            thick,
-        } => {
-            mesh_rect(
-                &mut fibers,
-                [thick / 2.0, leg_a / 2.0],
-                thick,
-                leg_a,
-                target,
-                steel,
-            );
-            mesh_rect(
-                &mut fibers,
-                [thick + (leg_b - thick) / 2.0, thick / 2.0],
-                leg_b - thick,
-                thick,
-                target,
-                steel,
-            );
         }
         SectionShape::SteelChannel {
             height,
@@ -648,9 +625,7 @@ pub fn plastic_fibers_at(
 
     if matches!(
         shape,
-        SectionShape::SteelAngle { .. }
-            | SectionShape::SteelChannel { .. }
-            | SectionShape::SteelTee { .. }
+        SectionShape::SteelChannel { .. } | SectionShape::SteelTee { .. }
     ) {
         let a_sum: f64 = fibers.iter().map(|f| f.area).sum();
         if a_sum > 0.0 {
