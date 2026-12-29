@@ -705,6 +705,14 @@
       "retired": false
     },
     {
+      "code": "D06067",
+      "owner_only": true,
+      "key": "鋼線材の形状算定によるせん断変形の過小評価のおそれ",
+      "issued_by": "solver",
+      "owner": "solver",
+      "retired": false
+    },
+    {
       "code": "D07000",
       "key": "加算指定階に方立て壁なし",
       "issued_by": "design-jp",

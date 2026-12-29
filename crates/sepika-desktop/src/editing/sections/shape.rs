@@ -9,7 +9,6 @@ pub enum Kind {
     Pipe,
     Flat,
     Round,
-    Angle,
     Channel,
     Tee,
     Beam,
@@ -20,7 +19,7 @@ pub enum Kind {
 impl Kind {
     pub fn choices(usage: U) -> Vec<Self> {
         use Kind::*;
-        let mut list = vec![H, Box, Pipe, Flat, Round, Angle, Channel, Tee];
+        let mut list = vec![H, Box, Pipe, Flat, Round, Channel, Tee];
         match usage {
             U::Girder | U::Beam => list.push(Beam),
             U::Column | U::Post => list.extend([Column, Circle]),
@@ -38,7 +37,6 @@ impl Kind {
             Pipe => "円形鋼管",
             Flat => "平鋼",
             Round => "丸鋼",
-            Angle => "山形",
             Channel => "溝形",
             Tee => "T形",
             Beam => "RC梁",
@@ -55,7 +53,6 @@ impl Kind {
             Pipe => &["外径", "板厚"],
             Flat => &["幅", "板厚"],
             Round => &["直径"],
-            Angle => &["辺長 A", "辺長 B", "板厚"],
             Channel | Tee => &["せい", "幅", "ウェブ厚", "フランジ厚"],
             Beam => &[
                 "幅",
@@ -129,11 +126,6 @@ impl Kind {
             S::SteelPipe { outer_dia, thick } => (Self::Pipe, nums(&[*outer_dia, *thick])),
             S::SteelFlatBar { width, thick } => (Self::Flat, nums(&[*width, *thick])),
             S::SteelRoundBar { dia } => (Self::Round, nums(&[*dia])),
-            S::SteelAngle {
-                leg_a,
-                leg_b,
-                thick,
-            } => (Self::Angle, nums(&[*leg_a, *leg_b, *thick])),
             S::SteelChannel {
                 height,
                 width,
@@ -272,11 +264,6 @@ impl Kind {
                 thick: positive(2)?,
                 horizontal_thick: positive(3)?,
                 corner_r: Some(mm(4)?),
-            },
-            Self::Angle => S::SteelAngle {
-                leg_a: positive(0)?,
-                leg_b: positive(1)?,
-                thick: positive(2)?,
             },
             Self::Tee => S::SteelTee {
                 height: positive(0)?,

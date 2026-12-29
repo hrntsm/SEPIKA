@@ -20,7 +20,6 @@
 - [円形鋼管](circular-tube.md)
 - [T形断面](t-section.md)
 - [溝形断面](channel.md)
-- [山形断面](angle.md)
 - [平鋼](flat-bar.md)
 - [中実円形断面](solid-circle.md)
 - [中実矩形断面](rectangle.md)

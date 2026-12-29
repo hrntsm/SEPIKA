@@ -1086,6 +1086,7 @@ impl Shell {
                 }
                 if let Some(Tool::Attribute(
                     a @ (Property::Opening
+                    | Property::ShearArea
                     | Property::BraceJoint
                     | Property::Cuts
                     | Property::Bars
@@ -2295,6 +2296,7 @@ impl Controls<'_, '_> {
             if matches!(
                 a,
                 Property::Opening
+                    | Property::ShearArea
                     | Property::Buckling
                     | Property::BraceJoint
                     | Property::Support(_)

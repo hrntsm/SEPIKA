@@ -78,15 +78,6 @@ fn outline(f: &mut Figure, shape: &SectionShape, record: Option<&SectionBars>) {
             rect(f, w - 2. * thick, h - 2. * horizontal_thick, Ink::Opening);
             (w, h)
         }
-        SteelAngle {
-            leg_a,
-            leg_b,
-            thick: t,
-        } => {
-            f.rect([0., 0.], leg_b, t, Ink::Steel);
-            f.rect([0., t], t, leg_a - t, Ink::Steel);
-            (leg_b, leg_a)
-        }
         SteelFlatBar { width, thick } => {
             rect(f, width, thick, Ink::Steel);
             (width, thick)
@@ -191,18 +182,8 @@ fn outline(f: &mut Figure, shape: &SectionShape, record: Option<&SectionBars>) {
             return;
         }
     };
-    let x = if matches!(shape, SteelAngle { .. }) {
-        0.
-    } else {
-        -w / 2.
-    };
-    let y = if matches!(shape, SteelAngle { .. }) {
-        0.
-    } else {
-        -h / 2.
-    };
-    f.shapes.push(Shape::Dimension(0, x, x + w));
-    f.shapes.push(Shape::Dimension(1, y, y + h));
+    f.shapes.push(Shape::Dimension(0, -w / 2., w / 2.));
+    f.shapes.push(Shape::Dimension(1, -h / 2., h / 2.));
 }
 
 pub(super) fn draw(c: &mut Chapter, m: &Model, layouts: &[SectionBars], run: Option<&str>) {

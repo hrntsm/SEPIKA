@@ -218,15 +218,6 @@ impl SectionGeometry {
             SectionShape::SteelFlatBar { width: w, thick: h } => {
                 rect([-h / 2.0, h / 2.0], [-w / 2.0, w / 2.0], Some(0))
             }
-            SectionShape::SteelAngle {
-                leg_a: a,
-                leg_b: b,
-                thick: t,
-            } => {
-                rect([0.0, a], [0.0, t], Some(0));
-                rect([0.0, t], [t, b], Some(0));
-                center_rectangles(&mut parts);
-            }
             SectionShape::SteelTee {
                 height: h,
                 width: w,
@@ -549,15 +540,14 @@ mod face_tests {
         assert!(channel.face_distance([0.0, 1.0]).is_err());
         let range = channel.projected_range([0.0, 1.0]).unwrap();
         assert!((range[0] + centroid).abs() < 1e-9 && (range[1] - (100.0 - centroid)).abs() < 1e-9);
-        let angle = SectionGeometry::of(&SectionShape::SteelAngle {
-            leg_a: 100.0,
-            leg_b: 80.0,
-            thick: 10.0,
+        let tee = SectionGeometry::of(&SectionShape::SteelTee {
+            height: 100.0,
+            width: 90.0,
+            web_thick: 10.0,
+            flange_thick: 10.0,
         })
         .unwrap();
-        let cy = (1000.0 * 50.0 + 700.0 * 5.0) / 1700.0;
-        assert!((angle.face_distance([-1.0, 0.0]).unwrap() - cy).abs() < 1e-9);
-        let range = angle.projected_range([1.0, 0.0]).unwrap();
-        assert!((range[0] + cy).abs() < 1e-9 && (range[1] - (100.0 - cy)).abs() < 1e-9);
+        assert_eq!(tee.face_distance([-1.0, 0.0]).unwrap(), 70.0);
+        assert_eq!(tee.projected_range([1.0, 0.0]).unwrap(), [-70.0, 30.0]);
     }
 }

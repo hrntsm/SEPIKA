@@ -3618,10 +3618,11 @@ fn fireproof_active_unresolved_inputs_are_errors() {
                 })
             }
             4 => {
-                invalid.sections[0].shape = Some(SectionShape::SteelAngle {
-                    leg_a: 100.0,
-                    leg_b: 100.0,
-                    thick: 10.0,
+                invalid.sections[0].shape = Some(SectionShape::SteelChannel {
+                    height: 400.0,
+                    width: 200.0,
+                    web_thick: 8.0,
+                    flange_thick: 13.0,
                 })
             }
             5 => invalid.stories[1].fireproof.steel_column_area_weight = f64::NAN,

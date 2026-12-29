@@ -2,7 +2,6 @@
 //!
 //! - [`rect_torsion_j`] — 矩形断面の St.Venant ねじり定数
 //! - [`h_web_shear_area`] — H 形のウェブせん断断面積
-//! - [`angle_centroid`] — 山形鋼の図心
 //! - [`tee_centroid`] — T 形鋼の図心
 
 /// 矩形断面の St.Venant ねじり定数（材料力学）。
@@ -24,18 +23,6 @@ pub(crate) fn rect_torsion_j(b: f64, d: f64) -> f64 {
 /// 寸法は mm。検定用のネットウェブ面積とは区別する。
 pub(crate) fn h_web_shear_area(height: f64, web_thick: f64) -> f64 {
     (height * web_thick).max(0.0)
-}
-
-pub(crate) fn angle_centroid(leg_a: f64, leg_b: f64, thick: f64) -> (f64, f64, f64) {
-    let a1 = leg_a * thick;
-    let a2 = (leg_b - thick) * thick;
-    let a_total = a1 + a2;
-    if a_total < 1e-30 {
-        return (0.0, 0.0, 0.0);
-    }
-    let cy = (a1 * leg_a / 2.0 + a2 * thick / 2.0) / a_total;
-    let cx = (a1 * thick / 2.0 + a2 * (thick + (leg_b - thick) / 2.0)) / a_total;
-    (cx, cy, a_total)
 }
 
 pub(crate) fn tee_centroid(height: f64, width: f64, web_thick: f64, flange_thick: f64) -> f64 {

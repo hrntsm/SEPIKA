@@ -327,15 +327,6 @@ pub fn validate_section_geometry(section: &Section) -> Result<(), String> {
             )?;
             relation("width > 2 * thick", *width > 2.0 * *thick)?;
         }
-        SectionShape::SteelAngle {
-            leg_a,
-            leg_b,
-            thick,
-        } => {
-            dimensions.extend([("leg_a", *leg_a), ("leg_b", *leg_b), ("thick", *thick)]);
-            relation("leg_a >= thick", *leg_a >= *thick)?;
-            relation("leg_b >= thick", *leg_b >= *thick)?;
-        }
         SectionShape::SteelPipe { outer_dia, thick } => {
             dimensions.extend([("outer_dia", *outer_dia), ("thick", *thick)]);
             relation("outer_dia > 2 * thick", *outer_dia > 2.0 * *thick)?;

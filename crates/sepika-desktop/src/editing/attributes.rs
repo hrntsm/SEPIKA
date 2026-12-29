@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Property {
+    ShearArea,
     BraceJoint,
     Buckling,
     Support(usize),
@@ -26,6 +27,7 @@ pub enum Property {
 impl Property {
     pub fn name(self) -> &'static str {
         match self {
+            Self::ShearArea => "せん断有効断面積",
             Self::Support(0) => "i 端支点",
             Self::Support(_) => "j 端支点",
             Self::BraceJoint => "接合部",
@@ -51,6 +53,9 @@ impl Property {
     }
     pub fn help(self) -> &'static str {
         match self {
+            Self::ShearArea => {
+                "中央断面を使う全ての部材・端部に反映します。初期弾性解析の方向を選び、正の面積（mm²）を入力。空欄でその方向のみ自動に戻します。"
+            }
             Self::Strip => {
                 "腰壁は下梁、垂れ壁は上梁からの高さ。始端からの距離,幅,高さ（mm）。全高の方立壁は距離,幅。初回は壁全面を指定部分に置換。修正・削除は矩形一覧で行います。"
             }
@@ -108,6 +113,30 @@ impl Property {
         let (model, m) = target(s)?;
         let mut f = Fields::default();
         match self {
+            Self::ShearArea => {
+                let section = s
+                    .project
+                    .section(m, 1)
+                    .ok_or_else(|| anyhow!("断面を指定してください"))?;
+                f.caption = format!("中央断面 {} [mm²]", section.display_name());
+                for (i, (field, label)) in SHEAR_AREAS.into_iter().enumerate() {
+                    let (area_mm2, basis) = field
+                        .steel_shear_area_mm2(section)
+                        .ok_or_else(|| anyhow!("この断面はせん断有効断面積の編集対象外です"))?;
+                    let source = if basis == PropertyBasis::Supplied {
+                        if index == i {
+                            f.input = area_mm2.to_string();
+                        }
+                        "指定"
+                    } else {
+                        "自動"
+                    };
+                    f.labels.push(label.into());
+                    f.caption
+                        .push_str(&format!("\n{label}　{source} {area_mm2}"));
+                }
+                f.mode = index;
+            }
             Self::PostEnd(k) => {
                 let id = primary(model, m)?.id;
                 let mask = model
@@ -297,6 +326,10 @@ impl Property {
 fn values<const N: usize>(v: [f64; N]) -> String {
     v.map(|x| x.to_string()).join(",")
 }
+const SHEAR_AREAS: [(SectionField, &str); 2] = [
+    (SectionField::AsZ, "Asz（Qy）"),
+    (SectionField::AsY, "Asy（Qz）"),
+];
 const DIRECTIONS: [Option<OneWayDir>; 4] = [
     None,
     Some(OneWayDir::X),
@@ -407,6 +440,51 @@ pub fn edit(
         ..Default::default()
     };
     let detail = match property {
+        Property::ShearArea => {
+            let section = s
+                .project
+                .section(m, 1)
+                .ok_or_else(|| anyhow!("断面を指定してください"))?;
+            let id = section.id;
+            let &(field, label) = SHEAR_AREAS
+                .get(mode)
+                .ok_or_else(|| anyhow!("方向を選択してください"))?;
+            let (area_mm2, basis) = field
+                .steel_shear_area_mm2(section)
+                .ok_or_else(|| anyhow!("この断面はせん断有効断面積の編集対象外です"))?;
+            let source = if input.trim().is_empty() {
+                ensure!(basis != PropertyBasis::Shape, "変更はありません");
+                d.ops.push(Box::new(ResetSectionShearArea { id, field }));
+                "自動"
+            } else {
+                let value: f64 = input
+                    .trim()
+                    .parse()
+                    .map_err(|_| anyhow!("面積を数値で入力してください"))?;
+                ensure!(
+                    value.is_finite() && value > 0.,
+                    "面積は正の有限値で入力してください"
+                );
+                ensure!(
+                    basis != PropertyBasis::Supplied || area_mm2 != value,
+                    "変更はありません"
+                );
+                d.ops.push(Box::new(SetSectionField { id, field, value }));
+                "指定"
+            };
+            let preview = d.preview(&s.project)?;
+            let (after_mm2, _) = preview
+                .section(id)
+                .and_then(|section| field.steel_shear_area_mm2(section))
+                .ok_or_else(|| anyhow!("変更後のせん断有効断面積を確認できません"))?;
+            d.lines.clear();
+            d.mark_section_targets(&s.project, id, None)?;
+            format!(
+                "{}　{label}　{area_mm2} → {source} {after_mm2} mm²　共有 {} 件",
+                section.display_name(),
+                d.lines.len()
+            )
+        }
         Property::PostEnd(k) => {
             let id = primary(model, m)?.id;
             let mut links = model.frame_connections.clone();

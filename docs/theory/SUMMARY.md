@@ -91,7 +91,6 @@
     - [円形鋼管](sections/circular-tube.md)
     - [T形断面](sections/t-section.md)
     - [溝形断面](sections/channel.md)
-    - [山形断面](sections/angle.md)
     - [平鋼](sections/flat-bar.md)
     - [中実円形断面](sections/solid-circle.md)
     - [中実矩形断面](sections/rectangle.md)

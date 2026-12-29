@@ -1131,12 +1131,13 @@ mod tests {
         let mut support = element_beam(0, 0, 1);
         support.section = Some(SectionId(0));
         model.elements.push(support);
-        let mut section = crate::section_shape::SectionShape::SteelAngle {
-            leg_a: 100.0,
-            leg_b: 80.0,
-            thick: 10.0,
+        let mut section = crate::section_shape::SectionShape::SteelChannel {
+            height: 100.0,
+            width: 80.0,
+            web_thick: 8.0,
+            flange_thick: 10.0,
         }
-        .to_section(SectionId(0), "L".into());
+        .to_section(SectionId(0), "C".into());
         section.frame_use = Some(FrameSectionUse::Girder);
         model.sections.push(section);
         model.unassigned_beams.push(SecondaryMember {

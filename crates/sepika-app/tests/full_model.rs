@@ -1270,15 +1270,41 @@ fn preparation_is_idempotent() {
 }
 
 #[test]
-fn diagnostics_are_clean() {
+fn diagnostics_warn_for_both_shear_directions_on_all_98_steel_members_only() {
+    use sepika_app::app::{DiagSeverity, DiagTarget};
+
     let mut app = prepared();
     app.run_diagnostics();
     assert_no_error(&app, "診断");
-    assert_eq!(
-        app.diagnostics_counts(),
-        (0, 0),
-        "実建物モデルの診断は (エラー, 警告) = (0, 0) のはず"
-    );
+    assert_eq!(app.diagnostics_counts(), (0, 98));
+
+    let mut actual = Vec::new();
+    for diagnostic in &app.core.scoped.diagnostics {
+        if diagnostic.severity == DiagSeverity::Info {
+            continue;
+        }
+        assert_eq!(diagnostic.code, "D06067", "{diagnostic:?}");
+        assert_eq!(diagnostic.severity, DiagSeverity::Warning);
+        assert!(diagnostic.message.contains("Asz（Qy）"), "{diagnostic:?}");
+        assert!(diagnostic.message.contains("Asy（Qz）"), "{diagnostic:?}");
+        let Some(DiagTarget::Member(id)) = diagnostic.target else {
+            panic!("部材を特定できない診断 {diagnostic:?}");
+        };
+        actual.push(id.0);
+    }
+    actual.sort_unstable();
+    let box_columns = 0..=39;
+    let h_girders = [
+        42..=47,
+        50..=55,
+        58..=65,
+        68..=75,
+        79..=90,
+        94..=102,
+        106..=114,
+    ];
+    let expected: Vec<_> = box_columns.chain(h_girders.into_iter().flatten()).collect();
+    assert_eq!(actual, expected);
 }
 
 #[test]

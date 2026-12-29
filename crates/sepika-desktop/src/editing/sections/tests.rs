@@ -37,6 +37,8 @@ fn check_h(sec: &Section) {
     assert!((sec.iz - 16031656.8).abs() < 1e-5);
     assert_eq!(sec.as_y, 4000.);
     assert!((sec.as_z - 3290.892368).abs() < 1e-6);
+    assert_eq!(sec.property_basis.as_y, PropertyBasis::Supplied);
+    assert_eq!(sec.property_basis.as_z, PropertyBasis::Supplied);
     assert!((sec.j - 363853.9238).abs() < 1e-6);
     assert_eq!(sec.property_basis.j, PropertyBasis::Supplied);
 }
@@ -87,6 +89,35 @@ fn 規格表値を三階だけに使い符号と他階と材料を保ち保存�
     p.session.ratio_preview_task()().unwrap();
 }
 #[test]
+fn 同寸法の規格を選び直すと指定と自動の両方向のせん断有効断面積が表値に戻る() {
+    let mut s = third();
+    let mut f = Form::change(&s).unwrap();
+    let input = select_h(&mut f, &s);
+    let d = f.prepare(&s, &input).unwrap();
+    let id = f.preview.as_ref().unwrap().id;
+    s.project.commit(d.ops, "規格").unwrap();
+    for (mode, input) in [(0, "3000"), (1, "")] {
+        let d = attributes::edit(&s, Property::ShearArea, mode, [false; 8], input).unwrap();
+        assert_eq!(d.lines.len(), 17);
+        s.project.commit(d.ops, "せん断有効断面積").unwrap();
+    }
+    let old = s.project.model().section(id).unwrap().clone();
+    assert_eq!(old.as_z, 3000.);
+    assert_eq!(old.property_basis.as_z, PropertyBasis::Supplied);
+    assert_eq!(old.property_basis.as_y, PropertyBasis::Shape);
+
+    let mut f = Form::change(&s).unwrap();
+    let input = select_h(&mut f, &s);
+    let d = f.prepare(&s, &input).unwrap();
+    let preview = f.preview.as_ref().unwrap();
+    assert_eq!(preview.shape, old.shape);
+    check_h(preview);
+    s.project.commit(d.ops, "規格の再選択").unwrap();
+    check_h(s.project.model().section(id).unwrap());
+    s.project.history(false).unwrap();
+    assert_eq!(s.project.model().section(id), Some(&old));
+}
+#[test]
 fn 登録と配置は独立し重複と変更後の古い規格選択を拒否する() {
     let mut s = third();
     let mut f = Form::new(&s, Some(FrameSectionUse::Girder));
@@ -112,11 +143,11 @@ fn 詳細断面と実配筋を往復し不成立の鉄筋配置を拒否する()
         (Kind::H, "400 200 9 12 13"),
         (Kind::Box, "400 400 16 16 40"),
         (Kind::Round, "30"),
-        (Kind::Angle, "90 75 9"),
         (Kind::Pipe, "200 9"),
         (Kind::Flat, "100 12"),
         (Kind::Tee, "150 100 6 9"),
         (Kind::Channel, "200 80 8 12"),
+        (Kind::Slab, "150"),
         (Kind::Column, "800 800 D25 5 5 40 D13 100 2 2"),
         (Kind::Beam, "500 700 D19 4,2 4 40 D13 100 2"),
         (Kind::Circle, "800 19 12 40 D13 100 溶接閉鎖型"),
@@ -209,7 +240,6 @@ fn 不正な板厚や半径と過大な主筋本数は登録前に拒否する()
     for (kind, input) in [
         (Kind::Box, "400 400 16 16 -"),
         (Kind::Channel, "100 90 6 60"),
-        (Kind::Angle, "90 75 80"),
         (Kind::Tee, "150 100 120 9"),
         (Kind::Pipe, "60 31"),
         (Kind::Beam, "500 700 D19 4294967295 4 40 D13 100 2"),

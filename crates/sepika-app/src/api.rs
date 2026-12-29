@@ -138,7 +138,7 @@ pub mod edit {
         EditLevels, EditManualLoad, EditSectionShape, IdChange, ImportMaterial, LevelScope,
         LevelValue, LoadEditTarget, ManualLoadInput, MaterialField, MemberLoadDirection,
         MemberLoading, PlaceSecondaryMember, RemoveDamperDef, RemoveSteelDesignAttr, RenameAxis,
-        SectionField, SectionMaterialRole, SetBoxShearArea, SetColumnBases,
+        ResetSectionShearArea, SectionField, SectionMaterialRole, SetBoxShearArea, SetColumnBases,
         SetColumnFinishAreaWeight, SetCombinationDisplayOnly, SetCombinationTerms, SetDamperProps,
         SetElasticMembers, SetElementSection, SetFixedSlabReinforcement, SetFloorLoadSet,
         SetFloorPlateRegionNoPlate, SetFloorRegionName, SetFoundations, SetFrameConnections,

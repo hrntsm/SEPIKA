@@ -43,12 +43,13 @@ fn changing_cantilever_support_preserves_asymmetric_display_and_end_offsets_thro
 {
     let mut app = app();
     let section_id = SectionId(app.session.core.model.sections.len() as u32);
-    let mut section = sepika_core::section_shape::SectionShape::SteelAngle {
-        leg_a: 100.0,
-        leg_b: 80.0,
-        thick: 10.0,
+    let mut section = sepika_core::section_shape::SectionShape::SteelChannel {
+        height: 100.0,
+        width: 80.0,
+        web_thick: 6.0,
+        flange_thick: 10.0,
     }
-    .to_section(section_id, "表示用L".into());
+    .to_section(section_id, "表示用溝形鋼".into());
     section.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
     app.session.core.model.sections.push(section);
     app.session.core.model.unassigned_beams[0].section = Some(section_id);
