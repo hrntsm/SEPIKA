@@ -1155,6 +1155,9 @@ impl App {
             })
             .collect();
         let mut model = self.calculation_model();
+        for (slab, input) in model.slabs.iter_mut().zip(&self.core.model.slabs) {
+            slab.plate.fixed_reinforcement = input.plate.fixed_reinforcement;
+        }
         if seismic_combination
             && !self.core.analysis_cfg.rc_damage_control
             && self.core.analysis_cfg.qd_method != sepika_design_jp::QdMethod::Qd2

@@ -8,6 +8,8 @@
 //!
 //! 単位は N-mm（面荷重 N/mm²、線荷重 N/mm）。
 
+mod fixed_slab;
+pub use fixed_slab::FixedSlabCheck;
 mod checks;
 pub use checks::{
     check_floor_supports, floor_design_checks, secondary_diagnostics, BeamCheck, BeamCheckTarget,
@@ -267,9 +269,12 @@ pub fn beam_unchecked(span: f64) -> BeamDesignResult {
     }
 }
 
-/// スラブ（一方向）の設計結果。
+/// 床板の一方向版の参考量と、周辺固定を明示した場合の曲げ照合。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SlabDesignResult {
+    /// 周辺固定の照合結果。未検定の場合はその理由。
+    #[serde(default = "no_fixed_layout")]
+    pub flexure: Result<Box<FixedSlabCheck>, String>,
     #[serde(default)]
     pub basis: Option<SlabBasis>,
     /// 設計スパン（短辺）`[mm]`。
@@ -297,11 +302,70 @@ pub struct SlabBasis {
     pub reinforcement_available: bool,
 }
 
+/// 床板の一つの曲げ検定位置。負曲げは上端、正曲げは下端の引張筋で照合する。
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SlabBarCheck {
+    pub depth_mm: f64,
+    pub moment_nmm_per_mm: f64,
+    pub required_mm2_per_m: f64,
+    pub bars: sepika_core::model::SlabBars,
+    pub provided_mm2_per_m: f64,
+    pub ratio: f64,
+    pub ok: bool,
+}
+
+impl SlabBarCheck {
+    fn check(
+        moment_nmm_per_mm: f64,
+        depth_mm: f64,
+        bars: sepika_core::model::SlabBars,
+    ) -> Option<Self> {
+        let required_mm2_per_m = required_slab_steel_per_mm(
+            moment_nmm_per_mm.abs(),
+            REBAR_FT_LONG_SD295,
+            SLAB_J_RATIO,
+            depth_mm,
+        )? * 1000.;
+        let provided_mm2_per_m = bars.area_per_m();
+        Some(Self {
+            moment_nmm_per_mm,
+            depth_mm,
+            required_mm2_per_m,
+            bars,
+            provided_mm2_per_m,
+            ratio: required_mm2_per_m / provided_mm2_per_m,
+            ok: required_mm2_per_m <= provided_mm2_per_m,
+        })
+    }
+}
+
+fn required_slab_steel_per_mm(
+    moment_nmm_per_mm: f64,
+    ft_mpa: f64,
+    j_ratio: f64,
+    depth_mm: f64,
+) -> Option<f64> {
+    if !moment_nmm_per_mm.is_finite()
+        || [ft_mpa, j_ratio, depth_mm]
+            .iter()
+            .any(|v| !v.is_finite() || *v <= 0.)
+    {
+        return None;
+    }
+    let denominator = ft_mpa * j_ratio * depth_mm;
+    let area = moment_nmm_per_mm / denominator;
+    (denominator.is_finite() && (area * 1000.).is_finite()).then_some(area)
+}
+
+fn no_fixed_layout() -> Result<Box<FixedSlabCheck>, String> {
+    Err("周辺固定・床配筋の指定なし".into())
+}
+
 /// スラブを一方向版として設計し、設計曲げモーメントと必要鉄筋量を算定する。
 ///
 /// - `span`: 設計スパン（短辺）`[mm]`、`w`: 面荷重 [N/mm²]。
 /// - `moment_coef`: 曲げモーメント係数（M = wL²/coef。単純支持=8、連続端=10 等）。
-/// - `thickness`: 板厚 `[mm]`、`cover`: 圧縮縁から鉄筋重心までのかぶり `[mm]`。
+/// - `thickness`: 板厚 `[mm]`、`cover`: 引張縁から鉄筋中心までの距離 `[mm]`。
 /// - `ft_rebar`: 鉄筋の許容引張応力度 [N/mm²]（長期）、`j_ratio`: 応力中心距離比 j（≒7/8）。
 ///
 /// 必要鉄筋量 As = M / (ft · j · d)。有効せい d が 0 以下なら As=0。
@@ -318,13 +382,11 @@ pub fn design_slab_oneway(
     let coef = if moment_coef > 0.0 { moment_coef } else { 8.0 };
     let moment = w * span * span / coef;
     let d = (thickness - cover).max(0.0);
-    let reinforcement_available = ft_rebar > 0.0 && j_ratio > 0.0 && d > 0.0;
-    let as_req_per_mm = if reinforcement_available {
-        moment / (ft_rebar * j_ratio * d)
-    } else {
-        0.0
-    };
+    let required = required_slab_steel_per_mm(moment, ft_rebar, j_ratio, d);
+    let reinforcement_available = required.is_some();
+    let as_req_per_mm = required.unwrap_or(0.);
     SlabDesignResult {
+        flexure: no_fixed_layout(),
         basis: Some(SlabBasis {
             moment_coef: coef,
             cover_mm: cover,
@@ -350,7 +412,7 @@ pub fn joist_deflection_limit_denom(support: BeamSupport) -> f64 {
     }
 }
 
-/// スラブ設計の既定かぶり `[mm]`（圧縮縁〜鉄筋重心）。
+/// 床板の引張縁から外側鉄筋中心までの距離 [mm]。
 pub const SLAB_DEFAULT_COVER: f64 = 30.0;
 /// スラブ設計の既定 j 比（応力中心距離 / 有効せい）。
 pub const SLAB_J_RATIO: f64 = 7.0 / 8.0;
@@ -574,6 +636,38 @@ mod tests {
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn 床板の曲げは符号を残し検定比を丸める前に判定する() {
+        use sepika_core::model::{SlabBarPattern, SlabBars, SlabPitch};
+        let bars = SlabBars {
+            pattern: SlabBarPattern::D16,
+            pitch: SlabPitch::Mm200,
+        };
+        let limit = SlabBarCheck::check(-20331.675, 120., bars).unwrap();
+        assert_eq!(limit.moment_nmm_per_mm, -20331.675);
+        assert_eq!(limit.provided_mm2_per_m, 993.);
+        assert!((limit.ratio - 1.).abs() < 1e-12);
+        assert!(limit.ok);
+        assert!(!SlabBarCheck::check(20331.68, 120., bars).unwrap().ok);
+        assert!(SlabBarCheck::check(20331.67, 120., bars).unwrap().ok);
+        assert!(SlabBarCheck::check(-120., 0., bars).is_none());
+    }
+
+    #[test]
+    fn 床板の有効せい不足と算定不能な入力を必要量ゼロと区別する() {
+        for depth_mm in [0., -1., f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                required_slab_steel_per_mm(5625., 195., 0.875, depth_mm),
+                None
+            );
+        }
+        assert_eq!(required_slab_steel_per_mm(0., 195., 0.875, 120.), Some(0.));
+        assert_eq!(
+            required_slab_steel_per_mm(20475., 195., 0.875, 120.),
+            Some(1.)
+        );
     }
 
     #[test]

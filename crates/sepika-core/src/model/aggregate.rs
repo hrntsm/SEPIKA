@@ -1354,6 +1354,7 @@ impl Model {
             model.axes.clear();
         }
         for slab in &mut model.slabs {
+            slab.plate.fixed_reinforcement = None;
             slab.plate.top_reinforcement = None;
         }
         model.story_links.clear();

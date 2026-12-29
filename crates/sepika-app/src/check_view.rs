@@ -441,6 +441,15 @@ pub fn web_shear(row: &BeamDesignResult) -> Option<(&str, RatioView)> {
     })
 }
 
+/// 床配筋の入力位置。境界の始点、X・Y方向の終点を全体座標の平面位置 [mm] で示す。
+pub fn slab_bar_axes(model: &sepika_core::model::Model, slab: &sepika_core::model::Slab) -> String {
+    let Some(points) = slab.boundary_coords(model).filter(|p| p.len() == 4) else {
+        return "四辺の支持境界を確認してください".into();
+    };
+    let xy = |i: usize| format!("({:.0}, {:.0})", points[i][0], points[i][1]);
+    format!("始点 {}　X終点 {}　Y終点 {} mm", xy(0), xy(1), xy(3))
+}
+
 /// 現在の入力と一致する検定記録から抜粋した二次部材・床板の結果。
 pub struct FloorChecks {
     members: Vec<sepika_design_jp::floor::BeamCheck>,

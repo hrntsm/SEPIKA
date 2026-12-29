@@ -2,6 +2,124 @@
 
 use super::*;
 
+/// 床板の曲げ検定で指定する引張筋の並び。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SlabBarPattern {
+    D10,
+    AlternatingD10D13,
+    D13,
+    D16,
+}
+
+impl SlabBarPattern {
+    /// 繰返し2本の呼び名。交互配筋の間隔は隣り合う異径の鉄筋中心間で指定する。
+    pub fn pair(self) -> [crate::section_shape::StandardRebar; 2] {
+        use crate::section_shape::StandardRebar::{D10, D13, D16};
+        match self {
+            Self::D10 => [D10; 2],
+            Self::AlternatingD10D13 => [D10, D13],
+            Self::D13 => [D13; 2],
+            Self::D16 => [D16; 2],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SlabPitch {
+    Mm100,
+    Mm150,
+    Mm200,
+}
+
+impl SlabPitch {
+    pub fn mm(self) -> u16 {
+        match self {
+            Self::Mm100 => 100,
+            Self::Mm150 => 150,
+            Self::Mm200 => 200,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SlabBars {
+    pub pattern: SlabBarPattern,
+    pub pitch: SlabPitch,
+}
+
+impl SlabBars {
+    pub fn choices() -> impl Iterator<Item = Self> {
+        use SlabBarPattern::*;
+        use SlabPitch::*;
+        [D10, AlternatingD10D13, D13, D16]
+            .into_iter()
+            .flat_map(|pattern| {
+                [Mm100, Mm150, Mm200]
+                    .into_iter()
+                    .map(move |pitch| Self { pattern, pitch })
+            })
+    }
+
+    /// 単位幅あたりの平均鉄筋量 [mm²/m]。
+    pub fn area_per_m(self) -> f64 {
+        let [a, b] = self.pattern.pair();
+        (a.area_mm2() + b.area_mm2()) * 500.0 / f64::from(self.pitch.mm())
+    }
+}
+
+impl std::fmt::Display for SlabBars {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [a, b] = self.pattern.pair();
+        write!(f, "{a}")?;
+        if a != b {
+            write!(f, "・{b}交互")?;
+        }
+        write!(f, "@{}", self.pitch.mm())
+    }
+}
+
+/// 床配筋の長期曲げで両方向に共通して使うスパンの定義。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SlabSpanBasis {
+    #[default]
+    BeamCenter,
+    Clear,
+}
+
+impl SlabSpanBasis {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BeamCenter => "梁芯間",
+            Self::Clear => "内法",
+        }
+    }
+
+    /// スパン選択のない保存済みの床配筋は内法で入力されている。
+    pub fn before_span_selection() -> Self {
+        Self::Clear
+    }
+}
+
+/// 周辺固定・等分布荷重と指定した長方形床の曲げ照合用配筋。境界の第1点を始端とする。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FixedSlabReinforcement {
+    #[serde(default = "SlabSpanBasis::before_span_selection")]
+    pub span_basis: SlabSpanBasis,
+    /// X（第1→2点）、Y（第1→4点）の順。各方向は始端上・中央下・終端上。
+    pub bars: [SlabBars; 6],
+}
+
+impl FixedSlabReinforcement {
+    pub const POSITIONS: [&'static str; 6] = [
+        "X始端上",
+        "X中央下",
+        "X終端上",
+        "Y始端上",
+        "Y中央下",
+        "Y終端上",
+    ];
+}
+
 /// 上端配筋の実配置。未対応の配筋・継手がある場合は配筋全体を未確認とする。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SlabTopReinforcement {
@@ -29,6 +147,9 @@ pub struct SlabStraightBar {
 /// 床板の版（仕様）。
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SlabPlate {
+    /// 周辺固定を指定しない場合は未検定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_reinforcement: Option<FixedSlabReinforcement>,
     /// 上端実配筋。未確認の None と、配筋一覧が確認済みで空の Some を区別する。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_reinforcement: Option<SlabTopReinforcement>,
@@ -701,6 +822,47 @@ mod tests {
     }
 
     #[test]
+    fn 床配筋の新規指定は梁芯間でスパン選択前の保存データは内法を保つ() {
+        let layout = FixedSlabReinforcement {
+            span_basis: SlabSpanBasis::default(),
+            bars: [SlabBars::choices().next().unwrap(); 6],
+        };
+        assert_eq!(layout.span_basis, SlabSpanBasis::BeamCenter);
+        let mut data = serde_json::to_value(layout).unwrap();
+        assert_eq!(
+            serde_json::from_value::<FixedSlabReinforcement>(data.clone()).unwrap(),
+            layout
+        );
+        data.as_object_mut().unwrap().remove("span_basis");
+        let previous: FixedSlabReinforcement = serde_json::from_value(data).unwrap();
+        assert_eq!(previous.span_basis, SlabSpanBasis::Clear);
+        assert_eq!(previous.bars, layout.bars);
+    }
+
+    #[test]
+    fn 床配筋の交互配置は異径の隣接間隔で指定する() {
+        let choices: Vec<_> = SlabBars::choices().collect();
+        assert_eq!(choices.len(), 12);
+        for (bars, expected) in choices.iter().zip([
+            713.3,
+            475.5333333333,
+            356.65,
+            990.15,
+            660.1,
+            495.075,
+            1267.,
+            844.6666666667,
+            633.5,
+            1986.,
+            1324.,
+            993.,
+        ]) {
+            assert!((bars.area_per_m() - expected).abs() < 1e-8, "{bars}");
+        }
+        assert_eq!(choices[3].to_string(), "D10・D13交互@100");
+    }
+
+    #[test]
     fn test_usage_custom_is_internal_units() {
         let c = SlabUsage::Custom {
             floor: 3.0e-3,
@@ -721,6 +883,7 @@ mod tests {
         let slab = Slab {
             id: crate::ids::SlabId(0),
             plate: SlabPlate {
+                fixed_reinforcement: None,
                 top_reinforcement: None,
                 section: None,
                 loads: vec![AreaLoad {

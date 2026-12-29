@@ -64,7 +64,7 @@
             - [全長一様荷重の代表例](allowable/steel-joist/example.md)
             - [数値評価と算定できない入力](allowable/steel-joist/limits.md)
         - [小梁端部の高力ボルト接合](allowable/05_02_小梁端部の高力ボルト接合.md)
-        - [床板の一方向検定](allowable/05_03_床板の一方向検定.md)
+        - [床配筋の長期曲げと一方向版の参考値](allowable/05_03_床板の一方向検定.md)
         - [独立鋼間柱の断面検定](allowable/05_04_独立鋼間柱の断面検定.md)
     - [鋼構造の柱梁接合部](allowable/07_鋼構造の柱梁接合部.md)
         - [S柱梁接合部の仕口パネル検定](allowable/07_01_S柱梁接合部の仕口パネル検定.md)

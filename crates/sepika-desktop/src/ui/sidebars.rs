@@ -1033,7 +1033,7 @@ impl Controls<'_, '_> {
                 }
             }
             if m.slab.is_some() {
-                attrs.push(Transfer)
+                attrs.extend([Transfer, FloorBars])
             }
             if let Some(i) = m.element {
                 let model = p.model();

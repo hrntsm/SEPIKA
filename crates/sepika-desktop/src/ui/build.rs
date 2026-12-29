@@ -19,7 +19,7 @@ use crate::editing::materials;
 mod foundation_panel;
 mod weights_panel;
 use anyhow::{Result, anyhow, bail, ensure};
-use sepika_app::model::FrameConnection;
+use sepika_app::model::{FixedSlabReinforcement, FrameConnection, SlabBars, SlabSpanBasis};
 use sepika_app::{
     edit::SnapPoint,
     ids::{NodeId, SectionId},
@@ -64,6 +64,8 @@ pub(super) enum Command {
     Save(bool),
     History(bool),
     Section(Option<SectionId>),
+    FloorSpan(SlabSpanBasis),
+    FloorPreset(SlabBars),
     Choice(usize),
     Direction(bool),
     PostMode(bool),
@@ -1042,6 +1044,15 @@ impl Shell {
                 return Ok("入力点を解除しました".into());
             }
             Section(id) => self.editor.section = id,
+            FloorSpan(basis) => self.editor.fields.slab_span = basis,
+            FloorPreset(bars) => {
+                let f = &mut self.editor.fields;
+                if self.editor.mode == 6 {
+                    f.slab_bars.fill(Some(bars));
+                } else {
+                    f.slab_bars[self.editor.mode] = Some(bars);
+                }
+            }
             Choice(i) => {
                 if self.editor.tool == Some(Tool::Splice) {
                     self.command = editing::splice::fields(&self.state, i)?;
@@ -1199,6 +1210,8 @@ impl Shell {
                 weights::edit(&self.state, &e.weights, &self.command)?
             } else if let Tool::Loads(k) = t {
                 loads::edit(&self.state, k, &e.loads, &self.command)?
+            } else if t == Tool::Attribute(Property::FloorBars) {
+                attributes::edit_floor_bars(&self.state, &e.fields)?
             } else if let Tool::Attribute(a) = t {
                 attributes::edit(&self.state, a, e.mode, e.fields.checked, &self.command)?
             } else if t == Tool::Edge {
@@ -2119,7 +2132,53 @@ impl Controls<'_, '_> {
         }
         if let Tool::Attribute(a) = t {
             box_ = box_.child(tip(&e.fields.caption));
-            if a == Property::Cuts {
+            if a == Property::FloorBars {
+                let fixed = e.fields.checked[0];
+                box_ = box_.child(
+                    btn(
+                        if fixed {
+                            "✓ 周辺固定・等分布荷重（押して解除）"
+                        } else {
+                            "周辺固定・等分布荷重を指定"
+                        },
+                        Check(0),
+                        fixed,
+                    )
+                    .w_full(),
+                );
+                if fixed {
+                    box_ = box_.child(row().children(
+                        [SlabSpanBasis::BeamCenter, SlabSpanBasis::Clear].map(|basis| {
+                            btn(basis.label(), FloorSpan(basis), basis == e.fields.slab_span)
+                                .flex_1()
+                        }),
+                    ));
+                    box_ = box_.child(tip(
+                        "検定スパンで短手を決定（同寸法はX）。RC規準は内法、梁芯間は略算です。",
+                    ));
+                    box_ = box_.child(btn("全箇所", Choice(6), e.mode == 6).w_full());
+                    for (i, name) in FixedSlabReinforcement::POSITIONS.iter().enumerate() {
+                        let bars = e.fields.slab_bars[i]
+                            .map_or_else(|| "未選択".into(), |b| b.to_string());
+                        box_ = box_.child(
+                            btn(&format!("{name}　{bars}"), Choice(i), e.mode == i).w_full(),
+                        );
+                    }
+                    let bars = e.fields.slab_bars;
+                    let selected = if e.mode == 6 {
+                        bars[0].filter(|b| bars.iter().all(|x| *x == Some(*b)))
+                    } else {
+                        bars[e.mode]
+                    };
+                    box_ = box_.child(
+                        row().flex_wrap().children(
+                            SlabBars::choices()
+                                .map(|b| btn(&b.to_string(), FloorPreset(b), selected == Some(b))),
+                        ),
+                    );
+                    box_ = box_.child(tip("交互@100は各径@200。外側中心30 mm、長期195 N/mm²。固定度が不足すると中央曲げを過小評価します。"));
+                }
+            } else if a == Property::Cuts {
                 box_ = box_.child(
                     row().flex_wrap().children(
                         e.fields

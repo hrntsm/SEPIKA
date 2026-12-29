@@ -8,6 +8,7 @@ pub enum Property {
     Support(usize),
     Zone,
     SlitFactors,
+    FloorBars,
     Transfer,
     Opening,
     Slit,
@@ -33,6 +34,7 @@ impl Property {
             Self::Buckling => "座屈長さ",
             Self::Zone => "剛域",
             Self::SlitFactors => "壁倍率",
+            Self::FloorBars => "床配筋",
             Self::Transfer => "伝達方向",
             Self::Opening => "壁開口",
             Self::Slit => "外周スリット",
@@ -81,6 +83,7 @@ impl Property {
             Self::SlitFactors => {
                 "取付方向を選択し、EI,GA の順で正の倍率を入力。例 1.5,1.2。空欄で指定を解除。分割壁は取付区間のみ有効です。"
             }
+            Self::FloorBars => "周辺固定を確認し、全箇所または位置ごとに配筋を選択します。",
             Self::Transfer => "床板の荷重伝達方向を選択してください。",
             Self::Opening => {
                 "始端距離,下端高さ,幅,高さ mm。例 OP1 500,300,1600,1200。登録済みは OP1 500,300。個別は符号を省略。"
@@ -294,6 +297,19 @@ impl Property {
                 );
                 f.labels = vec!["長さ指定".into(), "両端自動".into()];
             }
+            Self::FloorBars => {
+                let id = m.slab.ok_or_else(|| anyhow!("床板を選択してください"))?;
+                if let Some(layout) = model.slabs[id.index()].plate.fixed_reinforcement {
+                    f.checked[0] = true;
+                    f.slab_span = layout.span_basis;
+                    f.slab_bars = layout.bars.map(Some);
+                }
+                f.mode = 6;
+                f.caption = format!(
+                    "長期曲げの略算。上端は短手、下端は長手が外側です。{}",
+                    sepika_app::check_view::slab_bar_axes(model, &model.slabs[id.index()])
+                );
+            }
             Self::Transfer => {
                 let id = m.slab.ok_or_else(|| anyhow!("床板を選択してください"))?;
                 let dir = model.slabs[id.index()].plate.one_way;
@@ -323,6 +339,8 @@ const DIRECTIONS: [Option<OneWayDir>; 4] = [
 
 #[derive(Default)]
 pub struct Fields {
+    pub slab_span: SlabSpanBasis,
+    pub slab_bars: [Option<SlabBars>; 6],
     pub checked: [bool; 8],
     pub labels: Vec<String>,
     pub input: String,
@@ -364,6 +382,48 @@ fn brace_section(m: &Member) -> Result<(ElemId, SectionId)> {
         ElemId(m.element.unwrap() as u32),
         m.sections[1].ok_or_else(|| anyhow!("断面を指定してください"))?,
     ))
+}
+
+pub fn edit_floor_bars(s: &State, fields: &Fields) -> Result<Draft> {
+    let (model, m) = target(s)?;
+    let id = m.slab.ok_or_else(|| anyhow!("床板を選択してください"))?;
+    let slab = &model.slabs[id.index()];
+    let layout = if fields.checked[0] {
+        ensure!(
+            slab.plate.one_way.is_none(),
+            "伝達方向を二方向に設定してください"
+        );
+        ensure!(
+            fields.slab_bars.iter().all(Option::is_some),
+            "6か所すべての配筋を選択してください"
+        );
+        Some(FixedSlabReinforcement {
+            span_basis: fields.slab_span,
+            bars: fields.slab_bars.map(Option::unwrap),
+        })
+    } else {
+        None
+    };
+    ensure!(
+        layout != slab.plate.fixed_reinforcement,
+        "周辺固定の指定またはスパン・配筋の変更が必要です"
+    );
+    let detail = layout.map_or_else(
+        || "指定解除".into(),
+        |l| {
+            format!(
+                "周辺固定　{}　{}",
+                l.span_basis.label(),
+                l.bars.map(|b| b.to_string()).join(" / ")
+            )
+        },
+    );
+    Ok(Draft {
+        select: vec![m.key.clone()],
+        lines: vec![m.reference.clone()],
+        ops: vec![Box::new(SetFixedSlabReinforcement { id, layout })],
+        text: format!("{}　床配筋　{detail}", m.key),
+    })
 }
 
 pub fn edit(
