@@ -1620,6 +1620,37 @@ fn section_for_new_member(
     }
 }
 
+fn mapped_datum(
+    model: &Model,
+    ctx: &Ctx,
+    slab: &Slab,
+    from: StoryId,
+    to: StoryId,
+) -> Option<sepika_core::model::SlabDatum> {
+    use sepika_core::model::SlabDatum;
+    let SlabDatum::Beam(source) = slab.plate.datum else {
+        return Some(slab.plate.datum);
+    };
+    let (a, b) = model.support_member_axis(source)?;
+    let key = ctx.geometry_key(from, &[a, b])?;
+    let supports: HashSet<_> = model
+        .floor_assignment_regions
+        .regions
+        .iter()
+        .flat_map(|r| r.boundary.iter().map(|b| b.support))
+        .filter(|&s| {
+            let Some((u, v)) = model.support_member_axis(s) else {
+                return false;
+            };
+            [u, v]
+                .iter()
+                .all(|p| model.story_at(&ctx.spans, p[2]) == Some(to))
+                && ctx.geometry_key(to, &[u, v]).as_ref() == Some(&key)
+        })
+        .collect();
+    (supports.len() == 1).then(|| SlabDatum::Beam(*supports.iter().next().unwrap()))
+}
+
 /// 床板（境界の形）を配る。新しく作った床板の ID を返す。
 fn copy_regions(
     model: &mut Model,
@@ -1714,9 +1745,22 @@ fn copy_regions(
         };
         if let Some(id) = source.plate() {
             let slab = model.slabs[id.index()].clone();
+            let Some(datum) = mapped_datum(model, ctx, &slab, cmd.from, to) else {
+                report.skipped += 1;
+                report.detail(
+                    to,
+                    None,
+                    &item,
+                    old.into(),
+                    old.into(),
+                    "基準梁を対応付けられません",
+                );
+                continue;
+            };
             if let Some(existing) = before.plate() {
                 let target = &mut model.slabs[existing.index()];
                 let original = target.clone();
+                target.plate.datum = datum;
                 target.plate.method = slab.method();
                 target.plate.one_way = slab.one_way();
                 target.reference_story = slab.reference_story.map(|_| to);
@@ -1735,6 +1779,7 @@ fn copy_regions(
                 continue;
             }
             let plate = SlabPlate {
+                datum,
                 method: slab.method(),
                 one_way: slab.one_way(),
                 ..Default::default()
@@ -1879,7 +1924,12 @@ fn copy_slabs(
             report.skipped += 1;
             continue;
         };
+        let Some(datum) = mapped_datum(model, ctx, &sl, cmd.from, to) else {
+            report.skipped += 1;
+            continue;
+        };
         let plate = SlabPlate {
+            datum,
             method: sl.method(),
             one_way: sl.one_way(),
             ..Default::default()

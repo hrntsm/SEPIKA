@@ -803,6 +803,22 @@ impl EditCommand for DeleteMember {
         if let Err(error) = model.validate_damper_attr_refs() {
             return Box::new(RejectedEdit(error.to_string()));
         }
+        if model.slabs.iter().any(|s| {
+            s.plate.datum == sepika_core::model::SlabDatum::Beam(SupportMemberId::Primary(self.id))
+        }) {
+            return Box::new(RejectedEdit(
+                "削除する梁を基準とする床板の上面指定を変更してください".into(),
+            ));
+        }
+        if model
+            .beam_layouts
+            .iter()
+            .any(|g| g.supports().any(|s| s == SupportMemberId::Primary(self.id)))
+        {
+            return Box::new(RejectedEdit(
+                "先に支持先を参照する小梁の等分グループを解除してください".into(),
+            ));
+        }
         if model
             .edge_slabs
             .iter()

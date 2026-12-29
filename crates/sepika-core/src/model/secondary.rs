@@ -1,6 +1,34 @@
 //! 二次部材（小梁・間柱）。全体解析（剛性行列）には算入しない。
 
 use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum BeamDirection {
+    X,
+    Y,
+    Parallel(SupportMemberId),
+    Perpendicular(SupportMemberId),
+    Angle(f64),
+    Free([f64; 2]),
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BeamLayout {
+    pub boundary: Vec<SupportBoundary>,
+    pub direction: BeamDirection,
+    /// 等分点順。個別解除した位置は None。
+    pub slots: Vec<Option<SecondaryMemberId>>,
+}
+
+impl BeamLayout {
+    pub fn supports(&self) -> impl Iterator<Item = SupportMemberId> + '_ {
+        let reference = match self.direction {
+            BeamDirection::Parallel(s) | BeamDirection::Perpendicular(s) => Some(s),
+            _ => None,
+        };
+        self.boundary.iter().map(|b| b.support).chain(reference)
+    }
+}
 use crate::geom::same_member_endpoint;
 
 /// 二次部材を新規に配置する親（作業範囲）。

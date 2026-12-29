@@ -124,6 +124,19 @@ pub(crate) fn append_loads(
         EdgePlan::Strip { profile_mm, .. } => {
             for w in profile_mm.windows(2) {
                 let [[a, d], [b, e]] = [w[0], w[1]];
+                if a == b {
+                    if tip > 0. {
+                        out.push(MemberLoad::auto(
+                            s.beam,
+                            [0., 0., -1.],
+                            MemberLoadKind::Point {
+                                a,
+                                p: tip * (e - d).abs(),
+                            },
+                        ));
+                    }
+                    continue;
+                }
                 let w_tip = tip * (b - a).hypot(e - d) / (b - a);
                 line(out, s.beam, a, b, q * d + w_tip, q * e + w_tip);
             }

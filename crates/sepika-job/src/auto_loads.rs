@@ -771,6 +771,7 @@ mod tests {
         let mut m = make_square_slab_model();
         resolve_massless_slab_sections(&mut m);
         m.edge_slabs.push(EdgeSlab {
+            group: None,
             beam: ElemId(0),
             section: m.slabs[0].section().unwrap(),
             plan: EdgePlan::Strip {
@@ -824,6 +825,19 @@ mod tests {
         }
         m.materials[id.index()].density = -1.;
         assert!(m.resolve_edge_slabs().is_err());
+    }
+
+    #[test]
+    fn 自由辺の段差の先端荷重はその位置に一度だけ作用する() {
+        let mut m = edging();
+        let EdgePlan::Strip { profile_mm, .. } = &mut m.edge_slabs[0].plan else {
+            panic!()
+        };
+        *profile_mm = vec![[0., 1000.], [1000., 1000.], [1000., 2000.], [4000., 2000.]];
+        let shapes = m.resolve_edge_slabs().unwrap();
+        let dl = member_loads(&m, &shapes, EdgeCase::Dead).unwrap();
+        // 面荷重42 kNと先端荷重10 kN。始端まわりの合計は111 kN m。
+        assert_eq!(reactions(&dl, 0), [24250., 27750.]);
     }
 
     #[test]
@@ -922,6 +936,7 @@ mod tests {
         let slab_id = model.add_enclosed_slab_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
             SlabPlate {
+                datum: Default::default(),
                 fixed_reinforcement: None,
                 top_reinforcement: None,
                 section: None,
@@ -1502,6 +1517,7 @@ mod cascade_tests {
             mk_beam(3, 3, 0),
         ];
         let plate = SlabPlate {
+            datum: Default::default(),
             fixed_reinforcement: None,
             top_reinforcement: None,
             section: None,

@@ -1158,6 +1158,37 @@ pub struct SetSlabPlacement {
 
 impl EditCommand for SetSlabPlacement {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        self.set(model, sepika_core::model::SlabDatum::Fl)
+    }
+    fn label(&self) -> &str {
+        "床板鉛直配置変更"
+    }
+}
+
+pub struct SetSlabDatum {
+    pub placement: SetSlabPlacement,
+    pub datum: sepika_core::model::SlabDatum,
+}
+impl EditCommand for SetSlabDatum {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let inverse = self.placement.set(model, self.datum);
+        if inverse.rejection().is_none()
+            && !inverse.is_noop()
+            && self.placement.vertical_eccentricity_mm.is_some()
+        {
+            if let Err(e) = model.slab_top_z_mm(self.placement.id) {
+                inverse.apply(model);
+                return Box::new(RejectedEdit(format!("床板 {}　{e}", self.placement.id.0)));
+            }
+        }
+        inverse
+    }
+    fn label(&self) -> &str {
+        "床板上面の基準変更"
+    }
+}
+impl SetSlabPlacement {
+    fn set(&self, model: &mut Model, datum: sepika_core::model::SlabDatum) -> Box<dyn EditCommand> {
         if self
             .vertical_eccentricity_mm
             .is_some_and(|v| !v.is_finite())
@@ -1173,12 +1204,14 @@ impl EditCommand for SetSlabPlacement {
         let Some(slab) = model.slabs.iter_mut().find(|s| s.id == self.id) else {
             return Box::new(Noop);
         };
-        if slab.reference_story == self.reference_story
+        if slab.plate.datum == datum
+            && slab.reference_story == self.reference_story
             && slab.vertical_eccentricity_mm == self.vertical_eccentricity_mm
         {
             return Box::new(Noop);
         }
         let inverse = RestoreSlabPlacement {
+            datum: std::mem::replace(&mut slab.plate.datum, datum),
             id: self.id,
             reference_story: slab.reference_story,
             vertical_eccentricity_mm: slab.vertical_eccentricity_mm,
@@ -1187,12 +1220,10 @@ impl EditCommand for SetSlabPlacement {
         slab.vertical_eccentricity_mm = self.vertical_eccentricity_mm;
         Box::new(inverse)
     }
-    fn label(&self) -> &str {
-        "床板鉛直配置変更"
-    }
 }
 
 struct RestoreSlabPlacement {
+    datum: sepika_core::model::SlabDatum,
     id: SlabId,
     reference_story: Option<sepika_core::ids::StoryId>,
     vertical_eccentricity_mm: Option<f64>,
@@ -1205,6 +1236,7 @@ impl EditCommand for RestoreSlabPlacement {
         };
         Box::new(Self {
             id: self.id,
+            datum: std::mem::replace(&mut slab.plate.datum, self.datum),
             reference_story: std::mem::replace(&mut slab.reference_story, self.reference_story),
             vertical_eccentricity_mm: std::mem::replace(
                 &mut slab.vertical_eccentricity_mm,

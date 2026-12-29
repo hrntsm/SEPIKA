@@ -60,6 +60,7 @@ pub enum Pick {
     Direction(usize),
     Shape(Shape),
     Floor(FloorMode),
+    Datum(SlabDatum),
     Usage(Option<SlabUsage>),
 }
 
@@ -72,6 +73,7 @@ pub struct Form {
     pub row: Option<usize>,
     pub delete: bool,
     pub floor: FloorMode,
+    pub datum: SlabDatum,
     pub usage: Option<SlabUsage>,
 }
 
@@ -242,11 +244,16 @@ impl Form {
                 self.direction = i;
                 return Ok(None);
             }
+            Pick::Datum(datum) => {
+                self.datum = datum;
+                return Ok(None);
+            }
             Pick::Floor(mode) => {
                 self.floor = mode;
                 let plates = floors(s)?;
                 let first = &plates[0].plate;
                 self.usage = first.usage;
+                self.datum = first.datum;
                 return Ok(Some(match mode {
                     FloorMode::Finish | FloorMode::Extra if plates.len() == 1 => {
                         breakdown(first, mode == FloorMode::Extra)
@@ -475,6 +482,14 @@ fn usage_text(usage: Option<SlabUsage>) -> String {
         )
     })
 }
+pub fn datum_label(datum: SlabDatum) -> String {
+    match datum {
+        SlabDatum::Fl => "FL".into(),
+        SlabDatum::Sl => "SL".into(),
+        SlabDatum::Beam(s) => format!("{} 上端", super::floors::label(s)),
+    }
+}
+
 pub fn usage_label(u: Option<SlabUsage>) -> String {
     if u.is_none() {
         return "積載なし".into();
@@ -605,16 +620,25 @@ fn floor_edit(s: &State, f: &Form, input: &str, d: &mut Draft) -> Result<()> {
                 .name;
             let mm = input
                 .parse::<f64>()
-                .map_err(|_| anyhow!("FLから床上面までの距離を mm で入力してください"))?;
+                .map_err(|_| anyhow!("基準から床上面までの距離を mm で入力してください"))?;
             ensure!(mm.is_finite(), "床上面位置は有限値を指定してください");
             for s in &plates {
-                d.ops.push(Box::new(SetSlabPlacement {
-                    id: s.id,
-                    reference_story: Some(story),
-                    vertical_eccentricity_mm: Some(mm),
+                d.ops.push(Box::new(SetSlabDatum {
+                    datum: f.datum,
+                    placement: SetSlabPlacement {
+                        id: s.id,
+                        reference_story: Some(story),
+                        vertical_eccentricity_mm: Some(mm),
+                    },
                 }));
             }
-            format!("{name} FL {mm:+} mm")
+            let next = d.preview(&s.project)?;
+            let mut text = format!("{name} {} {mm:+} mm", datum_label(f.datum));
+            for slab in &plates {
+                let z = next.slab_top_z_mm(slab.id).map_err(anyhow::Error::msg)?;
+                text += &format!("　S{} 上面 Z {z:.1} mm", slab.id.0);
+            }
+            text
         }
         Usage => {
             let usage = if input == usage_text(f.usage) {

@@ -67,10 +67,7 @@ fn contains_position(span: [f64; 2], position: f64) -> bool {
 }
 
 fn slab_top_mm(model: &Model, id: SlabId) -> Option<f64> {
-    let slab = model.slab(id)?;
-    let reference = slab.reference_story?;
-    let story = model.stories.iter().find(|story| story.id == reference)?;
-    Some(story.fl_mm()? + slab.vertical_eccentricity_mm?)
+    model.slab_top_z_mm(id).ok()
 }
 
 #[derive(Clone, Copy)]

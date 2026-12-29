@@ -668,6 +668,56 @@ impl EditCommand for ApplyPreparedModel {
     }
 }
 
+/// 床板の断面・仕上げ・用途・分配方法を複写する。高さと配筋は複写しない。
+pub struct ApplySlabSpec {
+    pub region: sepika_core::ids::FloorPlateAssignmentRegionId,
+    pub plate: sepika_core::model::SlabPlate,
+}
+impl EditCommand for ApplySlabSpec {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        use sepika_core::model::*;
+        let mut plate = self.plate.clone();
+        plate.fixed_reinforcement = None;
+        plate.top_reinforcement = None;
+        plate.datum = sepika_core::model::SlabDatum::Fl;
+        let Some(id) = model
+            .floor_assignment_region(self.region)
+            .and_then(|r| r.assignment.plate())
+        else {
+            return AssignSlabToFloorPlateRegion {
+                region: self.region,
+                plate,
+            }
+            .apply(model);
+        };
+        if let Some(reason) =
+            crate::refs::rc_plate_section_error(model, plate.section, FrameSectionUse::Slab, id)
+        {
+            return Box::new(crate::RejectedEdit(reason));
+        }
+        let Some(s) = model.slabs.get_mut(id.index()) else {
+            return Box::new(Noop);
+        };
+        if s.plate.fixed_reinforcement.is_some() || s.plate.top_reinforcement.is_some() {
+            return Box::new(crate::RejectedEdit(format!(
+                "床板 {} の配筋を解除してから仕様を変更してください",
+                id.0
+            )));
+        }
+        plate.datum = s.plate.datum;
+        if s.plate == plate {
+            return Box::new(Noop);
+        }
+        Box::new(Self {
+            region: self.region,
+            plate: std::mem::replace(&mut s.plate, plate),
+        })
+    }
+    fn label(&self) -> &str {
+        "床板仕様の複写"
+    }
+}
+
 #[cfg(test)]
 mod origin_tests {
     use super::*;

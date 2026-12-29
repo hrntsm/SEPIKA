@@ -809,6 +809,23 @@ impl Controls<'_, '_> {
                 }),
             ),
         );
+        if let Some(sepika_app::model::SupportMemberId::Secondary(id)) = m.support
+            && let Some(group) = p
+                .model()
+                .beam_layouts
+                .iter()
+                .find(|g| g.slots.contains(&Some(id)))
+        {
+            box_ = box_.child(
+                self.button(
+                    format!("等分グループ　1/{}　規則変更・解除", group.slots.len() + 1),
+                    Action::Build(Build::Begin(Tool::Beam)),
+                    false,
+                )
+                .w_full()
+                .bg(rgb(c.mint)),
+            );
+        }
         if m.kind == "大梁" {
             box_ = box_.child(
                 self.button(
