@@ -2,7 +2,8 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
-| [0355](../0355-fixed-slab-reinforcement.md) | 周辺固定を明示した長方形床の長期曲げと指定配筋の照合 | — |
+| [0359](../0359-slab-span-basis.md) | 周辺固定床の新規配筋は梁芯間を既定にし、内法も選べるようにする | — |
+| [0358](../0358-fixed-slab-reinforcement.md) | 周辺固定を明示した長方形床の長期曲げと指定配筋の照合。検定スパンの選択と既定値は後続へ | [0359](../0359-slab-span-basis.md) |
 | [0259](../0259-combination-checks.md) | 一括検定の対象と支配組合せの集約。結果の保持・照合と設計案比較は後続へ | [0261](../0261-design-execution.md)、[0260](../0260-single-project-model.md) |
 | [0199](../0199-explicit-section-force-availability.md) | 通常の断面検定は有限な断面力と理由付きの欠落を区別する | — |
 | [0198](../0198-section-check-point-load-sides.md) | 集中荷重点と一致する検定断面では断面力が存在する各側を検定する（変更部分：主架構での切断側の採用単位） | [0262](../0262-section-selection-and-reuse.md) |

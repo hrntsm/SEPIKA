@@ -1,6 +1,6 @@
 # 周辺固定を明示した長方形床の長期曲げを指定配筋と照合する
 
-Status: accepted
+Status: partially superseded by ADR-0359（検定スパンの選択と既定値）
 
 ## 判断
 
