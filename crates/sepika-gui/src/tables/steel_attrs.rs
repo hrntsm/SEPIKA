@@ -106,9 +106,8 @@ fn parse_brace_count(s: &str) -> Result<Option<u32>, String> {
     Ok(Some(n))
 }
 
-/// 座屈長さ lk_y/lk_z の直接入力をパースする。空欄は `None`（未指定）、
-/// 入力があれば有限な正値を要求する。
-fn parse_positive_input(s: &str, label: &str) -> Result<Option<f64>, String> {
+/// 空欄は未指定とし、入力があれば有限な正値を要求する。
+pub(crate) fn parse_positive_input(s: &str, label: &str) -> Result<Option<f64>, String> {
     let s = s.trim();
     if s.is_empty() {
         return Ok(None);

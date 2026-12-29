@@ -28,8 +28,7 @@ pub enum IssueTargets {
 pub enum IssueSeverity {
     /// 解析が成立しない不備。解析前チェック（`precheck_model`）はこれで止める。
     Error,
-    /// 解析は成立するが、入力の取り違えである可能性が高いもの。
-    /// 解析を止めず警告を返す。
+    /// 解析を止めずに入力や解析上の仮定の確認を促す。
     Warning,
 }
 
@@ -131,10 +130,10 @@ fn support_label(support: sepika_core::model::SupportMemberId) -> String {
     }
 }
 
-/// 解析を妨げるモデルの不備をすべて集める。
+/// モデルの不備と解析前の警告を集める。
 ///
 /// 返す順は「モデル検証 → モデル全体の欠落 → 部材の入力不備 → 節点参照の不整合」で、
-/// `precheck_model` はこの先頭 1 件をエラーにする。
+/// `precheck_model` は最初のエラーで停止する。
 ///
 /// 先頭のモデル検証（[`Model::validate`]）が失敗したときは、その 1 件だけを返して
 /// 打ち切る。
@@ -400,28 +399,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
         }
     }
 
-    let zero_shear: Vec<ElemId> = model
-        .elements
-        .iter()
-        .filter(|e| matches!(e.kind, ElementKind::Beam))
-        .filter(|e| {
-            e.section
-                .and_then(|sid| model.sections.get(sid.index()))
-                .is_some_and(|s| s.as_y <= 0.0 || s.as_z <= 0.0)
-        })
-        .map(|e| e.id)
-        .collect();
-    if !zero_shear.is_empty() {
-        issues.push(ModelIssue::members(
-            "D06009",
-            "有効せん断断面積 As が 0 の断面を使う部材があります",
-            "ID ",
-            zero_shear,
-            "断面の有効せん断断面積 As が 0 です",
-            "断面に As（Asy・Asz）を設定してください。\
-             As は正の値が必要です。As=0 はせん断剛直の指定値には使えません。",
-        ));
-    }
+    beam_shear_area_issues(model, issues);
 
     let invalid_concrete_fc: Vec<ElemId> = model
         .elements
@@ -453,6 +431,71 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             "コンクリート Fc が未設定、0 以下、または非有限値です",
             "RC のコンクリート Fc に正の有限値を設定してください。",
         ));
+    }
+}
+
+fn beam_shear_area_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
+    use sepika_core::model::{ElementKind, PropertyBasis::Shape};
+
+    let mut zero_shear = Vec::new();
+    let mut automatic = std::collections::BTreeMap::<_, Vec<ElemId>>::new();
+    for elem in model
+        .elements
+        .iter()
+        .filter(|e| e.kind == ElementKind::Beam)
+    {
+        // 初期弾性剛性は端部断面を別指定しても中央断面を使う。
+        let Some(section) = model.element_section(elem) else {
+            continue;
+        };
+        if section.as_y <= 0.0 || section.as_z <= 0.0 {
+            zero_shear.push(elem.id);
+            continue;
+        }
+        if !section
+            .shape
+            .as_ref()
+            .is_some_and(SectionShape::supports_steel_shear_area_input)
+        {
+            continue;
+        }
+        let basis = section.property_basis;
+        let directions = match (basis.as_z, basis.as_y) {
+            (Shape, Shape) => "Asz（Qy）・Asy（Qz）",
+            (Shape, _) => "Asz（Qy）",
+            (_, Shape) => "Asy（Qz）",
+            _ => continue,
+        };
+        automatic.entry(directions).or_default().push(elem.id);
+    }
+    if !zero_shear.is_empty() {
+        issues.push(ModelIssue::members(
+            "D06009",
+            "有効せん断断面積 As が 0 の断面を使う部材があります",
+            "ID ",
+            zero_shear,
+            "断面の有効せん断断面積 As が 0 です",
+            "断面に As（Asy・Asz）を設定してください。\
+             As は正の値が必要です。As=0 はせん断剛直の指定値には使えません。",
+        ));
+    }
+    for (directions, ids) in automatic {
+        let risk = format!(
+            "形状から自動算定した {directions} では、せん断変形を過小評価するおそれがあります"
+        );
+        let remedy =
+            "断面ごとに初期弾性解析用のせん断有効断面積を確認し、必要に応じて修正してください。";
+        issues.push(
+            ModelIssue::members(
+                "D06067",
+                &risk,
+                "部材 ID ",
+                ids,
+                &format!("{risk}。{remedy}"),
+                remedy,
+            )
+            .warn(),
+        );
     }
 }
 
