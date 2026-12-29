@@ -201,9 +201,17 @@ fn link(out: &mut String, id: &str, index: &Index<'_>, base: &str) {
 }
 
 pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
+    sheet(
+        f,
+        &format!("計算書 {}", index.report_id),
+        Some((index, base)),
+    )
+}
+
+pub(super) fn sheet(f: &Figure, source: &str, links: Option<(&Index<'_>, &str)>) -> String {
     let mut body = String::new();
     let title = escape(&f.title);
-    let id = escape(index.report_id);
+    let id = escape(source);
     writeln!(
         body,
         r##"<title>{title}</title><rect width="1040" height="100%" fill="white"/>
@@ -215,7 +223,7 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
         escape(&wrap(&f.title, 83)[0])
     )
     .unwrap();
-    let (top, _) = graphic(&mut body, f, Some((index, base)));
+    let (top, _) = graphic(&mut body, f, links);
     writeln!(body,r##"<rect x="32" y="{top}" width="976" height="38" rx="4" fill="#e4f1ef"/><text x="48" y="{}" fill="#14564e">{}</text>"##,top+24,escape(f.legend)).unwrap();
     let mut y = top + 65;
     for item in f.drawing_items() {
@@ -223,7 +231,7 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
             continue;
         }
         let (color, _, _, dash) = paint(item.ink);
-        if let Some(key) = &item.target {
+        if let (Some(key), Some((index, base))) = (&item.target, links) {
             link(&mut body, key, index, base);
         }
         writeln!(body,r#"<path d="M35 {y}h10" stroke="{color}" stroke-width="4" stroke-dasharray="{dash}"/><text x="55" y="{y}" fill="{color}" font-weight="bold">{}</text>"#,escape(&item.label)).unwrap();
@@ -231,7 +239,7 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
             writeln!(body, r#"<text x="209" y="{y}">{}</text>"#, escape(&line)).unwrap();
             y += 22;
         }
-        if item.target.is_some() {
+        if item.target.is_some() && links.is_some() {
             body.push_str("</a>");
         }
         writeln!(body, r##"<path d="M32 {y}H1008" stroke="#dae5ea"/>"##).unwrap();
@@ -248,7 +256,11 @@ pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
             y += 22;
         }
     }
-    writeln!(body,r##"<text x="34" y="{y}" fill="#526578" font-size="13">計算書 {id}　／　略図・縮尺任意</text>"##).unwrap();
+    writeln!(
+        body,
+        r##"<text x="34" y="{y}" fill="#526578" font-size="13">{id}　／　略図・縮尺任意</text>"##
+    )
+    .unwrap();
     let h = y + 26;
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 {h}" width="1040" height="{h}" font-family="sans-serif" font-size="15" fill="#17364d">{body}</svg>

@@ -8981,3 +8981,71 @@ mod member_edit_boundary {
         assert_eq!(h.revision(), revision);
     }
 }
+
+#[test]
+fn 基準階での断面変更は先の同符号を優先し不足階だけ新設して一括で戻す() {
+    use crate::{CopyMode, CopyModes, SetElementSection, StoryTransfer};
+    use sepika_core::frame_gen::{frame_model, FrameSpec};
+    use sepika_core::ids::{NodeId, StoryId};
+    let mut m = frame_model(&FrameSpec {
+        with_slabs: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let [a, b, c] = [1, 2, 3].map(|i| {
+        m.elements
+            .iter()
+            .find(|e| e.nodes.as_slice() == [NodeId(i), NodeId(i + 8)])
+            .unwrap()
+            .id
+    });
+    m.sections.push(bare_section(SectionId(0), None));
+    for i in 0..2 {
+        let mut section = bare_section(SectionId(i + 1), None);
+        section.name = "G1".into();
+        section.floor = Some(m.stories[i as usize + 1].name.clone());
+        if i == 1 {
+            section.area = 200.;
+        }
+        m.sections.push(section);
+    }
+    let mut stack = UndoStack::new();
+    let op = StoryTransfer::new(
+        StoryId(1),
+        vec![StoryId(2), StoryId(3)],
+        CopyModes {
+            sections: CopyMode::Link,
+            ..Default::default()
+        },
+    )
+    .only_members([a]);
+    assert!(stack.run(&mut m, Box::new(op)));
+    assert!(
+        stack.run(
+            &mut m,
+            Box::new(SetElementSection {
+                elem: a,
+                section: Some(SectionId(1))
+            })
+        ),
+        "{:?}",
+        stack.last_error()
+    );
+    assert_eq!(m.elements[b.index()].section, Some(SectionId(2)));
+    assert_eq!(m.sections[2].area, 200.);
+    assert_eq!(m.elements[c.index()].section, Some(SectionId(3)));
+    assert_eq!(m.sections[3].floor.as_ref(), Some(&m.stories[3].name));
+    assert_eq!(
+        stack.id_changes(),
+        &[IdChange::SectionInserted(SectionId(3))]
+    );
+    stack.undo(&mut m);
+    assert_eq!(m.sections.len(), 3);
+    assert!(m.elements.iter().all(|e| e.section.is_none()));
+    stack.redo(&mut m);
+    assert_eq!(m.sections.len(), 4);
+    assert_eq!(m.elements[c.index()].section, Some(SectionId(3)));
+    assert!(stack.run(&mut m, Box::new(crate::DeleteSection { id: SectionId(0) })));
+    assert!(m.story_links.iter().all(|l| l.active));
+    assert_eq!(m.elements[c.index()].section, Some(SectionId(2)));
+}

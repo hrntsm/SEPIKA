@@ -30,19 +30,20 @@
 //!
 //! # 作るもの・作らないもの
 //!
-//! **部材と節点は作らない。** 架構そのものは作成ウィザードか手作業で先に用意されて
-//! いる前提で、この機能の役目は断面・荷重・床割りを配ることである。相手が見つから
-//! なかった分は件数を [`CopyStoryReport`] で返し、呼び出し側が利用者へ示す。
-//!
-//! 床と二次部材だけは、必要な節点がそろっていれば新しく作る（複製元にしかない床を
-//! 配れないと、床割りを配るという目的が果たせないため）。
+//! [`StoryTransfer::with_placement`] を指定すると建物節点と主架構を新設する。
+//! 解析区間・自動生成荷重は対象外。連動の対象は主架構の項目ごとに記録する。
 //!
 //! **断面の中身（寸法・材料）は書き換えない。** 複製先の階名を持つ同じ符号の断面が
 //! 既にあれば、寸法が違ってもそれを使う。断面はどの階の部材からでも参照できるため、
 //! 中身を書き換えると複製の対象範囲の外にある部材まで変わってしまう。寸法が食い違う
 //! 場合は [`CopyStoryReport::mismatched_sections`] で名指しし、利用者が判断する。
 
+mod links;
+mod placement;
+#[cfg(test)]
+mod tests;
 use super::*;
+pub(crate) use links::follow_story_links;
 use sepika_core::ids::{ElemId, NodeId, SectionId, SlabId, StoryId};
 use sepika_core::model::{
     FrameSectionUse, SecondaryMember, SecondaryMemberEnds, SecondaryMemberKind, Section, Slab,
@@ -78,6 +79,10 @@ impl CopyTargets {
 /// 複製の結果。ダイアログへ出して、何が配られて何が配られなかったかを示す。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CopyStoryReport {
+    pub nodes_created: usize,
+    pub members_created: usize,
+    pub walls_created: usize,
+    pub links_changed: usize,
     /// 断面を割り当てた部材の数。
     pub sections_assigned: usize,
     pub ends_changed: usize,
@@ -157,7 +162,8 @@ impl CopyStoryReport {
 
     /// 何か 1 つでも複製したか。
     pub fn changed(&self) -> bool {
-        self.ends_changed > 0
+        self.nodes_created + self.members_created + self.walls_created + self.links_changed > 0
+            || self.ends_changed > 0
             || self.sections_assigned > 0
             || self.sections_cleared > 0
             || self.loads_copied > 0
@@ -184,6 +190,15 @@ impl CopyStoryReport {
             return reason.clone();
         }
         let mut parts = Vec::new();
+        if self.members_created > 0 || self.walls_created > 0 {
+            parts.push(format!(
+                "新設　節点 {}・部材 {}・壁版 {}",
+                self.nodes_created, self.members_created, self.walls_created
+            ));
+        }
+        if self.links_changed > 0 {
+            parts.push(format!("連動設定 {} 件", self.links_changed));
+        }
         if self.ends_changed > 0 {
             parts.push(format!("材端条件 {} 部材", self.ends_changed));
         }
@@ -293,6 +308,8 @@ impl Axis1d {
 
 /// 節点座標の正規化と、正規化キーからの逆引き。
 struct CoordIndex {
+    x: Axis1d,
+    y: Axis1d,
     /// 標高の代表値。
     z: Axis1d,
     /// 節点ごとの正規化キー（`model.nodes` と同順）。
@@ -303,8 +320,23 @@ struct CoordIndex {
 
 impl CoordIndex {
     fn build(model: &Model) -> Self {
-        let x = Axis1d::build(model.nodes.iter().map(|n| n.coord[0]));
-        let y = Axis1d::build(model.nodes.iter().map(|n| n.coord[1]));
+        let ends: Vec<_> = model
+            .beams()
+            .chain(model.posts())
+            .filter_map(|sm| model.secondary_member_end_points(sm))
+            .flat_map(|(a, b)| [a, b])
+            .collect();
+        let axis = |i: usize| {
+            Axis1d::build(
+                model
+                    .nodes
+                    .iter()
+                    .map(|n| n.coord[i])
+                    .chain(ends.iter().map(|p| p[i])),
+            )
+        };
+        let x = axis(0);
+        let y = axis(1);
         let z = Axis1d::build(model.nodes.iter().map(|n| n.coord[2]));
         let mut keys = Vec::with_capacity(model.nodes.len());
         for n in &model.nodes {
@@ -324,7 +356,13 @@ impl CoordIndex {
                 .filter(|(n, _)| !masters.contains(&n.id))
                 .map(|(n, &key)| (key, n.id)),
         );
-        Self { z, keys, by_key }
+        Self {
+            x,
+            y,
+            z,
+            keys,
+            by_key,
+        }
     }
 
     /// 節点の平面位置（正規化した XY の番号）。
@@ -340,7 +378,14 @@ impl CoordIndex {
 }
 
 /// 材端・頂点 1 点分のキー。
-type PointKey = (usize, usize, i64);
+type PointKey = (usize, usize, Height);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Height {
+    Level(i64),
+    FromBottom(u64),
+    FromTop(u64),
+}
 
 /// 部材・床・二次部材の対応付けキー。
 type PlanKey = Vec<PointKey>;
@@ -384,6 +429,14 @@ pub enum CopyMode {
     Empty,
     Update,
     Mirror,
+    Link,
+    Independent,
+}
+
+impl CopyMode {
+    fn once(self) -> bool {
+        matches!(self, Self::Empty | Self::Update | Self::Mirror)
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -401,6 +454,7 @@ pub struct StoryTransfer {
     modes: CopyModes,
     members: Option<HashSet<ElemId>>,
     legacy: bool,
+    placement: bool,
 }
 
 impl CopyStory {
@@ -451,7 +505,13 @@ impl StoryTransfer {
             modes,
             members: None,
             legacy: false,
+            placement: false,
         }
+    }
+    /// 空いている位置に建物節点・主架構と壁版を新設する。
+    pub fn with_placement(mut self, enabled: bool) -> Self {
+        self.placement = enabled;
+        self
     }
     pub fn only_members(mut self, ids: impl IntoIterator<Item = ElemId>) -> Self {
         self.members = Some(ids.into_iter().collect());
@@ -467,7 +527,12 @@ impl StoryTransfer {
     /// モデルを丸ごと複製して試算するため、一覧のためだけにもう一度走らせない。
     pub fn preview(&self, model: &Model) -> CopyStoryReport {
         match self.copied_model(model) {
-            Ok((_, report)) => report,
+            Ok((mut candidate, mut report)) => {
+                if let Err(reason) = links::propagate(model, &mut candidate, &mut report, &[]) {
+                    report.rejection = Some(reason);
+                }
+                report
+            }
             Err(reason) => CopyStoryReport {
                 rejection: Some(reason),
                 ..Default::default()
@@ -476,6 +541,11 @@ impl StoryTransfer {
     }
 
     fn copied_model(&self, model: &Model) -> Result<(Model, CopyStoryReport), String> {
+        if matches!(self.modes.slabs, CopyMode::Link | CopyMode::Independent)
+            || matches!(self.modes.secondary, CopyMode::Link | CopyMode::Independent)
+        {
+            return Err("連動対象は主架構の断面・材端回転・部材荷重です".into());
+        }
         if self.members.is_some()
             && (self.modes.slabs != CopyMode::Off || self.modes.secondary != CopyMode::Off)
         {
@@ -572,7 +642,7 @@ impl EditCommand for StoryTransfer {
     }
 }
 
-/// モデル全体を復元する逆操作（[`CopyStory`] 専用）。
+/// 複製・連動で追加された断面も含めて復元する。
 struct RestoreModel {
     old: Model,
 }
@@ -635,6 +705,7 @@ impl<K: Eq + std::hash::Hash, T> PlanIndex<K, T> {
 struct Ctx {
     stories: Vec<Option<StoryId>>,
     coords: CoordIndex,
+    distances: HashMap<NodeId, Height>,
     /// 階ごとの帰属区間 `(下端, 上端)`（`model.stories` と同順）。
     spans: Vec<(f64, f64)>,
 }
@@ -644,6 +715,43 @@ impl Ctx {
         Self {
             stories: model.node_stories(),
             coords: CoordIndex::build(model),
+            distances: model
+                .frame_connections
+                .iter()
+                .filter_map(|c| {
+                    use sepika_core::model::{AttachmentPosition, FrameConnection};
+                    let FrameConnection::Attachment {
+                        host,
+                        node,
+                        position,
+                        ..
+                    } = c
+                    else {
+                        return None;
+                    };
+                    let e = model.element(*host)?;
+                    let [i, j] = e.nodes.as_slice() else {
+                        return None;
+                    };
+                    let (a, b) = (model.node(*i)?.coord[2], model.node(*j)?.coord[2]);
+                    if a == b {
+                        return None;
+                    }
+                    let (mm, bottom) = match position {
+                        AttachmentPosition::FromI(mm) => (*mm, a < b),
+                        AttachmentPosition::FromJ(mm) => (*mm, b < a),
+                        _ => return None,
+                    };
+                    Some((
+                        *node,
+                        if bottom {
+                            Height::FromBottom(mm.to_bits())
+                        } else {
+                            Height::FromTop(mm.to_bits())
+                        },
+                    ))
+                })
+                .collect(),
             spans: model.story_spans(),
         }
     }
@@ -652,7 +760,12 @@ impl Ctx {
         let (bottom, top) = *self.spans.get(story.index())?;
         let plan = self.coords.plan(node)?;
         let z = model.nodes.get(node.index())?.coord[2];
-        Some((plan.0, plan.1, level_tag(z, bottom, top)))
+        let height = self
+            .distances
+            .get(&node)
+            .copied()
+            .unwrap_or_else(|| Height::Level(level_tag(z, bottom, top)));
+        Some((plan.0, plan.1, height))
     }
 
     /// 材端・頂点の並びから対応付けキーを作る（順序の違いを吸収するため整列）。
@@ -663,6 +776,27 @@ impl Ctx {
             .collect::<Option<Vec<_>>>()?;
         keys.sort_unstable();
         Some(keys)
+    }
+
+    fn geometry_key(&self, story: StoryId, points: &[[f64; 3]]) -> Option<PlanKey> {
+        let &(bottom, top) = self.spans.get(story.index())?;
+        let mut keys = points
+            .iter()
+            .map(|&[x, y, z]| {
+                Some((
+                    self.coords.x.find(x)?,
+                    self.coords.y.find(y)?,
+                    Height::Level(level_tag(z, bottom, top)),
+                ))
+            })
+            .collect::<Option<PlanKey>>()?;
+        keys.sort_unstable();
+        Some(keys)
+    }
+
+    fn secondary_key(&self, m: &Model, story: StoryId, sm: &SecondaryMember) -> Option<PlanKey> {
+        let (a, b) = m.secondary_member_end_points(sm)?;
+        self.geometry_key(story, &[a, b])
     }
 
     /// 複製元の節点に対応する複製先の節点（同じ平面位置で標高差 `dz`）。
@@ -684,6 +818,12 @@ impl Ctx {
 /// 複製の本体。
 fn copy_into(model: &mut Model, cmd: &StoryTransfer) -> CopyStoryReport {
     let mut report = CopyStoryReport::default();
+    if cmd.placement {
+        if let Err(reason) = placement::build(model, cmd, &mut report) {
+            report.rejection = Some(reason);
+            return report;
+        }
+    }
     let ctx = Ctx::build(model);
     for &to in &cmd.to {
         if to == cmd.from {
@@ -704,6 +844,20 @@ fn copy_one(
     to: StoryId,
     report: &mut CopyStoryReport,
 ) {
+    if let Err(reason) = links::configure(model, ctx, cmd, to, report) {
+        report.rejection = Some(reason);
+        return;
+    }
+    copy_values(model, ctx, cmd, to, report);
+}
+
+fn copy_values(
+    model: &mut Model,
+    ctx: &Ctx,
+    cmd: &StoryTransfer,
+    to: StoryId,
+    report: &mut CopyStoryReport,
+) {
     let from = cmd.from;
     let (Some(src_story), Some(dst_story)) = (
         model.stories.get(from.index()),
@@ -717,10 +871,10 @@ fn copy_one(
     let dz = dst_sl - src_sl;
     let dst_story_name = dst_story.name.clone();
 
-    if cmd.modes.sections != CopyMode::Off {
+    if cmd.modes.sections.once() {
         copy_sections(model, ctx, cmd, to, &dst_story_name, report);
     }
-    if cmd.modes.ends != CopyMode::Off {
+    if cmd.modes.ends.once() {
         copy_ends(model, ctx, cmd, to, report);
     }
     let created_slabs = if cmd.modes.slabs != CopyMode::Off {
@@ -728,10 +882,10 @@ fn copy_one(
     } else {
         Vec::new()
     };
-    if cmd.modes.secondary != CopyMode::Off {
+    if !cmd.placement && cmd.modes.secondary != CopyMode::Off {
         copy_secondary(model, ctx, cmd, to, dz, &dst_story_name, report);
     }
-    if cmd.modes.loads != CopyMode::Off {
+    if cmd.modes.loads.once() {
         if cmd.members.is_none() {
             copy_slab_loads(model, ctx, cmd, to, &created_slabs, report);
         }
@@ -876,8 +1030,8 @@ fn slabs_by_plan(model: &Model, ctx: &Ctx, story: StoryId) -> PlanIndex<PlanKey,
         if slab_story(model, ctx, sl) != Some(story) {
             return None;
         }
-        let boundary = sl.boundary_nodes(model)?;
-        Some((ctx.key(model, story, &boundary)?, sl.id))
+        let boundary = sl.boundary_coords(model)?;
+        Some((ctx.geometry_key(story, &boundary)?, sl.id))
     }))
 }
 
@@ -971,7 +1125,7 @@ fn secondary_by_plan(
         if secondary_story(model, ctx, sm) != Some(story) {
             return None;
         }
-        let key = ctx.key(model, story, &secondary_nodes(model, sm)?)?;
+        let key = ctx.secondary_key(model, story, sm)?;
         Some(((sm.kind, key), slot))
     }))
 }
@@ -983,7 +1137,14 @@ fn secondary_by_plan(
 fn slab_story(model: &Model, ctx: &Ctx, slab: &Slab) -> Option<StoryId> {
     let refs: Vec<sepika_core::ids::NodeId> = match slab.boundary_nodes(model) {
         Some(b) => b,
-        None => slab.reference_node(model).into_iter().collect(),
+        None => {
+            return slab
+                .boundary_coords(model)?
+                .iter()
+                .map(|p| model.story_at(&ctx.spans, p[2]))
+                .max()
+                .flatten()
+        }
     };
     refs.iter()
         .filter_map(|nid| model.nodes.get(nid.index()))
@@ -1213,8 +1374,8 @@ fn copy_sections(
         .iter()
         .filter(|sl| slab_story(model, ctx, sl) == Some(cmd.from))
         .filter_map(|sl| {
-            let boundary = sl.boundary_nodes(model)?;
-            Some((ctx.key(model, cmd.from, &boundary)?, sl.section()))
+            let boundary = sl.boundary_coords(model)?;
+            Some((ctx.geometry_key(cmd.from, &boundary)?, sl.section()))
         })
         .collect();
     for (key, src_sec) in src {
@@ -1276,7 +1437,7 @@ fn copy_sections(
             if secondary_story(model, ctx, sm) != Some(cmd.from) {
                 return None;
             }
-            let key = ctx.key(model, cmd.from, &secondary_nodes(model, sm)?)?;
+            let key = ctx.secondary_key(model, cmd.from, sm)?;
             Some(((sm.kind, key), sm.section))
         })
         .collect();
@@ -1454,39 +1615,45 @@ fn copy_regions(
     name: &str,
     report: &mut CopyStoryReport,
 ) -> Vec<SlabId> {
+    let region_key = |story, id| {
+        let points = model.floor_assignment_region_coords(id)?;
+        if points.is_empty()
+            || points
+                .iter()
+                .any(|p| model.story_at(&ctx.spans, p[2]) != Some(story))
+        {
+            return None;
+        }
+        ctx.geometry_key(story, &points)
+    };
     let regions = |story| {
         PlanIndex::build(
             model
                 .floor_assignment_regions
                 .regions
                 .iter()
-                .filter_map(|r| {
-                    let nodes = model.floor_assignment_region_nodes(r.id)?;
-                    if nodes.is_empty()
-                        || nodes
-                            .iter()
-                            .any(|n| ctx.stories.get(n.index()) != Some(&Some(story)))
-                    {
-                        return None;
-                    }
-                    Some((ctx.key(model, story, &nodes)?, r.id))
-                }),
+                .filter_map(|r| Some((region_key(story, r.id)?, r.id))),
         )
     };
     let dst = regions(to);
     let src = regions(cmd.from);
     let mut changes = Vec::new();
     for r in &model.floor_assignment_regions.regions {
-        let Some(nodes) = model.floor_assignment_region_nodes(r.id) else {
-            continue;
-        };
-        let Some(key) = ctx.key(model, cmd.from, &nodes) else {
+        let Some(key) = region_key(cmd.from, r.id) else {
             continue;
         };
         if src.get(&key) != Some(&r.id) {
             continue;
         }
         let Some(&region) = dst.get(&key) else {
+            report.detail(
+                to,
+                None,
+                "床板",
+                format!("床領域 #{}", r.id.0),
+                "保留".into(),
+                "対応する支持辺なし・重複",
+            );
             report.skipped += 1;
             continue;
         };
@@ -1745,9 +1912,9 @@ fn copy_slab_loads(
         .iter()
         .filter(|sl| slab_story(model, ctx, sl) == Some(cmd.from))
         .filter_map(|sl| {
-            let boundary = sl.boundary_nodes(model)?;
+            let boundary = sl.boundary_coords(model)?;
             Some((
-                ctx.key(model, cmd.from, &boundary)?,
+                ctx.geometry_key(cmd.from, &boundary)?,
                 sl.plate.loads.clone(),
                 sl.plate.usage,
             ))
@@ -1837,6 +2004,9 @@ fn copy_secondary(
     dst_story_name: &str,
     report: &mut CopyStoryReport,
 ) {
+    let supports = cmd
+        .placement
+        .then(|| placement::Supports::build(model, ctx, cmd.from, to));
     let source = secondary_by_plan(model, ctx, cmd.from);
     if cmd.modes.secondary == CopyMode::Mirror {
         let targets = secondary_by_plan(model, ctx, to);
@@ -1847,8 +2017,7 @@ fn copy_secondary(
                 if secondary_story(model, ctx, sm) != Some(cmd.from) {
                     return None;
                 }
-                ctx.key(model, cmd.from, &secondary_nodes(model, sm)?)
-                    .map(|k| (sm.kind, k))
+                ctx.secondary_key(model, cmd.from, sm).map(|k| (sm.kind, k))
             })
             .collect();
         src_keys.extend(targets.ambiguous);
@@ -1930,11 +2099,12 @@ fn copy_secondary(
         .collect();
     let mut mapped: HashMap<SectionId, SectionId> = HashMap::new();
     for sm in src {
-        let Some(src_nodes) = secondary_nodes(model, &sm) else {
+        let nodes = secondary_nodes(model, &sm);
+        if nodes.is_none() && !cmd.placement {
             report.skipped += 1;
             continue;
-        };
-        let Some(plan) = ctx.key(model, cmd.from, &src_nodes) else {
+        }
+        let Some(plan) = ctx.secondary_key(model, cmd.from, &sm) else {
             report.skipped += 1;
             continue;
         };
@@ -1956,9 +2126,11 @@ fn copy_secondary(
                 let Some(target) = secondary_at(model, slot) else {
                     continue;
                 };
-                if secondary_nodes(model, target).is_none_or(|n| {
-                    ctx.point_key(model, to, n[0]) != ctx.point_key(model, cmd.from, src_nodes[0])
-                }) || std::mem::discriminant(&sm.ends) != std::mem::discriminant(&target.ends)
+                let first = |story, sm: &SecondaryMember| {
+                    ctx.geometry_key(story, &[model.secondary_member_end_points(sm)?.0])
+                };
+                if first(to, target) != first(cmd.from, &sm)
+                    || std::mem::discriminant(&sm.ends) != std::mem::discriminant(&target.ends)
                 {
                     report.skipped += 1;
                     continue;
@@ -1987,26 +2159,38 @@ fn copy_secondary(
             report.skipped += 1;
             continue;
         }
-        let (Some(a), Some(b)) = (
-            ctx.mapped_node(model, src_nodes[0], dz),
-            ctx.mapped_node(model, src_nodes[1], dz),
-        ) else {
-            report.skipped += 1;
-            continue;
+        let (id, ends) = if let Some(supports) = &supports {
+            let Some(ends) = supports.ends(sm.ends) else {
+                report.detail(
+                    to,
+                    None,
+                    "二次部材",
+                    sm.name.clone(),
+                    "保留".into(),
+                    "対応する支持材なし・重複",
+                );
+                report.skipped += 1;
+                continue;
+            };
+            (model.alloc_secondary_member_id(), ends)
+        } else {
+            let Some([i, j]) = nodes else { continue };
+            let (Some(a), Some(b)) = (ctx.mapped_node(model, i, dz), ctx.mapped_node(model, j, dz))
+            else {
+                report.skipped += 1;
+                continue;
+            };
+            let supported = [
+                true,
+                !matches!(sm.ends, SecondaryMemberEnds::Cantilever { .. }),
+            ];
+            let coords = [a, b].map(|id| model.nodes[id.index()].coord);
+            let id = model.alloc_secondary_member_id();
+            (
+                id,
+                model.secondary_ends_from_coords(id, sm.kind, coords, supported),
+            )
         };
-        let (Some(ca), Some(cb)) = (
-            model.nodes.get(a.index()).map(|n| n.coord),
-            model.nodes.get(b.index()).map(|n| n.coord),
-        ) else {
-            report.skipped += 1;
-            continue;
-        };
-        let supported = match sm.ends {
-            SecondaryMemberEnds::Cantilever { .. } => [true, false],
-            _ => [true, true],
-        };
-        let id = model.alloc_secondary_member_id();
-        let ends = model.secondary_ends_from_coords(id, sm.kind, [ca, cb], supported);
         if !cmd.legacy && matches!(ends, SecondaryMemberEnds::Detached(_)) {
             report.skipped += 1;
             continue;

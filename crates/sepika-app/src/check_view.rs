@@ -426,6 +426,44 @@ pub fn web_shear(row: &BeamDesignResult) -> Option<(&str, RatioView)> {
     })
 }
 
+/// 現在の入力と一致する検定記録から抜粋した二次部材・床板の結果。
+pub struct FloorChecks {
+    members: Vec<sepika_design_jp::floor::BeamCheck>,
+    slabs: Vec<sepika_design_jp::floor::SlabCheck>,
+}
+
+impl crate::app::App {
+    pub fn recorded_floor_checks(&self) -> Result<FloorChecks, String> {
+        self.require_design_input()?;
+        let bundle = self
+            .state()
+            .scoped
+            .results
+            .as_ref()
+            .ok_or("検定記録がありません")?;
+        Ok(FloorChecks {
+            members: bundle.beam_checks.clone(),
+            slabs: bundle.slab_checks.clone(),
+        })
+    }
+}
+
+impl FloorChecks {
+    pub fn member(
+        &self,
+        target: sepika_design_jp::floor::BeamCheckTarget,
+    ) -> Option<&BeamDesignResult> {
+        self.members.iter().find(|r| r.1 == target).map(|r| &r.2)
+    }
+
+    pub fn slab(
+        &self,
+        id: sepika_core::ids::SlabId,
+    ) -> Option<&sepika_design_jp::floor::SlabDesignResult> {
+        self.slabs.iter().find(|r| r.0 == id).map(|r| &r.1)
+    }
+}
+
 pub struct BeamSummary {
     pub forces_available: bool,
     pub deflection_denominator: Option<f64>,

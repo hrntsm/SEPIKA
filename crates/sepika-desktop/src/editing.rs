@@ -4320,6 +4320,42 @@ mod tests {
         }
 
         #[test]
+        fn 床板の自重と仕上げと地震用積載だけを重量内訳に一度ずつ含める() {
+            use sepika_app::app::frame_review::{WeightReceiver, WeightSource};
+            let mut s = bay();
+            place_slabs(&mut s, 1);
+            let mut form = Form::begin(&s, Kind::Floor).unwrap().0;
+            apply(&mut s, Kind::Floor, &form, "仕上げ=0.4 天井=0.1");
+            form.floor = FloorMode::Usage;
+            apply(&mut s, Kind::Floor, &form, "3,2,1,0.4");
+            let weights = s.project.session.frame_review_task(None, 1., true)()
+                .weights
+                .unwrap()
+                .unwrap();
+            let mut slab_n = 0.;
+            let mut finish_n = 0.;
+            let mut live_n = 0.;
+            for &(source, w) in &weights.floors[1].entries {
+                match source {
+                    WeightSource::Slab(WeightReceiver::Member(_)) => slab_n += w.design_n,
+                    WeightSource::RemainingDead(_) => {
+                        finish_n += w.design_n;
+                        close(w.design_n, w.physical_n);
+                    }
+                    WeightSource::Gravity { case, .. } => {
+                        assert_eq!(weights.cases[&case], "LL(地震用)");
+                        live_n += w.design_n;
+                        close(w.design_n, w.physical_n);
+                    }
+                    _ => {}
+                }
+            }
+            close(slab_n, 194400.);
+            close(finish_n, 27000.);
+            close(live_n, 21600.);
+        }
+
+        #[test]
         fn 対称な床板の架構用積載荷重だけでは四隅の柱の圧縮と支点反力が等しい() {
             let mut s = bay();
             let id = place_slabs(&mut s, 1);

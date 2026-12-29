@@ -14,6 +14,8 @@ mod collect;
 mod coverage;
 mod display;
 mod document;
+mod drawings;
+pub use drawings::DrawingSnapshot;
 mod figures;
 mod html;
 mod info;

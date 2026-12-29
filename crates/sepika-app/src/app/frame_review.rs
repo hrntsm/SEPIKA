@@ -6,7 +6,10 @@ use sepika_core::{
     ids::{ElemId, NodeId, WallPlateId},
     model::{FrameConnection, FrameInspection, Model},
 };
-pub use sepika_job::segment_analysis::{MpcSource, PreparedFrame, PreparedMpc, PreparedSegment};
+pub use sepika_job::segment_analysis::{
+    LayerResponse, MpcSource, PreparedFrame, PreparedMpc, PreparedSegment, PreparedSeismic,
+    PreparedWeights, SeismicFloor, StoryWeightBreakdown, WeightPair, WeightReceiver, WeightSource,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +62,24 @@ pub enum PreparedTarget {
     Member(ElemId),
     Segment(ElemId, usize),
     Wall(WallPlateId),
+}
+
+/// 最大層間変位を与える柱または壁端の表示名と、選択する元材。
+pub fn drift_target(row: &LayerResponse) -> Option<(String, PreparedTarget)> {
+    use sepika_design_jp::secondary::{
+        stiffness_ratio::DriftTarget, story_metrics::drift_target_text,
+    };
+    let target = row.record.drift.as_ref().ok()?.as_ref()?.member.target;
+    let source = match target {
+        DriftTarget::Column(id) => PreparedTarget::Member(id),
+        DriftTarget::WallEdge {
+            plate: Some(id), ..
+        } => PreparedTarget::Wall(id),
+        DriftTarget::WallEdge {
+            plate: None, wall, ..
+        } => PreparedTarget::Member(wall),
+    };
+    Some((drift_target_text(&target), source))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +181,8 @@ pub struct FrameReview {
     pub nodes: usize,
     pub segments: usize,
     pub prepared: Option<Result<PreparedFrame, String>>,
+    pub weights: Option<Result<PreparedWeights, String>>,
+    pub seismic: Option<Result<PreparedSeismic, String>>,
     constraints: ConstraintIndex,
 }
 impl FrameReview {
@@ -353,6 +376,13 @@ impl FrameReview {
         Ok(())
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReviewMode {
+    Inspect,
+    Prepare,
+    StoryResponse,
+}
+
 impl App {
     /// 入力の複製で診断する。選択範囲の確認では全体診断と準備計算を行わない。
     pub fn frame_review_task(
@@ -360,6 +390,24 @@ impl App {
         scope: Option<BTreeSet<ElemId>>,
         search_mm: f64,
         prepare: bool,
+    ) -> impl FnOnce() -> FrameReview + Send + 'static {
+        self.review_task(
+            scope,
+            search_mm,
+            if prepare {
+                ReviewMode::Prepare
+            } else {
+                ReviewMode::Inspect
+            },
+        )
+    }
+
+    /// 選択範囲があるときは接続だけを確認する。層応答は明示要求時のみ標準 EX・EY を解く。
+    pub fn review_task(
+        &self,
+        scope: Option<BTreeSet<ElemId>>,
+        search_mm: f64,
+        mode: ReviewMode,
     ) -> impl FnOnce() -> FrameReview + Send + 'static {
         let m = self.core.model.clone();
         let cfg = self.core.analysis_cfg;
@@ -370,6 +418,8 @@ impl App {
                 nodes: 0,
                 segments: 0,
                 prepared: None,
+                weights: None,
+                seismic: None,
                 constraints: ConstraintIndex::default(),
             };
             let valid = m
@@ -382,7 +432,7 @@ impl App {
                     DiagSeverity::Error,
                     reason.clone(),
                 ));
-                if prepare && scope.is_none() {
+                if mode != ReviewMode::Inspect && scope.is_none() {
                     result.prepared = Some(Err(reason));
                 }
                 return result;
@@ -402,29 +452,36 @@ impl App {
                     message,
                 ));
             }
-            if scope.is_none() && prepare {
-                result.prepared = Some(
-                    match sepika_job::segment_analysis::check_segments(&inspection, &cfg) {
-                        Ok((frame, notices)) => {
-                            result.findings.extend(
-                                notices
-                                    .into_iter()
-                                    .map(|d| Finding::diagnostic(Stage::Preparation, d, &m)),
-                            );
-                            result.constraints = ConstraintIndex::new(&frame);
-                            Ok(frame)
-                        }
-                        Err(e) => {
-                            let message = e.to_string();
-                            result.findings.push(Finding::new(
-                                Stage::Preparation,
-                                DiagSeverity::Error,
-                                message.clone(),
-                            ));
-                            Err(message)
-                        }
-                    },
-                );
+            if scope.is_none() && mode != ReviewMode::Inspect {
+                let check = if mode == ReviewMode::StoryResponse {
+                    sepika_job::segment_analysis::analyze_story_response
+                } else {
+                    sepika_job::segment_analysis::check_segments
+                };
+                result.prepared = Some(match check(&inspection, &cfg) {
+                    Ok(checked) => {
+                        let frame = checked.frame;
+                        let notices = checked.notices;
+                        result.weights = Some(checked.weights);
+                        result.seismic = Some(checked.seismic);
+                        result.findings.extend(
+                            notices
+                                .into_iter()
+                                .map(|d| Finding::diagnostic(Stage::Preparation, d, &m)),
+                        );
+                        result.constraints = ConstraintIndex::new(&frame);
+                        Ok(frame)
+                    }
+                    Err(e) => {
+                        let message = e.to_string();
+                        result.findings.push(Finding::new(
+                            Stage::Preparation,
+                            DiagSeverity::Error,
+                            message.clone(),
+                        ));
+                        Err(message)
+                    }
+                });
             }
             result.findings.sort_by_key(|r| match r.severity {
                 DiagSeverity::Error => 0,

@@ -497,6 +497,13 @@ impl Mesh {
     }
 }
 
+/// 標準地震ケースの節点 ID 順の変位と、下層順の加力方向の層せん断力。
+pub struct SegmentStoryResponse<'a> {
+    pub dir: crate::statics::analysis::SeismicDir,
+    pub disp: &'a [[f64; 6]],
+    pub shear_n: &'a [f64],
+}
+
 /// 一つの準備済みモデルに限り、区間への展開と単独ケースの応答を共有する。
 pub struct SegmentSolver {
     mesh: Mesh,
@@ -795,6 +802,32 @@ impl SegmentSolver {
             self.cases.insert(id, result);
         }
         loads.ok_or_else(|| SolveError::InvalidInput("荷重組合せに項がありません".into()))
+    }
+
+    /// 準備済みの標準 EX または EY を単独で解く。層せん断力が欠けた場合はエラー。
+    pub fn story_response(
+        &mut self,
+        id: LoadCaseId,
+    ) -> Result<SegmentStoryResponse<'_>, SolveError> {
+        let dir = self
+            .mesh
+            .model
+            .load_case(id)
+            .and_then(crate::statics::analysis::SeismicDir::from_standard_case)
+            .ok_or_else(|| SolveError::InvalidInput("層応答には標準 EX・EY が必要です".into()))?;
+        self.solve_cases("", &[(id, 1.)])?;
+        let result = &self.cases[&id];
+        let shear_n = result
+            .story_shears
+            .as_ref()
+            .map(|axes| axes[dir.horizontal_index()].as_slice())
+            .filter(|q| q.len() == self.mesh.model.layer_count() && q.iter().all(|n| n.is_finite()))
+            .ok_or_else(|| SolveError::InvalidInput("層せん断力を全層で取得できません".into()))?;
+        Ok(SegmentStoryResponse {
+            dir,
+            disp: &result.disp,
+            shear_n,
+        })
     }
 
     /// 同一ケースを集約済みの実効係数順に合成する。未定義のケースや非有限の応答はエラー。

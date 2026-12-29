@@ -5,7 +5,7 @@ use gpui::{ClipboardItem, uniform_list};
 use sepika_app::grid::CellRef;
 
 impl Shell {
-    pub(super) fn grid_pick(&mut self, pick: P) -> Result<String> {
+    pub(super) fn grid_pick(&mut self, pick: P, cx: &mut Context<Self>) -> Result<String> {
         self.editor.reset_draft();
         self.command.clear();
         self.state.dock = Dock::Command;
@@ -36,6 +36,19 @@ impl Shell {
                     self.state.locate(j);
                 }
                 self.sheets.clear();
+            }
+            P::CopyList => {
+                let text = f.keyed_tsv(&self.state)?;
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                return Ok("選択範囲を階・符号・断面位置・部材番号付きでコピーしました。割当断面列を編集してください".into());
+            }
+            P::ImportList => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|v| v.text())
+                    .ok_or_else(|| anyhow::anyhow!("クリップボードに一覧がありません"))?;
+                self.editor.draft = f.import_list(&self.state, &text)?;
+                return Ok(format!("{}　Enter で一括確定", self.editor.draft.text));
             }
             P::Reference => {
                 ensure!(!f.rows.is_empty(), "表示行がありません");
@@ -173,20 +186,39 @@ impl Controls<'_, '_> {
         }
         p = p
             .child(levels)
-            .child("柱・大梁の配置と断面定義は維持します。");
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(btn("既存へ反映", Build::CopyPlacement(false), !f.placement))
+                    .child(btn("配置を複製", Build::CopyPlacement(true), f.placement)),
+            )
+            .child(if f.placement {
+                "空きに節点・主架構を新設。階全体では壁版も対象。新設材の断面は下で選択します。"
+            } else {
+                "柱・大梁の配置と断面定義は維持します。"
+            });
         for (k, label) in edit::ITEMS.iter().enumerate() {
             p = p.child(bold(*label).mt(px(6.))).child(
                 row().flex_wrap().children(
-                    ["対象外", "空きだけ", "値を更新", "元に揃える"]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, name)| {
-                            btn(name, Build::CopyMode(k, i), f.modes[k] == edit::MODES[i])
-                        }),
+                    [
+                        "対象外",
+                        "空きだけ",
+                        "値を更新",
+                        "元に揃える",
+                        "連動・再連動",
+                        "個別にする",
+                    ]
+                    .into_iter()
+                    .take(if k < 3 { 6 } else { 4 })
+                    .enumerate()
+                    .map(|(i, name)| {
+                        btn(name, Build::CopyMode(k, i), f.modes[k] == edit::MODES[i])
+                    }),
                 ),
             );
         }
-        p.child("選択範囲では主架構の断面・回転・部材荷重が対象。床板は領域の対応が必要です。")
+        p.child("連動は主架構の断面割当・個別回転・部材荷重が対象です。元に揃えた後、先で変更した項目だけ個別になります。")
+        .child("床板・二次部材の配置は階全体で指定してください。")
     }
     pub(super) fn grid_fields(&self) -> Div {
         let f = &self.editor.sheet;
@@ -232,6 +264,17 @@ impl Controls<'_, '_> {
                 ));
             }
             p = p.child(ends);
+        }
+        if f.page == Page::Sections {
+            p = p
+                .child(
+                    row()
+                        .child(btn("一覧コピー", P::CopyList, false))
+                        .child(btn("一覧取込", P::ImportList, false)),
+                )
+                .child(div().child(
+                    "選択範囲をキー付きでコピー。取込は表の行順に関係なく表示行に照合します。",
+                ));
         }
         let help = match f.page {
             Page::Nodes => {

@@ -3065,3 +3065,83 @@ fn 分担率は解析記録を使い欠落した部材を再集計しない() {
         .iter()
         .any(|d| d.status == "記録あり" && d.element == "部材別の水平力分担"));
 }
+
+#[test]
+fn 構造図は入力版を固定し各図と断面リストを同じ物件から出力する() {
+    use sepika_core::model::{
+        Axis, AxisGroup, AxisGroupKind, AxisSource, GirderEnd, GirderEndProfile, ProfileAlignment,
+        ProfileLength,
+    };
+    let mut m = crate::sample::portal_frame();
+    for node in &mut m.nodes {
+        node.story = Some(StoryId(u32::from(node.id.0 >= 2)));
+    }
+    m.axes.push(AxisGroup {
+        name: "A".into(),
+        kind: AxisGroupKind::Parallel {
+            origin: [0., 0.],
+            angle_deg: 0.,
+        },
+        axes: vec![Axis {
+            name: "Y1<script>".into(),
+            distance: Some(0.),
+            source: AxisSource::Manual,
+            nodes: m.nodes.iter().map(|n| n.id).collect(),
+        }],
+    });
+    m.girder_profiles.push(GirderEndProfile {
+        story: StoryId(1),
+        symbol: m.sections[1].name.clone(),
+        end: GirderEnd::I,
+        shape: Some(sepika_core::section_shape::SectionShape::SteelH {
+            height: 550.,
+            width: 200.,
+            web_thick: 8.,
+            flange_thick: 13.,
+            root_r: Some(13.),
+        }),
+        from_face: false,
+        constant: ProfileLength::Mm(900.),
+        haunch: ProfileLength::Ratio(0.1),
+        alignment: ProfileAlignment::Top,
+        splice: None,
+    });
+    let mut app = App::default();
+    assert!(app.load_model(m));
+    let before = app.input_reference();
+    let snapshot = app.drawing_snapshot();
+    app.core.model.stories[1].name = "変更後".into();
+    let output = snapshot.generate().unwrap();
+    assert_eq!(output.input, before);
+    let path = std::env::temp_dir().join(format!("{}.zip", uuid::Uuid::new_v4()));
+    output.save(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let index = std::io::read_to_string(zip.by_name("index.html").unwrap()).unwrap();
+    for expected in [
+        "2F　略伏図",
+        "略軸組図",
+        "Y1&lt;script&gt;",
+        "断面リスト",
+        "550",
+        "0.00 / 900.00 / 600.00",
+        &before.project,
+    ] {
+        assert!(index.contains(expected), "{expected} / {index}");
+    }
+    assert!(!index.contains("変更後") && !index.contains("<script>"));
+    assert!(zip.len() >= 6);
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let name = file.name().unwrap().into_owned();
+        if name == "index.html" {
+            continue;
+        }
+        assert!(name.ends_with(".svg") && index.contains(&name));
+        let mut svg = String::new();
+        file.read_to_string(&mut svg).unwrap();
+        assert!(svg.contains(&before.project));
+        assert!(!svg.contains("<script>") && !svg.contains("href=") && !svg.contains("</a>"));
+    }
+}

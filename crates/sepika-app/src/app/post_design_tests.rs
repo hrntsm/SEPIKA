@@ -330,3 +330,42 @@ fn post_inputs_results_roundtrip_and_design_edit_invalidates() {
     std::fs::remove_file(partial_path).unwrap();
     std::fs::remove_file(displacement_path).unwrap();
 }
+
+#[test]
+fn 検定記録は小梁と間柱の同番号を区別し入力変更後は開かない() {
+    use sepika_design_jp::floor::BeamCheckTarget::{SecondaryBeam, SecondaryPost};
+    let mut app = calculated();
+    let member = app.core.model.posts().next().unwrap().id;
+    let checks = app.recorded_floor_checks().unwrap();
+    assert!(checks.member(SecondaryBeam { member }).is_none());
+    assert!(checks
+        .member(SecondaryPost { member })
+        .unwrap()
+        .post
+        .as_ref()
+        .unwrap()
+        .complete());
+    calculate_post_with_gravity_overflow(&mut app);
+    let partial = app.recorded_floor_checks().unwrap();
+    let r = partial.member(SecondaryPost { member }).unwrap();
+    assert!(!r.forces_available());
+    assert_eq!(r.post.as_ref().unwrap().verdict(), None);
+    app.core.model.post_design_inputs[0].lateral_loads.clear();
+    assert!(app.recorded_floor_checks().is_err());
+}
+
+#[test]
+fn 検定記録は選択した小梁と床板の算定値だけを返す() {
+    use sepika_design_jp::floor::BeamCheckTarget::SecondaryBeam;
+    let mut app = super::result_contract_tests::direct_secondary_beam_app();
+    assert!(app.recorded_floor_checks().is_err());
+    app.run_design_check();
+    let r = app.recorded_floor_checks().unwrap();
+    let member = app.core.model.beams().next().unwrap().id;
+    let beam = r.member(SecondaryBeam { member }).unwrap();
+    assert_eq!(beam.deflection_limit_denom, Some(300.));
+    assert!(beam.post.is_none());
+    let slab = r.slab(app.core.model.slabs[0].id).unwrap();
+    assert!(slab.basis.as_ref().unwrap().reinforcement_available);
+    assert!(r.slab(sepika_core::ids::SlabId(999)).is_none());
+}

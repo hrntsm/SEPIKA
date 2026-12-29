@@ -28,20 +28,26 @@ pub(crate) fn ratio_ink(r: &Reading) -> u32 {
     .1
 }
 
+pub(crate) fn ratio_value(v: f64) -> String {
+    let mut text = if v >= 1000. || (v > 0. && v < 0.0005) {
+        format!("{v:.1e}")
+    } else {
+        format!("{v:.3}")
+    };
+    if (text == "1.000" && RatioBand::for_ratio(v) == RatioBand::Exceeded)
+        || (text == "0.800" && RatioBand::for_ratio(v) == RatioBand::Caution)
+    {
+        text.insert(0, '>');
+    }
+
+    text
+}
+
 pub(crate) fn ratio_text(r: &Reading) -> String {
     match r.ratio {
         None => r.verdict.into(),
         Some(v) => {
-            let mut text = if v >= 1000. || (v > 0. && v < 0.0005) {
-                format!("{v:.1e}")
-            } else {
-                format!("{v:.3}")
-            };
-            if (text == "1.000" && RatioBand::for_ratio(v) == RatioBand::Exceeded)
-                || (text == "0.800" && RatioBand::for_ratio(v) == RatioBand::Caution)
-            {
-                text.insert(0, '>');
-            }
+            let text = ratio_value(v);
             if r.incomplete {
                 format!("{text}※")
             } else {

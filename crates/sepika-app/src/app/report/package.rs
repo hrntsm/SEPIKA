@@ -26,7 +26,8 @@ impl ReportFormat {
 /// 出力開始時点の文書。編集中のモデル・結果への参照を保持しない。
 pub struct ReportSnapshot {
     id: String,
-    generation: u64,
+    input: InputReference,
+    notes: Vec<String>,
     options: ReportOptions,
     info: ReportInfo,
     print: PrintOptions,
@@ -42,6 +43,8 @@ struct Electronic {
 }
 
 pub struct ReportOutput {
+    pub input: InputReference,
+    pub notes: Vec<String>,
     files: Vec<(String, String)>,
     layout: Option<sepika_pdf::Layout>,
     pdf_names: Vec<String>,
@@ -88,7 +91,25 @@ impl Report<'_> {
         };
         Ok(ReportSnapshot {
             id: self.id.clone(),
-            generation: self.input.generation,
+            input: self.input.clone(),
+            notes: std::iter::once(format!(
+                "計算書 {}　収録した計算記録 {} 件",
+                self.id,
+                self.sources.len()
+            ))
+            .chain(self.gaps.iter().cloned())
+            .chain(
+                coverage
+                    .iter()
+                    .filter(|r| r.in_scope && r.needs_review())
+                    .map(|r| {
+                        format!(
+                            "要確認 {}　{}　X {} ／ Y {}",
+                            r.id, r.description, r.x.status, r.y.status
+                        )
+                    }),
+            )
+            .collect(),
             options: self.options,
             info: self.info.clone(),
             print,
@@ -172,7 +193,7 @@ impl ReportSnapshot {
             let document = pdf::print_document(
                 chapters,
                 &index,
-                self.generation,
+                self.input.generation,
                 self.options,
                 &self.info,
                 self.print,
@@ -190,7 +211,7 @@ impl ReportSnapshot {
         let zip = self.format.is_zip(self.print);
         let files = if let Some(electronic) = self.electronic {
             let header = html::Header {
-                generation: self.generation,
+                generation: self.input.generation,
                 revision: self.info.revision,
                 route_x: self.options.route_x.label(),
                 route_y: self.options.route_y.label(),
@@ -203,6 +224,8 @@ impl ReportSnapshot {
             Vec::new()
         };
         Ok(ReportOutput {
+            input: self.input,
+            notes: self.notes,
             files,
             layout,
             pdf_names,
@@ -278,6 +301,21 @@ impl Electronic {
 }
 
 impl ReportOutput {
+    pub(super) fn drawings(
+        input: InputReference,
+        notes: Vec<String>,
+        files: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            input,
+            notes,
+            files,
+            layout: None,
+            pdf_names: vec![],
+            zip: true,
+        }
+    }
+
     pub fn page_count(&self) -> usize {
         self.layout
             .as_ref()

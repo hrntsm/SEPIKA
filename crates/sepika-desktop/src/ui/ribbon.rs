@@ -162,6 +162,8 @@ impl Controls<'_, '_> {
             &[
                 ("全体チェック", "solver"),
                 ("準備計算", "solver"),
+                ("地震力条件", "edit"),
+                ("層応答", "flow"),
                 ("応力解析", "flow"),
                 ("解析条件", "edit"),
             ],
@@ -194,6 +196,12 @@ impl Controls<'_, '_> {
         if s.stage == 4 {
             strip = strip
                 .child(tile("一括検定", "solver", Action::Check, false))
+                .child(tile(
+                    "検定記録",
+                    "report",
+                    Action::Recorded,
+                    super::floor_checks::is_floor_selection(s) && s.detail,
+                ))
                 .child(bold("検定比図"))
                 .child(
                     row()
@@ -305,8 +313,12 @@ impl Controls<'_, '_> {
         }
         for &(name, ico) in tools[s.stage] {
             let a = match name {
+                "計算書" => Action::Output(output::Cmd::Show(false)),
+                "図面" => Action::Output(output::Cmd::Show(true)),
                 "全体チェック" => Action::Review(review::Cmd::All(1.)),
                 "準備計算" => Action::Review(review::Cmd::Prepare(1.)),
+                "層応答" => Action::Review(review::Cmd::Response),
+                "地震力条件" => Action::Review(review::Cmd::Conditions),
                 "選択" => Action::Pick,
                 "解析条件" => Action::Build(Build::Begin(Tool::Frame(
                     crate::editing::frame::Page::Common,

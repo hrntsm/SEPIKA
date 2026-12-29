@@ -292,23 +292,112 @@ fn preview(
     })
 }
 
+mod seismic;
+pub use seismic::{LayerResponse, PreparedSeismic, SeismicFloor};
+
+pub use sepika_load::story_gen::{StoryWeightBreakdown, WeightPair, WeightReceiver, WeightSource};
+
+#[derive(Clone, Debug)]
+pub struct PreparedWeights {
+    pub floors: Vec<StoryWeightBreakdown>,
+    pub cases: std::collections::BTreeMap<LoadCaseId, String>,
+}
+
+fn checked_weights(
+    model: &Model,
+    floors: Vec<StoryWeightBreakdown>,
+) -> Result<PreparedWeights, String> {
+    if model.stories.len() != floors.len() || floors.is_empty() {
+        return Err("準備した階と重量内訳の階数が一致しません".into());
+    }
+    for (story, floor) in model.stories.iter().zip(&floors) {
+        let matches = |a: f64, b: f64| {
+            a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.)
+        };
+        let mut sum = WeightPair::default();
+        for (_, value) in &floor.entries {
+            sum.design_n += value.design_n;
+            sum.physical_n += value.physical_n;
+        }
+        let total = floor.automatic;
+        if floor.story != story.id
+            || story.weight_override != floor.override_n
+            || !crate::preparation_result::calculated_weight_n(model, story.id)
+                .is_some_and(|n| matches(n, total.design_n))
+            || !story
+                .seismic_weight
+                .is_some_and(|n| matches(n, floor.override_n.unwrap_or(total.design_n)))
+            || !story
+                .dynamic_mass
+                .as_ref()
+                .is_some_and(|m| matches(m.mass_equiv_weight_n, total.physical_n))
+            || !matches(total.design_n, sum.design_n)
+            || !matches(total.physical_n, sum.physical_n)
+        {
+            return Err(format!(
+                "{} の重量内訳が準備計算の階重量・物理質量と一致しません",
+                story.name
+            ));
+        }
+    }
+    Ok(PreparedWeights {
+        floors,
+        cases: model
+            .load_cases
+            .iter()
+            .map(|case| (case.id, case.name.clone()))
+            .collect(),
+    })
+}
+
+pub struct CheckedSegments {
+    pub weights: Result<PreparedWeights, String>,
+    pub frame: PreparedFrame,
+    pub seismic: Result<PreparedSeismic, String>,
+    pub notices: Vec<Diagnostic>,
+}
+
 /// 区間対応の準備と解析前検査を実行する。変位・応力の求解は行わない。
 pub fn check_segments(
     inspection: &FrameInspection<'_>,
     settings: &AnalysisSettings,
-) -> JobResult<(PreparedFrame, Vec<Diagnostic>)> {
+) -> JobResult<CheckedSegments> {
+    review_segments(inspection, settings, false)
+}
+
+/// 標準 EX・EY を準備後に線形解析する。方向別の求解失敗は地震力の記録に残す。
+pub fn analyze_story_response(
+    inspection: &FrameInspection<'_>,
+    settings: &AnalysisSettings,
+) -> JobResult<CheckedSegments> {
+    review_segments(inspection, settings, true)
+}
+
+fn review_segments(
+    inspection: &FrameInspection<'_>,
+    settings: &AnalysisSettings,
+    solve: bool,
+) -> JobResult<CheckedSegments> {
     let input = inspection.linear_input().map_err(JobError::InvalidInput)?;
     input
         .validate_reference_ids()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
-    let (work, report) = prepare_checked_segments(input, settings)?;
-    let solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
-    Ok((
-        solver
-            .into_prepared_frame()
-            .map_err(JobError::InvalidInput)?,
-        report.notices,
-    ))
+    let (work, report) = prepare_checked_segments(input, settings, true)?;
+    let mut solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
+    let seismic = report
+        .generated_seismic
+        .and_then(|data| seismic::collect(&work, settings, data, solve.then_some(&mut solver)));
+    let frame = solver
+        .into_prepared_frame()
+        .map_err(JobError::InvalidInput)?;
+    Ok(CheckedSegments {
+        weights: report
+            .story_weights
+            .and_then(|rows| checked_weights(&work, rows)),
+        frame,
+        seismic,
+        notices: report.notices,
+    })
 }
 
 pub(crate) fn prepare_segments(
@@ -321,17 +410,18 @@ pub(crate) fn prepare_segments(
     input
         .linear_frame_topology()
         .map_err(JobError::InvalidInput)?;
-    prepare_checked_segments(input, settings)
+    prepare_checked_segments(input, settings, false)
 }
 
 fn prepare_checked_segments(
     input: &Model,
     settings: &AnalysisSettings,
+    review: bool,
 ) -> JobResult<(Model, crate::PrepareReport)> {
     let mut work = input.clone();
     work.frame_connections
         .retain(|c| matches!(c, sepika_core::model::FrameConnection::Post { .. }));
-    let report = crate::prepare::prepare_linear_members(&mut work, settings)?;
+    let report = crate::prepare::prepare_linear_members(&mut work, settings, review)?;
     if report.nodes_renumbered
         || input.nodes.len() > work.nodes.len()
         || input.nodes.iter().zip(&work.nodes).any(|(a, b)| {
@@ -364,6 +454,34 @@ mod tests {
     };
     const HOST: ElemId = ElemId(0);
     const DOWN: [f64; 3] = [0., 0., -1.];
+
+    #[test]
+    fn 階の自動重量と物理質量と内訳のいずれが不一致でも表示を止める() {
+        use sepika_load::story_gen::{generate_stories_with_record, SelfWeightMode};
+        let mut m = crate::prepare::steel_panel_fixture::steel_panel_model();
+        let method = sepika_core::model::MassMethod::default();
+        m.stories[1].weight_override = Some(100_000.);
+        let (generated, floors) =
+            generate_stories_with_record(&m, &[], SelfWeightMode::Density, method, true).unwrap();
+        crate::weight_preparation::apply_generated_weights(&mut m, generated, method);
+        checked_weights(&m, floors.clone()).unwrap();
+        let mut wrong = floors.clone();
+        wrong[1].entries[0].1.design_n += 1.;
+        assert!(checked_weights(&m, wrong).is_err());
+        let mut changed = m.clone();
+        changed.stories[1]
+            .dynamic_mass
+            .as_mut()
+            .unwrap()
+            .mass_equiv_weight_n += 1.;
+        assert!(checked_weights(&changed, floors.clone()).is_err());
+        m.seismic_weight_generation
+            .as_mut()
+            .unwrap()
+            .calculated_weights[1]
+            .1 += 1.;
+        assert!(checked_weights(&m, floors).is_err());
+    }
 
     fn cantilever() -> Model {
         let mut m = crate::prepare::steel_panel_fixture::steel_panel_model();
@@ -410,7 +528,9 @@ mod tests {
         let settings = AnalysisSettings::default();
         cut(&mut m, 1000.);
         let inspection = m.inspect_frame();
-        let (frame, _) = check_segments(&inspection, &settings).unwrap();
+        let checked = check_segments(&inspection, &settings).unwrap();
+        assert!(checked.seismic.is_err());
+        let frame = checked.frame;
         assert_eq!(frame.mesh_counts(), (3, 2));
         let parts = frame.segments(HOST).unwrap();
         assert_eq!(parts[0].segment.nodes, [NodeId(0), NodeId(2)]);
@@ -1046,6 +1166,55 @@ mod tests {
                 .find(|(x, _)| (x - x_mm).abs() < 1e-8)
                 .unwrap();
             six(*actual, *f, 1e-5);
+        }
+    }
+
+    #[test]
+    fn 層応答は分割前後で柱脚せん断力と柱頭変位を保ち変形角には階高を使う() {
+        use sepika_core::{ids::StoryId, model::Story};
+        use sepika_solver::statics::analysis::SeismicDir;
+        let mut m = cantilever();
+        m.nodes[0].coord = [0.; 3];
+        m.nodes[1].coord = [0., 0., 6000.];
+        m.elements[0].local_axis.ref_vector = [1., 0., 0.];
+        m.sections[m.elements[0].section.unwrap().index()].frame_use =
+            Some(sepika_core::model::FrameSectionUse::Column);
+        m.load_cases.clear();
+        m.stories = vec![
+            Story::new(StoryId(0), "1F".into(), Some(0.), Some(0.)),
+            Story::new(StoryId(1), "RF".into(), Some(6500.), Some(-500.)),
+        ];
+        m.stories[1].weight_override = Some(5000.);
+        let settings = AnalysisSettings::default();
+        let prep = check_segments(&m.inspect_frame(), &settings)
+            .unwrap()
+            .seismic
+            .unwrap();
+        assert!(prep.response(SeismicDir::X).is_none());
+        for split in [false, true] {
+            if split {
+                let id = cut(&mut m, 2000.);
+                m.nodes[id.index()].coord = [0., 0., 2000.];
+            }
+            let data = analyze_story_response(&m.inspect_frame(), &settings)
+                .unwrap()
+                .seismic
+                .unwrap();
+            for dir in [SeismicDir::X, SeismicDir::Y] {
+                let rows = data.response(dir).unwrap().unwrap();
+                assert_eq!(rows.len(), 1);
+                let r = &rows[0];
+                close(r.shear_n, 1000., 1e-6);
+                let d = r.record.drift.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(d.height_mm, 6500.);
+                // H-400×400×13×21 の曲げとせん断の合計。As は強軸 5200、弱軸 16800 mm²。
+                let (delta_mm, angle) = match dir {
+                    SeismicDir::X => (0.551954154, 0.000084916024),
+                    SeismicDir::Y => (1.572006390, 0.000241847137),
+                };
+                close(d.member.drift, delta_mm, 1e-8);
+                close(d.angle, angle, 1e-10);
+            }
         }
     }
 

@@ -4944,3 +4944,62 @@ fn xyz_brace_self_weight_and_k_rule_use_physical_length_and_original_connections
         );
     }
 }
+
+#[test]
+fn 鋼柱一立米の上下階負担を質量方式や直接指定にかかわらず一度だけ記録する() {
+    let mut model = single_beam_model(4000., 7.85e-9, 250000., None, RigidZone::default(), None);
+    model.stories[1].weight_override = Some(100_000.);
+    let (mut nodal, member) =
+        crate::self_weight::self_weight_case_content(&model, &LoadCfg::default()).unwrap();
+    nodal.push(NodalLoad::manual(NodeId(1), [0., 0., -9806.65, 0., 0., 0.]));
+    model.load_cases = vec![LoadCase {
+        origin: Default::default(),
+        kind: LoadCaseKind::Dead,
+        id: LoadCaseId(0),
+        name: sepika_core::model::DL_CASE_NAME.into(),
+        nodal,
+        member,
+    }];
+    for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
+        for mode in [SelfWeightMode::Density, SelfWeightMode::SyncedGravityCases] {
+            let synced = mode == SelfWeightMode::SyncedGravityCases;
+            let cases: &[LoadCaseId] = if synced {
+                &[LoadCaseId(0), LoadCaseId(0)]
+            } else {
+                &[]
+            };
+            let (generated, rows) =
+                generate_stories_with_record(&model, cases, mode, method, true).unwrap();
+            assert_eq!(
+                generated,
+                generate_stories_with_record(&model, cases, mode, method, false)
+                    .unwrap()
+                    .0
+            );
+            assert_eq!(rows.len(), 2);
+            for (i, row) in rows.iter().enumerate() {
+                let added = synced && i == 1;
+                let (source, pair) = row.entries[0];
+                assert_eq!(source, WeightSource::Member(ElemId(0)));
+                assert!((pair.design_n - 39250.).abs() < 1e-7);
+                assert!((pair.mass_t() - 3.925).abs() < 1e-10);
+                assert!((row.automatic.mass_t() - if added { 4.925 } else { 3.925 }).abs() < 1e-10);
+                assert!(
+                    (row.automatic.design_n - if added { 49056.65 } else { 39250. }).abs() < 1e-7
+                );
+                if added {
+                    assert!(row.entries.iter().any(|(key, w)| matches!(
+                        key,
+                        WeightSource::Gravity {
+                            manual: true,
+                            receiver: WeightReceiver::Node(NodeId(1)),
+                            ..
+                        }
+                    ) && w.design_n == 9806.65
+                        && w.physical_n == 9806.65));
+                }
+            }
+            assert_eq!(rows[1].override_n, Some(100000.));
+        }
+    }
+}

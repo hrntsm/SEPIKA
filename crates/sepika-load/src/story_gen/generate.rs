@@ -1,5 +1,6 @@
 //! 階（Story）生成の本体。
 
+use super::breakdown::{Basis, Recorder};
 use super::*;
 use crate::simple_beam::static_reactions;
 use sepika_core::model::{MemberLoadKind, ReleasedNodeWeight, WallWeightTotals};
@@ -9,6 +10,7 @@ use std::ops::Add;
 #[derive(Clone)]
 struct WallMass {
     source: String,
+    origin: WeightSource,
     band: WallWeightTotals,
     center_xy_mm: [f64; 2],
     horizontal_inertia_t_mm2: [f64; 3],
@@ -59,6 +61,7 @@ fn add_secondary_wall_mass(
             return Err(format!("{source}: 重心・慣性が非有限です"));
         }
         let mass = WallMass {
+            origin: WeightSource::FullHeightWall(w.member),
             source,
             band: WallWeightTotals {
                 design_n: half_n,
@@ -142,7 +145,7 @@ fn master_restraint(
 
 /// 自重の算入方法。
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SelfWeightMode {
+pub enum SelfWeightMode {
     /// 密度から直接算入する（重力ケースに自重が含まれないモデル）。
     Density,
     /// `gravity_lcs` のケース内容だけを算入する。モデル自重の置換もしない。
@@ -172,7 +175,8 @@ pub fn generate_stories_with_opts(
     } else {
         SelfWeightMode::GravityCasesOnly
     };
-    generate_stories_impl(model, gravity_lcs, mode, mass_method)
+    generate_stories_with_record(model, gravity_lcs, mode, mass_method, false)
+        .map(|(result, _)| result)
 }
 
 /// 呼び出し側が `gravity_lcs` に自重同期済みの DL（`compute_gravity_auto_load_cases` が
@@ -187,23 +191,24 @@ pub fn generate_stories_with_synced_self_weight(
     gravity_lcs: &[LoadCaseId],
     mass_method: MassMethod,
 ) -> Result<StoryGenResult, String> {
-    generate_stories_impl(
+    generate_stories_with_record(
         model,
         gravity_lcs,
         SelfWeightMode::SyncedGravityCases,
         mass_method,
+        false,
     )
+    .map(|(result, _)| result)
 }
 
-/// [`generate_stories_multi`]・[`generate_stories_with_opts`]・
-/// [`generate_stories_with_synced_self_weight`] の共通実装。自重の集計方法だけを
-/// [`SelfWeightMode`] で切り替える。
-fn generate_stories_impl(
+/// 階生成と同時に、指定時のみ入力階順に自動重量と物理質量の内訳を記録する。
+pub fn generate_stories_with_record(
     model: &Model,
     gravity_lcs: &[LoadCaseId],
     mode: SelfWeightMode,
     mass_method: MassMethod,
-) -> Result<StoryGenResult, String> {
+    record: bool,
+) -> Result<(StoryGenResult, Vec<StoryWeightBreakdown>), String> {
     model.validate_wall_primary_materials()?;
     model
         .validate_wall_attr_refs()
@@ -279,6 +284,7 @@ fn generate_stories_impl(
         }
     }
 
+    let mut trace = record.then(|| Recorder::new(&nodes_by_story, model.nodes.len()));
     let mut node_weight = vec![0.0f64; model.nodes.len()];
     let load_cfg = model.load_cfg.clone().unwrap_or_default();
     let damper_inputs = model.damper_mass_inputs()?;
@@ -306,15 +312,15 @@ fn generate_stories_impl(
     }
 
     let k_brace_redistribute =
-        |node_weight: &mut Vec<f64>, ni: usize, nj: usize, wi: f64, wj: f64| match (
+        |add: &mut dyn FnMut(usize, f64), ni: usize, nj: usize, wi: f64, wj: f64| match (
             is_base_node[ni],
             is_base_node[nj],
         ) {
-            (true, false) => node_weight[ni] += wi + wj,
-            (false, true) => node_weight[nj] += wi + wj,
+            (true, false) => add(ni, wi + wj),
+            (false, true) => add(nj, wi + wj),
             (true, true) | (false, false) => {
-                node_weight[ni] += wi;
-                node_weight[nj] += wj;
+                add(ni, wi);
+                add(nj, wj);
             }
         };
 
@@ -346,6 +352,7 @@ fn generate_stories_impl(
                 .iter()
                 .map(|w| WallMass {
                     source: format!("壁版 {}", w.plate.0),
+                    origin: WeightSource::Wall(w.plate),
                     band: w.band,
                     center_xy_mm: w.center_xy_mm,
                     horizontal_inertia_t_mm2: w.horizontal_inertia_t_mm2,
@@ -362,116 +369,164 @@ fn generate_stories_impl(
         enumerate_self_weight(model, &load_cfg)?
     };
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Basis {
-        Load,
-        MassEquiv,
-        Matrix,
-    }
-
-    let distribute = |target: &mut Vec<f64>, item: &SelfWeightItem, basis: Basis| match item {
-        SelfWeightItem::Node { node, weight_n } => {
-            if basis != Basis::Matrix {
-                target[*node] += weight_n;
-            }
-        }
-        SelfWeightItem::Girder {
-            elem_idx,
-            design,
-            physical,
-            body,
-        } => {
-            let elem = &model.elements[*elem_idx];
-            let load = match basis {
-                Basis::Load => design,
-                Basis::MassEquiv => physical,
-                Basis::Matrix => body,
+    let distribute =
+        |target: &mut [f64], item: &SelfWeightItem, basis: Basis, trace: &mut Option<Recorder>| {
+            let source = match item {
+                SelfWeightItem::Node { node, .. } => WeightSource::Added(model.nodes[*node].id),
+                SelfWeightItem::Line { elem_idx, .. } | SelfWeightItem::Girder { elem_idx, .. } => {
+                    WeightSource::Member(model.elements[*elem_idx].id)
+                }
+                SelfWeightItem::Upstand { elem_idx, .. } => {
+                    WeightSource::Upstand(model.elements[*elem_idx].id)
+                }
+                SelfWeightItem::Damper { elem_idx, .. } => {
+                    WeightSource::Damper(model.elements[*elem_idx].id)
+                }
             };
-            let (i, j) = static_reactions(load, model.member_length(elem));
-            target[elem.nodes[0].index()] += i;
-            target[elem.nodes[1].index()] += j;
-        }
-        SelfWeightItem::Upstand { elem_idx, segments } => {
-            if basis != Basis::Matrix {
-                let elem = &model.elements[*elem_idx];
-                for segment in segments {
+            let mut add = |node: usize, n: f64| {
+                target[node] += n;
+                if let Some(t) = trace {
+                    t.member(node, source, basis, n);
+                }
+            };
+            match item {
+                SelfWeightItem::Node { node, weight_n } => {
+                    if basis != Basis::Matrix {
+                        add(*node, *weight_n);
+                    }
+                }
+                SelfWeightItem::Girder {
+                    elem_idx,
+                    design,
+                    physical,
+                    body,
+                } => {
+                    let elem = &model.elements[*elem_idx];
                     let load = match basis {
-                        Basis::Load => &segment.design_load,
-                        Basis::MassEquiv => &segment.mass_equivalent_load,
-                        Basis::Matrix => unreachable!(),
+                        Basis::Load => design,
+                        Basis::MassEquiv => physical,
+                        Basis::Matrix => body,
                     };
-                    let (a, b) = static_reactions(load, model.member_length(elem));
-                    target[elem.nodes[0].index()] += a;
-                    target[elem.nodes[1].index()] += b;
+                    let (i, j) = static_reactions(load, model.member_length(elem));
+                    add(elem.nodes[0].index(), i);
+                    add(elem.nodes[1].index(), j);
+                }
+                SelfWeightItem::Upstand { elem_idx, segments } => {
+                    if basis != Basis::Matrix {
+                        let elem = &model.elements[*elem_idx];
+                        for segment in segments {
+                            let load = match basis {
+                                Basis::Load => &segment.design_load,
+                                Basis::MassEquiv => &segment.mass_equivalent_load,
+                                Basis::Matrix => unreachable!(),
+                            };
+                            let (a, b) = static_reactions(load, model.member_length(elem));
+                            add(elem.nodes[0].index(), a);
+                            add(elem.nodes[1].index(), b);
+                        }
+                    }
+                }
+                SelfWeightItem::Line {
+                    elem_idx,
+                    load,
+                    mass_equiv,
+                    matrix_mass_equiv,
+                    extra_bottom_load,
+                    extra_bottom_mass_equiv,
+                    is_column,
+                } => {
+                    let (total, extra) = match basis {
+                        Basis::Load => (*load, *extra_bottom_load),
+                        Basis::MassEquiv => (*mass_equiv, *extra_bottom_mass_equiv),
+                        Basis::Matrix => (*matrix_mass_equiv, 0.0),
+                    };
+                    let elem = &model.elements[*elem_idx];
+                    let ni = elem.nodes[0].index();
+                    let nj = elem.nodes[1].index();
+                    if *is_column {
+                        let (ci, cj) = (model.nodes[ni].coord, model.nodes[nj].coord);
+                        let (top, bottom) = if ci[2] <= cj[2] { (nj, ni) } else { (ni, nj) };
+                        add(top, total / 2.0);
+                        add(bottom, total / 2.0 + extra);
+                    } else if matches!(elem.kind, ElementKind::Brace)
+                        && load_cfg.k_brace_rule == KBraceWeightRule::BaseNodesOnly
+                    {
+                        k_brace_redistribute(&mut add, ni, nj, total / 2.0, total / 2.0);
+                    } else {
+                        add(ni, total / 2.0);
+                        add(nj, total / 2.0);
+                    }
+                }
+                SelfWeightItem::Damper {
+                    elem_idx: _,
+                    ni,
+                    nj,
+                    load,
+                    mass_equiv,
+                } => {
+                    let total = match basis {
+                        Basis::Load => *load,
+                        Basis::MassEquiv => *mass_equiv,
+                        Basis::Matrix => 0.0,
+                    };
+                    add(*ni, total / 2.0);
+                    add(*nj, total / 2.0);
                 }
             }
-        }
-        SelfWeightItem::Line {
-            elem_idx,
-            load,
-            mass_equiv,
-            matrix_mass_equiv,
-            extra_bottom_load,
-            extra_bottom_mass_equiv,
-            is_column,
-        } => {
-            let (total, extra) = match basis {
-                Basis::Load => (*load, *extra_bottom_load),
-                Basis::MassEquiv => (*mass_equiv, *extra_bottom_mass_equiv),
-                Basis::Matrix => (*matrix_mass_equiv, 0.0),
-            };
-            let elem = &model.elements[*elem_idx];
-            let ni = elem.nodes[0].index();
-            let nj = elem.nodes[1].index();
-            if *is_column {
-                let (ci, cj) = (model.nodes[ni].coord, model.nodes[nj].coord);
-                let (top, bottom) = if ci[2] <= cj[2] { (nj, ni) } else { (ni, nj) };
-                target[top] += total / 2.0;
-                target[bottom] += total / 2.0 + extra;
-            } else if matches!(elem.kind, ElementKind::Brace)
-                && load_cfg.k_brace_rule == KBraceWeightRule::BaseNodesOnly
-            {
-                k_brace_redistribute(target, ni, nj, total / 2.0, total / 2.0);
-            } else {
-                target[ni] += total / 2.0;
-                target[nj] += total / 2.0;
-            }
-        }
-        SelfWeightItem::Damper {
-            ni,
-            nj,
-            load,
-            mass_equiv,
-        } => {
-            let total = match basis {
-                Basis::Load => *load,
-                Basis::MassEquiv => *mass_equiv,
-                Basis::Matrix => 0.0,
-            };
-            target[*ni] += total / 2.0;
-            target[*nj] += total / 2.0;
-        }
-    };
+        };
 
     let mut node_mass_equiv = vec![0.0f64; model.nodes.len()];
     let mut node_matrix_mass_equiv = vec![0.0f64; model.nodes.len()];
+    let mut distribute_self_weight = |design: &mut [f64],
+                                      physical: &mut [f64],
+                                      trace: &mut Option<Recorder>|
+     -> Result<(), String> {
+        use crate::cascade::SelfWeightBasis;
+        for item in &self_weight_items {
+            distribute(design, item, Basis::Load, trace);
+            distribute(physical, item, Basis::MassEquiv, trace);
+            distribute(&mut node_matrix_mass_equiv, item, Basis::Matrix, trace);
+        }
+        let mut receive =
+            |basis, elem, id: NodeId, n: f64, source: fn(WeightReceiver) -> WeightSource| {
+                let i = id.index();
+                let recorded = match basis {
+                    SelfWeightBasis::Design => {
+                        design[i] += n;
+                        Basis::Load
+                    }
+                    SelfWeightBasis::MassEquiv => {
+                        physical[i] += n;
+                        Basis::MassEquiv
+                    }
+                };
+                if let Some(t) = trace {
+                    let to = match elem {
+                        Some(id) => WeightReceiver::Member(id),
+                        None => WeightReceiver::Node(id),
+                    };
+                    t.member(i, source(to), recorded, n);
+                }
+            };
+        let synced = mode == SelfWeightMode::SyncedGravityCases;
+        for basis in [SelfWeightBasis::Design, SelfWeightBasis::MassEquiv] {
+            crate::wall_plate_load::accumulate_wall_and_secondary_with_basis(
+                &secondary_only,
+                |elem, id, n| receive(basis, elem, id, n, WeightSource::Secondary),
+                basis,
+                synced,
+            )?;
+        }
+        if synced {
+            crate::slab_load::accumulate_synced_self_weight(model, |basis, elem, id, n| {
+                receive(basis, elem, id, n, WeightSource::Slab)
+            })?;
+        }
+        Ok(())
+    };
 
     if mode == SelfWeightMode::Density {
-        for item in &self_weight_items {
-            distribute(&mut node_weight, item, Basis::Load);
-            distribute(&mut node_mass_equiv, item, Basis::MassEquiv);
-            distribute(&mut node_matrix_mass_equiv, item, Basis::Matrix);
-        }
-
-        crate::wall_plate_load::accumulate_wall_and_secondary_dl_weight(
-            &secondary_only,
-            &mut node_weight,
-        )?;
-
-        crate::wall_plate_load::accumulate_wall_and_secondary_dl_mass_equiv(
-            &secondary_only,
-            &mut node_mass_equiv,
-        )?;
+        distribute_self_weight(&mut node_weight, &mut node_mass_equiv, &mut trace)?;
     }
 
     let elem_idx_by_id: std::collections::HashMap<sepika_core::ids::ElemId, usize> = model
@@ -489,6 +544,22 @@ fn generate_stories_impl(
         let Some(lc) = model.load_cases.iter().find(|c| c.id == lc_id) else {
             continue;
         };
+        let synced_dl = mode == SelfWeightMode::SyncedGravityCases
+            && lc.kind == sepika_core::model::LoadCaseKind::Dead
+            && lc.name == sepika_core::model::DL_CASE_NAME;
+        let mut gravity =
+            |receiver, source: sepika_core::model::LoadSource, node: usize, n: f64| {
+                gravity_weight[node] += n;
+                if let Some(t) = &mut trace {
+                    let manual = !source.is_auto();
+                    let origin = (manual || !synced_dl).then_some(WeightSource::Gravity {
+                        case: lc_id,
+                        manual,
+                        receiver,
+                    });
+                    t.gravity(node, origin, n);
+                }
+            };
         for nl in &lc.nodal {
             if mode == SelfWeightMode::SyncedGravityCases
                 && nl.source == sepika_core::model::LoadSource::WallSelfWeight
@@ -496,7 +567,12 @@ fn generate_stories_impl(
                 continue;
             }
             if nl.values[2] < 0.0 {
-                gravity_weight[nl.node.index()] += -nl.values[2];
+                gravity(
+                    WeightReceiver::Node(nl.node),
+                    nl.source,
+                    nl.node.index(),
+                    -nl.values[2],
+                );
             }
         }
         for ml in &lc.member {
@@ -521,13 +597,14 @@ fn generate_stories_impl(
             let len = model.member_length(elem);
             let (ri, rj) = static_reactions(&ml.kind, len);
             let scale = -dz;
+            let mut add = |node, n| gravity(WeightReceiver::Member(ml.elem), ml.source, node, n);
             if matches!(elem.kind, ElementKind::Brace)
                 && load_cfg.k_brace_rule == KBraceWeightRule::BaseNodesOnly
             {
-                k_brace_redistribute(&mut gravity_weight, ni, nj, ri * scale, rj * scale);
+                k_brace_redistribute(&mut add, ni, nj, ri * scale, rj * scale);
             } else {
-                gravity_weight[ni] += ri * scale;
-                gravity_weight[nj] += rj * scale;
+                add(ni, ri * scale);
+                add(nj, rj * scale);
             }
         }
     }
@@ -585,25 +662,10 @@ fn generate_stories_impl(
             // 負の置換質量をclampすると、重力ケースから欠落した設計自重を見逃す。
             let mut design_sw = vec![0.0f64; model.nodes.len()];
             let mut physical_sw = vec![0.0f64; model.nodes.len()];
-            for item in &self_weight_items {
-                distribute(&mut design_sw, item, Basis::Load);
-                distribute(&mut physical_sw, item, Basis::MassEquiv);
-                distribute(&mut node_matrix_mass_equiv, item, Basis::Matrix);
+            distribute_self_weight(&mut design_sw, &mut physical_sw, &mut trace)?;
+            if let Some(t) = &mut trace {
+                t.remaining_dead(&design_sw);
             }
-
-            crate::wall_plate_load::accumulate_wall_and_secondary_dl_weight_resolved(
-                &secondary_only,
-                &mut design_sw,
-            )?;
-            crate::wall_plate_load::accumulate_wall_and_secondary_dl_mass_equiv_resolved(
-                &secondary_only,
-                &mut physical_sw,
-            )?;
-            crate::slab_load::accumulate_synced_self_weight(
-                model,
-                &mut design_sw,
-                &mut physical_sw,
-            )?;
             for i in 0..model.nodes.len() {
                 node_mass_equiv[i] = node_weight[i] - design_sw[i] + physical_sw[i];
             }
@@ -694,6 +756,11 @@ fn generate_stories_impl(
 
     for (si, &elev) in story_levels.iter().enumerate() {
         let wall = &masses[si];
+        if let Some(t) = &mut trace {
+            for w in wall {
+                t.add(si, w.origin, w.band.design_n, w.band.physical_n);
+            }
+        }
         let wall_design: f64 = wall.iter().map(|w| w.band.design_n).sum();
         let wall_physical: f64 = wall.iter().map(|w| w.band.physical_n).sum();
         let story_id = StoryId(si as u32);
@@ -1203,7 +1270,7 @@ fn generate_stories_impl(
 
     let damper_mass_generation =
         model.capture_damper_mass_generation(&rep_nodes, &constraints, &node_story, &stories)?;
-    Ok(StoryGenResult {
+    let result = StoryGenResult {
         wall_weight_generation: if mode == SelfWeightMode::GravityCasesOnly {
             sepika_core::model::WallWeightGenerationMode::GravityCasesOnly
         } else {
@@ -1217,7 +1284,9 @@ fn generate_stories_impl(
         rep_nodes,
         generated_masters,
         damper_mass_generation,
-    })
+    };
+    let details = trace.map(|t| t.finish(&result)).unwrap_or_default();
+    Ok((result, details))
 }
 
 /// 各階の主要構造種別（[`StoryStructure`]）を、その階に属する柱・梁の断面形状から

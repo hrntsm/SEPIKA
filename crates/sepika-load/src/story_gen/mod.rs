@@ -58,13 +58,16 @@ use sepika_core::model::{
 #[cfg(test)]
 use sepika_core::units::GRAVITY_MM_S2;
 
+mod breakdown;
+pub use breakdown::{StoryWeightBreakdown, WeightPair, WeightReceiver, WeightSource};
 mod generate;
 mod geom;
 mod self_weight_calc;
 
 pub use generate::{
     generate_stories, generate_stories_multi, generate_stories_with_opts,
-    generate_stories_with_synced_self_weight, StoryGenResult,
+    generate_stories_with_record, generate_stories_with_synced_self_weight, SelfWeightMode,
+    StoryGenResult,
 };
 pub(crate) use self_weight_calc::{enumerate_self_weight, finish_perimeter, SelfWeightItem};
 

@@ -83,6 +83,7 @@ impl Controls<'_, '_> {
                     shell.editor.profile_preview.as_ref(),
                 ));
             }
+            Dock::Output => area = area.child(self.output_rows()),
             Dock::Review => {
                 area = area.child(self.review_rows(shell, h - f.bottom - DOCK_TAB - FOOT));
             }
@@ -198,6 +199,7 @@ impl Controls<'_, '_> {
                 let help = [
                     "断面算定 または check で一括検定。長期・短期を切り替え、部材を選んで各検定位置を確認。",
                     "鋼小梁端部　bolts 符号 種類 径 摩擦面数 片端本数　例 bolts B1 F10T M20 1 3",
+                    "recorded 検定記録　小梁・間柱・床板を選択　／　report 計算書　drawings 図面",
                     "sections 断面リスト　行をダブルクリックで寸法変更。柱・大梁・ブレースは size 選択階のみ、sizeall 共有先すべて",
                     "drawing 断面図　haunch 大梁の端部断面長・ハンチ長　例 900 600 650,200,10,16,13",
                     "splice 鉄骨の継手　例 fi600 mid j900　複数階の柱は節の下端からの距離を入力",
@@ -270,7 +272,7 @@ impl Controls<'_, '_> {
                     } else if shell.command.is_empty() && shell.editor.tool.is_some() {
                         "Enter で確認・確定　／　Esc で取消".into()
                     } else if shell.command.is_empty() {
-                        if s.dock == Dock::Review {
+                        if matches!(s.dock, Dock::Review | Dock::Output) {
                             shell.history.first().cloned().unwrap_or_default()
                         } else {
                             "コマンドを入力　　open  /  plan  /  3d  /  front  /  fit  /  部材番号"

@@ -150,6 +150,50 @@ X形の交差部では力の伝達が有効な場合に面内変位を解く。�
 - 壁版を選んだ場合はその版から間柱が受ける分だけを中継する。「荷重のみ伝達」の間柱を選んだ場合は通常の固定荷重でその間柱に集まった分を取り出す。「柱として解析」の間柱では元材の自重だけを取り出し、材上と節点への配分を保つ。
 - [自重支持の入力](../../crates/sepika-desktop/src/editing/wall.rs)は、四隅に節点がない四辺の壁版では割当領域の支持部材を境界順に示す。荷重を伝達するために主架構に節点を追加する必要はない。
 
+## 階別の地震用重量と標準地震力
+
+[操作と算定範囲](../../docs/guide/preparation/02_地震力_Ai分布.md#新画面で階重量と載荷節点を確認する)・[検証](../v_and_v/階別重量と設計地震力.md#新画面の階重量と載荷節点)
+
+- [標準地震力の生成](../../crates/sepika-solver/src/statics/analysis/seismic.rs)に使った層別分布と、[自動荷重の生成時](../../crates/sepika-job/src/auto_loads.rs)に確認した EX・EY の層ごとの合力位置を保持する。従来画面と[表の組み立て](../../crates/sepika-job/src/preparation_result.rs)を共用する。
+- [準備後の照合](../../crates/sepika-job/src/segment_analysis/seismic.rs)では反映後の標準 EX・EY の載荷階・節点・配分を照合する。上端床の ID は節点荷重に記録されたものを使う。層名は下端階の名前なので、同名の床を選ぶと一つ下の床を表示してしまう。
+- [準備結果の管理](../../crates/sepika-app/src/app/frame_review.rs)では架構の準備停止と地震力だけの未算定を区別する。[各層と載荷節点の表](../../crates/sepika-desktop/src/ui/review/seismic.rs)から選択した上端床に移動し、[準備後の伏図](../../crates/sepika-desktop/src/scene/prepared.rs)に方向と節点の負担を示す。矢印は部材選択やスナップの対象にしない。
+
+## 地震用重量と物理質量の内訳
+
+[表示と集計範囲](../../docs/guide/preparation/01_階の分布.md#新画面で重量内訳を確認する)・[検証](../v_and_v/階別重量と設計地震力.md#新画面の重量内訳)
+
+- [階生成](../../crates/sepika-load/src/story_gen/generate.rs)の加算時に、[内訳](../../crates/sepika-load/src/story_gen/breakdown.rs)を階と対象別に記録する。自動 DL は置換対象と残分に分け、物理質量と設計重量を別々に合計する。補正質点のための要素質量は内訳に加えない。
+- [準備処理](../../crates/sepika-job/src/prepare.rs)では区間モデルの明示的な準備確認時だけ内訳を要求する。生成済みの重量が有効なら保存値を保ち、内訳を再取得する。[照合](../../crates/sepika-job/src/segment_analysis.rs)で不一致なら内訳の参照だけを停止する。
+- [重量内訳](../../crates/sepika-desktop/src/ui/review/weights.rs)と標準地震力は独立して開く。図との対応は元材・壁版の ID を使い、節点への伝達分から架空の負担部材を作らない。
+
+## 地震力条件の編集と再計算
+
+[操作と適用範囲](../../docs/guide/preparation/02_地震力_Ai分布.md#新画面で地震力条件を変更する)・[検証](../v_and_v/階別重量と設計地震力.md#新画面の地震力条件と再計算)
+
+- [条件入力](../../crates/sepika-desktop/src/ui/review/conditions.rs)は従来画面に合わせた入力範囲で仮編集し、適用時に[物件の解析設定](../../crates/sepika-app/src/app/references.rs)の対象 4 項目を変更する。建物モデルの編集履歴とは独立。変更時には準備結果・線形応答・検定比の表示を破棄する。
+- [再計算](../../crates/sepika-desktop/src/ui/review.rs)は通常の準備計算と同じ経路を使う。変更前の標準地震力を確認済みで、再計算後も同じ上端床が同順に並ぶ場合に[変更前後の表](../../crates/sepika-desktop/src/ui/review/seismic.rs)を開く。旧値は比較用の表示に限り、図への載荷と解析には再利用しない。
+
+## 層応答と最大位置
+
+[操作と対象](../../docs/guide/preparation/02_地震力_Ai分布.md#新画面で層応答を確認する)・[検証](../v_and_v/階別重量と設計地震力.md#新画面の層応答)
+
+- 「解析」の「層応答」から標準 EX・EY を求解する。通常の準備計算は従来どおり未求解。[準備結果の管理](../../crates/sepika-app/src/app/frame_review.rs)で入力の変更時に両方向の結果を失効させる。
+- [区間モデルの単独ケース](../../crates/sepika-solver/src/statics/linear/segments.rs)から層せん断力と節点変位を取得する。[既存の層間変形角の算定](../../crates/sepika-design-jp/src/secondary/story_metrics.rs)には元の柱と耐震壁端の対応を保ったモデルを渡す。[層別結果の組立](../../crates/sepika-job/src/segment_analysis/seismic.rs)で標準地震力と上下階を照合する。
+- [層別の表と棒グラフ](../../crates/sepika-desktop/src/ui/review/response.rs)から最大位置の柱または壁を選び、[上端床の伏図](../../crates/sepika-desktop/src/scene/prepared.rs)に変位を示す。単独ケースの確認用で、確定結果や検定の合否は更新しない。
+
+## 二次部材と床板の検定記録
+
+- [選択材の検定記録](../../docs/guide/results/06_検定比の表示.md#新画面で小梁間柱床板の検定記録を開く)は[現行の検定入力との照合](../../crates/sepika-app/src/check_view.rs)後に取得する。主架構の一括検定の表示値と分けて扱う。
+- [部材詳細](../../crates/sepika-desktop/src/ui/floor_checks.rs)では、二次部材の種別と番号、または床板の番号で選択材を対応付ける。柱として解析する間柱は従来どおり主架構の位置別検定へ進む。
+
+## 計算書と構造図の出力
+
+[操作と範囲](../../docs/guide/files/index.md#新画面で計算書と図面を保存する)・[検証](../v_and_v/report-spec.md#新画面の検定記録と出力)
+
+- [出力画面](../../crates/sepika-desktop/src/ui/output.rs)で対象と条件を選択する。作成済みの内容は入力変更・条件変更で破棄し、保存時にも入力版を照合する。
+- 計算書は[記録の照合と抽出](../../crates/sepika-app/src/app/report/collect.rs)と[電子版・PDF の組立](../../crates/sepika-app/src/app/report/package.rs)を共用する。表示用解析の結果で欠落を補わない。
+- [構造図](../../crates/sepika-app/src/app/report/drawings.rs)は入力モデルを固定し、計算書と共通の作図処理で略図を出力する。計算書の検定時配筋やリンクを持ち込まず、索引に作図上の注意と主架構の断面構成を記載する。
+
 ## 実装参照
 
 - [接続候補の検出](../../crates/sepika-core/src/model/connection_review.rs)・[診断と準備計算](../../crates/sepika-app/src/app/frame_review.rs)・[一覧と修正操作](../../crates/sepika-desktop/src/ui/review.rs)

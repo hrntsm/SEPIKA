@@ -851,12 +851,21 @@ pub fn build_seismic_load_case_from_model(
     cfg: SeismicCfg,
     t: f64,
 ) -> Result<sepika_core::model::LoadCase, SolveError> {
+    let distribution = seismic_distribution_and_layers(model, cfg, t)?;
+    seismic_case(model, cfg, &distribution)
+}
+
+fn seismic_case(
+    model: &Model,
+    cfg: SeismicCfg,
+    distribution: &SeismicDistribution,
+) -> Result<LoadCase, SolveError> {
     let SeismicCfg { dir, mode, .. } = cfg;
     let SeismicDistribution {
         distribution: ai,
         layers,
         ..
-    } = seismic_distribution_and_layers(model, cfg, t)?;
+    } = distribution;
 
     let lc_id = LoadCaseId(1001);
     let dir_vec = match dir {
@@ -946,15 +955,22 @@ pub fn build_standard_seismic_cases(
     cfg: SeismicCfg,
     t: f64,
 ) -> Result<[LoadCase; 2], SolveError> {
+    standard_cases_with_distribution(model, cfg, t).map(|(cases, _)| cases)
+}
+
+/// 標準 EX・EY と、その節点荷重に用いた同一の層別分布を返す。周期は秒。
+pub fn standard_cases_with_distribution(
+    model: &Model,
+    cfg: SeismicCfg,
+    t: f64,
+) -> Result<([LoadCase; 2], SeismicDistribution), SolveError> {
     validate_standard_seismic_diaphragms(model)?;
-    let mut ex = build_seismic_load_case_from_model(
-        model,
-        SeismicCfg {
-            dir: SeismicDir::X,
-            ..cfg
-        },
-        t,
-    )?;
+    let cfg = SeismicCfg {
+        dir: SeismicDir::X,
+        ..cfg
+    };
+    let distribution = seismic_distribution_and_layers(model, cfg, t)?;
+    let mut ex = seismic_case(model, cfg, &distribution)?;
     ex.name = sepika_core::model::EX_CASE_NAME.into();
     let mut ey = ex.clone();
     ey.name = sepika_core::model::EY_CASE_NAME.into();
@@ -962,5 +978,5 @@ pub fn build_standard_seismic_cases(
     for load in &mut ey.nodal {
         load.values.swap(0, 1);
     }
-    Ok([ex, ey])
+    Ok(([ex, ey], distribution))
 }

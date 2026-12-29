@@ -683,3 +683,286 @@ fn 準備後の交差ブレースは剛床の代表節点と異なる解析節�
     );
     assert!(s.project.linear.is_none());
 }
+
+fn seismic(s: &State) -> &sepika_app::app::frame_review::PreparedSeismic {
+    s.project
+        .review
+        .as_ref()
+        .unwrap()
+        .seismic
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+}
+
+#[test]
+fn 地震力は上端床の採用重量と実際の載荷節点を示し方向変更や編集で旧表示を残さない() {
+    use sepika_app::analysis::SeismicDir;
+    let mut s = bay();
+    omit_plates(&mut s);
+    prepare(&mut s);
+    let weights = |s: &State| {
+        s.project
+            .review
+            .as_ref()
+            .unwrap()
+            .weights
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .floors[1]
+            .clone()
+    };
+    let original_weight = weights(&s);
+    let original = seismic(&s);
+    let auto_n = original.table.rows[0].weight;
+    assert!(auto_n > 0. && !original.floors[0].manual);
+    s.project
+        .commit(
+            vec![Box::new(SetStoryWeight {
+                story: StoryId(1),
+                weight: Some(1_000_000.),
+            })],
+            "階重量",
+        )
+        .unwrap();
+    assert!(s.project.review.is_none());
+    let cases = s.project.model().load_cases.clone();
+    prepare(&mut s);
+    s.set_level(1);
+    let data = seismic(&s);
+    let r = &data.table.rows[0];
+    let f = &data.floors[0];
+    assert_eq!(f.top, StoryId(1));
+    assert_eq!(f.name, s.project.model().stories[1].name);
+    assert_eq!(r.name, s.project.model().stories[0].name);
+    assert!(f.manual);
+    assert_eq!(f.calculated_weight_n, Some(auto_n));
+    assert_eq!((r.weight, r.cumulative_weight), (1_000_000., 1_000_000.));
+    assert_eq!((r.ai, r.alpha, r.ci), (1., 1., 0.2));
+    assert_eq!((r.qi, r.pi), (200_000., 200_000.));
+    let master = s
+        .prepared()
+        .unwrap()
+        .diaphragms
+        .iter()
+        .find(|d| d.story == f.top)
+        .unwrap()
+        .master;
+    assert_eq!(f.loads_n, [(master, 200_000.)]);
+    for (axis, m) in [3., 4.5].into_iter().enumerate() {
+        let v = f.resultants[axis].as_ref().unwrap();
+        assert!((v.total_force_kn - 200.).abs() < 1e-8);
+        assert!((v.transverse_coordinate_m - m).abs() < 1e-8);
+    }
+    let mut sheet = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+    sheet.highlight(&s);
+    let base = sheet.lines.len();
+    for dir in [SeismicDir::X, SeismicDir::Y] {
+        sheet.highlight(&s);
+        sheet.seismic_loads(&s, dir);
+        assert_eq!(sheet.lines.len(), base + 4);
+        let v = sheet.lines[base + 1].vertices([RECT.w, RECT.h]);
+        let delta = [v[2] - v[0], v[3] - v[1]];
+        assert_eq!(
+            delta,
+            if dir == SeismicDir::X {
+                [32., 0.]
+            } else {
+                [0., -32.]
+            }
+        );
+        assert!(
+            sheet
+                .notes
+                .iter()
+                .any(|n| n.name == format!("E{dir:?} #{}  200.000 kN", master.0))
+        );
+    }
+    assert_eq!(s.project.model().load_cases, cases);
+    s.project
+        .commit(
+            vec![Box::new(SetStoryLevelKind {
+                story: StoryId(1),
+                level_kind: StoryLevelKind::Penthouse { k: 0.5 },
+            })],
+            "PH",
+        )
+        .unwrap();
+    prepare(&mut s);
+    let failed = s
+        .project
+        .review
+        .as_ref()
+        .unwrap()
+        .seismic
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap_err();
+    assert!(failed.contains("PH"), "{failed}");
+    let after = weights(&s);
+    assert_eq!(after.override_n, Some(1_000_000.));
+    assert_eq!(after.automatic, original_weight.automatic);
+    assert_eq!(after.automatic.design_n, auto_n);
+    assert_eq!(after.entries, original_weight.entries);
+    sheet.highlight(&s);
+    sheet.seismic_loads(&s, SeismicDir::X);
+    assert_eq!(sheet.lines.len(), base);
+}
+
+#[test]
+fn 二層の応答を床外力の累計と柱の節点変位に照合し伏図を更新する() {
+    use sepika_app::{
+        analysis::SeismicDir,
+        app::frame_review::{ReviewMode, drift_target},
+    };
+    let mut s = State::default();
+    s.load(frame("9000 / 6000 / 3500,3500", 0).unwrap());
+    omit_plates(&mut s);
+    let ops = [1, 2].map(|i| {
+        Box::new(SetStoryWeight {
+            story: StoryId(i),
+            weight: Some(500_000.),
+        }) as Edit
+    });
+    s.project.commit(ops.into(), "階重量").unwrap();
+    let report = s
+        .project
+        .session
+        .review_task(None, 1., ReviewMode::StoryResponse)();
+    s.project.review = Some(report);
+    s.stage = 2;
+    s.layer = Layer::Prepared;
+    for (axis, dir) in [SeismicDir::X, SeismicDir::Y].into_iter().enumerate() {
+        let run = s.project.session.linear_preview_task(format!("E{dir:?}"))().unwrap();
+        let disp = &run.single.response.disp;
+        for level in [1, 2] {
+            s.set_level(level);
+            let data = seismic(&s);
+            let rows = data.response(dir).unwrap().unwrap();
+            let r = &rows[level - 1];
+            assert_eq!(r.record.top.index(), level);
+            let q_n = if level == 1 {
+                200_000.
+            } else {
+                data.table.rows[1].pi
+            };
+            assert!((r.shear_n - q_n).abs() < 1e-4, "{} / {}", r.shear_n, q_n);
+            let d = r.record.drift.as_ref().unwrap().as_ref().unwrap();
+            let Some((_, PreparedTarget::Member(id))) = drift_target(r) else {
+                panic!()
+            };
+            let m = s.project.model();
+            let col = &m.elements[id.index()];
+            let diff = |x, y, z| {
+                let node = m.nodes.iter().find(|n| n.coord == [x, y, z]).unwrap();
+                disp[node.id.index()][axis]
+            };
+            let delta = |x, y| {
+                let z = level as f64 * 3500.;
+                (diff(x, y, z) - diff(x, y, z - 3500.)).abs()
+            };
+            let expected = [
+                delta(0., 0.),
+                delta(9000., 0.),
+                delta(0., 6000.),
+                delta(9000., 6000.),
+            ]
+            .into_iter()
+            .fold(0., f64::max);
+            assert!((d.member.drift - expected).abs() < 1e-8 && expected > 0.);
+            assert!((d.angle - expected / 3500.).abs() < 1e-10);
+            let [x, y] = d.member.pos;
+            assert!(
+                col.nodes
+                    .iter()
+                    .any(|n| m.nodes[n.index()].coord == [x, y, level as f64 * 3500.])
+            );
+            let mut sheet = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+            sheet.highlight(&s);
+            let base = sheet.lines.len();
+            sheet.story_response(&s, dir);
+            assert!(sheet.lines.len() > base);
+            assert!(
+                sheet
+                    .notes
+                    .iter()
+                    .any(|n| n.name.starts_with(&format!("E{dir:?}　Δ")))
+            );
+            sheet.highlight(&s);
+            assert_eq!(sheet.lines.len(), base);
+            assert!(!sheet.notes.iter().any(|n| n.name.contains('Δ')));
+        }
+    }
+    s.project.history(false).unwrap();
+    assert!(s.project.review.is_none());
+}
+
+#[test]
+fn 剛床なしの階では層せん断力と上端床の水平外力を区別し四節点の負担を示す() {
+    let mut s = State::default();
+    s.load(frame("9000 / 6000 / 3500,3500", 0).unwrap());
+    omit_plates(&mut s);
+    let mut ops: Vec<Edit> = Vec::new();
+    for i in [1, 2] {
+        ops.push(Box::new(SetStoryWeight {
+            story: StoryId(i),
+            weight: Some(500_000.),
+        }));
+    }
+    s.project.commit(ops, "上下とも500 kN").unwrap();
+    prepare(&mut s);
+    let data = seismic(&s);
+    let [lower, upper] = &data.table.rows[..] else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            lower.weight,
+            lower.cumulative_weight,
+            upper.cumulative_weight
+        ),
+        (500_000., 1_000_000., 500_000.)
+    );
+    assert_eq!(lower.qi, 200_000.);
+    assert!(upper.pi > 0. && lower.pi < lower.qi);
+    assert!((lower.pi + upper.pi - 200_000.).abs() < 0.01);
+    let mut f = levels::Form::begin(1);
+    f.field = levels::Field::Free;
+    let ops = levels::edit(&s, &f, "").unwrap().ops;
+    s.project.commit(ops, "剛床なし").unwrap();
+    let invalid = s.project.session.frame_review_task(None, 1., true)();
+    assert!(invalid.seismic.is_none());
+    assert!(
+        invalid
+            .prepared
+            .unwrap()
+            .unwrap_err()
+            .contains("採用した階重量が一致しません")
+    );
+    s.project
+        .commit(
+            vec![Box::new(SetStoryWeight {
+                story: StoryId(1),
+                weight: None,
+            })],
+            "下層は自動算定",
+        )
+        .unwrap();
+    prepare(&mut s);
+    let data = seismic(&s);
+    let lower = &data.table.rows[0];
+    assert!(!data.floors[0].manual && data.floors[1].manual);
+    assert!(lower.qi > lower.pi && lower.pi > 0.);
+    let nodes = s.project.model().floor_nodes(StoryId(1));
+    let loads = &data.floors[0].loads_n;
+    assert_eq!(loads.len(), 4);
+    for &(id, n) in loads {
+        assert!(nodes.contains(&id));
+        assert!((n - lower.pi / 4.).abs() < 0.01);
+    }
+    assert_eq!(data.floors[1].loads_n.len(), 1);
+}

@@ -781,7 +781,7 @@ pub fn accumulate_wall_and_secondary_dl_weight(
 ) -> Result<(), String> {
     accumulate_wall_and_secondary_with_basis(
         model,
-        node_weight,
+        |_, id, n| node_weight[id.index()] += n,
         crate::cascade::SelfWeightBasis::Design,
         false,
     )
@@ -796,46 +796,16 @@ pub fn accumulate_wall_and_secondary_dl_mass_equiv(
 ) -> Result<(), String> {
     accumulate_wall_and_secondary_with_basis(
         model,
-        node_mass,
+        |_, id, n| node_mass[id.index()] += n,
         crate::cascade::SelfWeightBasis::MassEquiv,
         false,
     )
 }
 
-/// [`accumulate_wall_and_secondary_dl_weight`] の、二次部材端の反力を重力ケースと
-/// 同じく主架構へ解決してから集計する版（自重同期済み DL の置換量 [N] の算定用）。
-///
-/// 重力ケース（`compute_gravity_auto_load_cases`）は要素が接続しない節点の荷重を
-/// `resolve_nodal_to_primary` で大梁の中間集中荷重へ変換する。置換量を重力ケースと
-/// 同じ帰属で求めることで、質量置換後の節点質量が負になるのを防ぐ。
-pub(crate) fn accumulate_wall_and_secondary_dl_weight_resolved(
+/// 同期DLの置換量は重力ケースと同じく二次部材の反力を主架構へ解決する。
+pub(crate) fn accumulate_wall_and_secondary_with_basis(
     model: &Model,
-    node_weight: &mut [f64],
-) -> Result<(), String> {
-    accumulate_wall_and_secondary_with_basis(
-        model,
-        node_weight,
-        crate::cascade::SelfWeightBasis::Design,
-        true,
-    )
-}
-
-/// [`accumulate_wall_and_secondary_dl_mass_equiv`] の解決版（物理質量相当）。
-pub(crate) fn accumulate_wall_and_secondary_dl_mass_equiv_resolved(
-    model: &Model,
-    node_mass: &mut [f64],
-) -> Result<(), String> {
-    accumulate_wall_and_secondary_with_basis(
-        model,
-        node_mass,
-        crate::cascade::SelfWeightBasis::MassEquiv,
-        true,
-    )
-}
-
-fn accumulate_wall_and_secondary_with_basis(
-    model: &Model,
-    node_weight: &mut [f64],
+    mut add: impl FnMut(Option<sepika_core::ids::ElemId>, sepika_core::ids::NodeId, f64),
     basis: crate::cascade::SelfWeightBasis,
     resolve_to_primary: bool,
 ) -> Result<(), String> {
@@ -877,13 +847,13 @@ fn accumulate_wall_and_secondary_with_basis(
                 w2,
             };
             let (ri, rj) = crate::floor::simple_reactions(&load, len)?;
-            node_weight[element.nodes[0].index()] += ri;
-            node_weight[element.nodes[1].index()] += rj;
+            add(Some(element.id), element.nodes[0], ri);
+            add(Some(element.id), element.nodes[1], rj);
         }
     }
     let (nodal, member) = transfer.primary_loads_at(model, !resolve_to_primary);
     for (node, weight) in nodal {
-        node_weight[node.index()] += weight;
+        add(None, node, weight);
     }
     for load in member {
         let Some(elem) = model.element(load.elem) else {
@@ -896,8 +866,8 @@ fn accumulate_wall_and_secondary_with_basis(
             &MemberLoadKind::Point { a: x, p },
             model.member_length(elem),
         )?;
-        node_weight[elem.nodes[0].index()] += ri;
-        node_weight[elem.nodes[1].index()] += rj;
+        add(Some(elem.id), elem.nodes[0], ri);
+        add(Some(elem.id), elem.nodes[1], rj);
     }
     Ok(())
 }

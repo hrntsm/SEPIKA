@@ -587,6 +587,16 @@ fn build_prep_summary(model: &Model) -> PrepSummary {
     }
 }
 
+pub(crate) fn calculated_weight_n(model: &Model, top: sepika_core::ids::StoryId) -> Option<f64> {
+    model
+        .seismic_weight_generation
+        .as_ref()?
+        .calculated_weights
+        .iter()
+        .find(|(id, _)| *id == top)
+        .map(|(_, n)| *n)
+}
+
 /// 層（法規上の「i 階」）ごとの分布表。名前は下端の階、重量・所属節点・剛床・
 /// 階種別は上端の階から採る（`sepika_core::model::Layer`）。
 fn build_prep_stories(model: &Model) -> Vec<PrepStoryRow> {
@@ -606,13 +616,7 @@ fn build_prep_stories(model: &Model) -> Vec<PrepStoryRow> {
             n_nodes: l.node_ids.len(),
             n_diaphragms: model.diaphragms_of(l.top).count(),
             weight: weights[l.index],
-            calculated_weight: model.seismic_weight_generation.as_ref().and_then(|record| {
-                record
-                    .calculated_weights
-                    .iter()
-                    .find(|(story, _)| *story == l.top)
-                    .map(|(_, weight)| *weight)
-            }),
+            calculated_weight: calculated_weight_n(model, l.top),
             cumulative_weight: weights[l.index..].iter().sum(),
             structure: l.structure,
             level_kind: l.level_kind,
@@ -637,13 +641,24 @@ fn build_prep_seismic(
         .map_err(|err| err.to_string())?;
     let t = period_s?;
     let cfg = settings.seismic_cfg(SeismicDir::X);
+    let distribution =
+        sepika_solver::statics::analysis::seismic_distribution_and_layers(model, cfg, t)
+            .map_err(|err| format!("地震力(Ai分布)の算定エラー: {err}"))?;
+    Ok(seismic_table(settings, t, distribution))
+}
+
+pub(crate) fn seismic_table(
+    settings: &AnalysisSettings,
+    t: f64,
+    distribution: sepika_solver::statics::analysis::SeismicDistribution,
+) -> PrepSeismic {
+    let cfg = settings.seismic_cfg(SeismicDir::X);
     let sepika_solver::statics::analysis::SeismicDistribution {
         distribution: dist,
         layers,
         tc,
         rt,
-    } = sepika_solver::statics::analysis::seismic_distribution_and_layers(model, cfg, t)
-        .map_err(|err| format!("地震力(Ai分布)の算定エラー: {err}"))?;
+    } = distribution;
     let weights: Vec<f64> = layers.iter().map(|l| l.weight.unwrap_or(0.0)).collect();
     let rows: Vec<PrepSeismicRow> = layers
         .iter()
@@ -662,7 +677,7 @@ fn build_prep_seismic(
             }
         })
         .collect();
-    Ok(PrepSeismic {
+    PrepSeismic {
         t,
         t_mode: settings.ai_mode,
         tc,
@@ -673,7 +688,7 @@ fn build_prep_seismic(
         base_shear: dist.qi.first().copied().unwrap_or(0.0),
         clamped_negative_pi: dist.clamped_negative_pi,
         rows,
-    })
+    }
 }
 
 /// 剛域長 λ または柱フェース距離を持つ梁要素を一覧化する。

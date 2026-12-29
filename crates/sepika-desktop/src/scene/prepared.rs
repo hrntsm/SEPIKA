@@ -114,6 +114,84 @@ impl Sheet {
         }
     }
 
+    pub(crate) fn story_response(&mut self, s: &State, dir: sepika_app::analysis::SeismicDir) {
+        if self.key.view != View::Plan || s.prepared().is_none() {
+            return;
+        }
+        let Some(Ok(data)) = s.project.review.as_ref().and_then(|r| r.seismic.as_ref()) else {
+            return;
+        };
+        let Some(Ok(rows)) = data.response(dir) else {
+            return;
+        };
+        let Some(d) = rows
+            .iter()
+            .find(|r| r.record.top.index() == self.key.level)
+            .and_then(|r| r.record.drift.as_ref().ok()?.as_ref())
+        else {
+            return;
+        };
+        let [x, y] = d.member.pos;
+        let p = [x, y, 0.];
+        self.marker(p, 11., WALL);
+        let [x, y] = self.map(p);
+        let delta_mm = d.member.drift;
+        let reading = if delta_mm > 0. && delta_mm < 0.00005 {
+            format!("{delta_mm:.3e}")
+        } else {
+            format!("{delta_mm:.4}")
+        };
+        self.note(
+            [x + 14., y + 10.],
+            format!("E{dir:?}　Δ {reading} mm"),
+            false,
+            None,
+        );
+    }
+
+    pub(crate) fn seismic_loads(&mut self, s: &State, dir: sepika_app::analysis::SeismicDir) {
+        use sepika_app::{analysis::SeismicDir, units::to_display::force_kn};
+        let Some(frame) = s.prepared() else {
+            return;
+        };
+        if self.key.view != View::Plan {
+            return;
+        }
+        let Some(floor) = s.project.seismic_floor(self.key.level) else {
+            return;
+        };
+        let [dx, dy] = match dir {
+            SeismicDir::X => [1., 0.],
+            SeismicDir::Y => [0., -1.],
+        };
+        for &(node, load_n) in &floor.loads_n {
+            let p = frame.nodes_mm[node.index()];
+            let [x, y] = self.map(p);
+            self.marker(p, 8., ORANGE);
+            if load_n > 0. {
+                let tip = [x + dx * 32., y + dy * 32.];
+                self.line([x, y], tip, 2.8, ORANGE, 1.);
+                for side in [-5., 5.] {
+                    self.line(
+                        tip,
+                        [x + dx * 24. + dy * side, y + dy * 24. - dx * side],
+                        2.6,
+                        ORANGE,
+                        1.,
+                    );
+                }
+            }
+            if s.labels {
+                self.note(
+                    [x + dx * 38. + 6., y + dy * 38. - 8.],
+                    format!("E{dir:?} #{}  {:.3} kN", node.0, force_kn(load_n)),
+                    false,
+                    None,
+                );
+            }
+        }
+    }
+
     fn draw_supports(
         &mut self,
         s: &State,

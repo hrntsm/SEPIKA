@@ -80,6 +80,7 @@ fn offset(p: [f32; 2], origin: [f32; 2]) -> [f32; 2] {
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
     Review(review::Cmd),
+    Output(output::Cmd),
     Layout(Layout),
     Dock(Dock),
     SectionView(bool),
@@ -89,6 +90,7 @@ enum Action {
     Inspector,
     Stage(usize),
     Check,
+    Recorded,
     Period(bool),
     CheckPosition(f64),
     Plot(Plot),
@@ -275,6 +277,7 @@ impl Shell {
                             shell.log(format!("Warn　配置の保存に失敗しました　{e}"))
                         }
                         shell.editor = Editor::default();
+                        shell.review = Default::default();
                         shell.state.load(p);
                         crate::prefs::restore(&mut shell.state);
                         shell.table_scroll = Default::default();
@@ -453,6 +456,20 @@ impl Shell {
         {
             return;
         }
+        if self.review.editing_conditions() && self.editor.guard.is_none() {
+            let action = match a {
+                Action::Review(review::Cmd::Change(change)) => change,
+                Action::Cancel => review::Change::Cancel,
+                Action::Submit => review::Change::Apply,
+                _ => {
+                    self.log("地震力条件を適用または取消してから操作してください".into());
+                    cx.notify();
+                    return;
+                }
+            };
+            self.condition_change(action, cx);
+            return;
+        }
         if matches!(a, Action::Cancel)
             && (self.editor.guard.is_some() || self.editor.tool.is_some())
         {
@@ -549,6 +566,17 @@ impl Shell {
                 s.expanded = !s.expanded;
                 "下部の表示領域を変更しました".into()
             }
+            Action::Recorded => {
+                s.stage = 4;
+                s.inspect = true;
+                s.detail = true;
+                s.expanded = false;
+                "検定記録　小梁・間柱・床板を選択してください".into()
+            }
+            Action::Output(cmd) => {
+                self.export_action(cmd, cx);
+                return;
+            }
             Action::Check => {
                 self.check_members(cx);
                 return;
@@ -572,7 +600,7 @@ impl Shell {
                 if i == 4 {
                     s.detail = true;
                     s.inspect = true;
-                    if s.project.ratios.is_none() {
+                    if s.project.ratios.is_none() && !floor_checks::is_floor_selection(s) {
                         self.check_members(cx);
                         return;
                     }
@@ -954,6 +982,10 @@ impl Shell {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.review.editing_conditions() && self.editor.guard.is_none() {
+            self.conditions_key(e, cx);
+            return;
+        }
         let k = &e.keystroke;
         if self.editor.tool == Some(Tool::Grid)
             && self.editor.guard.is_none()
@@ -1095,6 +1127,9 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "sizeall" | "共有寸法" => Action::Build(Build::SharedResize),
         "help" | "?" => Action::Dock(Dock::Help),
         "theme" => Action::Dock(Dock::Palette),
+        "report" | "計算書" => Action::Output(output::Cmd::Show(false)),
+        "drawings" | "図面" => Action::Output(output::Cmd::Show(true)),
+        "recorded" | "検定記録" => Action::Recorded,
         "check" | "断面算定" | "一括検定" => Action::Check,
         "triple" => Action::Layout(Layout::Triple),
         "open" => Action::Open,
@@ -1198,7 +1233,9 @@ mod batch;
 mod build;
 mod detail;
 mod dock;
+mod floor_checks;
 mod mpc;
+mod output;
 mod ratios;
 mod review;
 mod ribbon;
@@ -1281,10 +1318,16 @@ impl Render for Shell {
                         Sheet::new(&self.state, key, c.beam)
                     };
                     sheet.highlight(&self.state);
-                    if self.state.dock == Dock::Review
-                        && let Some(point) = self.review.marker(&self.state, view)
-                    {
-                        sheet.marker(point, 9., ORANGE);
+                    if self.state.dock == Dock::Review {
+                        if let Some(dir) = self.review.seismic {
+                            if self.review.show_response() {
+                                sheet.story_response(&self.state, dir);
+                            } else {
+                                sheet.seismic_loads(&self.state, dir);
+                            }
+                        } else if let Some(point) = self.review.marker(&self.state, view) {
+                            sheet.marker(point, 9., ORANGE);
+                        }
                     }
                     self.editor.overlay(&self.state, view, &mut sheet);
                     sheet
