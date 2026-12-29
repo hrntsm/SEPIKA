@@ -1331,6 +1331,38 @@ impl EditCommand for SetSlabTopReinforcement {
     }
 }
 
+pub struct SetFixedSlabReinforcement {
+    pub id: SlabId,
+    pub layout: Option<sepika_core::model::FixedSlabReinforcement>,
+}
+
+impl EditCommand for SetFixedSlabReinforcement {
+    fn affects_calculation(&self, _model: &Model) -> bool {
+        false
+    }
+
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(slab) = model
+            .slabs
+            .get_mut(self.id.index())
+            .filter(|slab| slab.id == self.id)
+        else {
+            return Box::new(Noop);
+        };
+        if slab.plate.fixed_reinforcement == self.layout {
+            return Box::new(Noop);
+        }
+        Box::new(Self {
+            id: self.id,
+            layout: std::mem::replace(&mut slab.plate.fixed_reinforcement, self.layout),
+        })
+    }
+
+    fn label(&self) -> &str {
+        "床板の周辺固定と配筋変更"
+    }
+}
+
 pub struct SetIrregularity(pub sepika_core::model::IrregularitySettings);
 
 impl EditCommand for SetIrregularity {

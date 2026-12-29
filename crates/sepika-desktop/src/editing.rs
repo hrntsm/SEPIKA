@@ -1348,6 +1348,60 @@ mod tests {
         s.project.commit(d.ops, "床板").unwrap();
         assert_eq!(s.project.model().slabs[0].plate.one_way, Some(OneWayDir::Y));
     }
+    #[test]
+    fn 床配筋は全位置の指定を要し個別変更と解除を取り消せる() {
+        let mut s = bay();
+        let r = regions(&s, View::Plan).remove(0);
+        let op = plate(s.project.model(), &r, Some(SectionId(5)), 0).unwrap();
+        s.project.commit(vec![op], "床板").unwrap();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.slab.is_some())
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let mut f = Property::FloorBars.fields(&s, 0).unwrap();
+        assert_eq!(f.slab_span, SlabSpanBasis::BeamCenter);
+        assert!(!f.checked[0]);
+        f.checked[0] = true;
+        assert!(attributes::edit_floor_bars(&s, &f).is_err());
+        f.slab_bars.fill(SlabBars::choices().next());
+        f.slab_bars[2] = SlabBars::choices().last();
+        let d = attributes::edit_floor_bars(&s, &f).unwrap();
+        s.project.commit(d.ops, "床配筋").unwrap();
+        assert_eq!(
+            Property::FloorBars.fields(&s, 0).unwrap().slab_bars,
+            f.slab_bars
+        );
+        f.slab_span = SlabSpanBasis::Clear;
+        let d = attributes::edit_floor_bars(&s, &f).unwrap();
+        s.project.commit(d.ops, "内法に変更").unwrap();
+        assert_eq!(
+            Property::FloorBars.fields(&s, 0).unwrap().slab_span,
+            SlabSpanBasis::Clear
+        );
+        s.project.history(false).unwrap();
+        assert_eq!(
+            Property::FloorBars.fields(&s, 0).unwrap().slab_span,
+            SlabSpanBasis::BeamCenter
+        );
+        f.checked[0] = false;
+        let d = attributes::edit_floor_bars(&s, &f).unwrap();
+        s.project.commit(d.ops, "解除").unwrap();
+        assert!(
+            s.project.model().slabs[0]
+                .plate
+                .fixed_reinforcement
+                .is_none()
+        );
+        s.project.history(false).unwrap();
+        assert_eq!(
+            Property::FloorBars.fields(&s, 0).unwrap().slab_bars,
+            f.slab_bars
+        );
+    }
+
     fn wall_bay(section: u32) -> State {
         let mut s = bay();
         let r = regions(&s, View::Elevation).remove(0);

@@ -69,6 +69,7 @@ impl SlabDraft {
         };
         let kind = self.load_kind.trim();
         Ok(sepika_app::model::SlabPlate {
+            fixed_reinforcement: None,
             top_reinforcement: None,
             section: self.section,
             loads: vec![AreaLoad {
@@ -210,6 +211,7 @@ fn one_way_label(o: Option<OneWayDir>) -> &'static str {
 
 pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
     slab_placements(ui, app);
+    fixed_slab_bars(ui, app);
     slab_top_reinforcement(ui, app);
     if let Some(reason) = app.session.state().scoped.undo.last_error() {
         ui.colored_label(crate::theme::ERROR_RED, reason);
@@ -875,6 +877,106 @@ fn slab_placements(ui: &mut egui::Ui, app: &mut App) {
     for command in pending {
         app.apply_model_edit(Box::new(command));
     }
+}
+
+fn fixed_slab_bars(ui: &mut egui::Ui, app: &mut App) {
+    let mut pending = Vec::new();
+    egui::CollapsingHeader::new("床配筋（周辺固定・長期曲げの略算）").show(ui, |ui| {
+        ui.label("二方向伝達で等分布荷重の矩形床。固定度不足では中央曲げを過小評価します。");
+        ui.label(
+            "上端は短手、下端は長手が外側。外側中心30 mm、長期195 N/mm²。交互@100は各径@200。",
+        );
+        let model = &app.session.state().model;
+        for slab in &model.slabs {
+            let status = if slab.plate.fixed_reinforcement.is_some() {
+                "指定済み"
+            } else {
+                "未指定"
+            };
+            egui::CollapsingHeader::new(format!("床板 ID {}　{status}", slab.id.0))
+                .id_salt(("fixed_slab", slab.id))
+                .show(ui, |ui| {
+                    ui.label(sepika_app::check_view::slab_bar_axes(model, slab));
+                    pending.extend(slab_bar_form(ui, slab));
+                });
+        }
+    });
+    for command in pending {
+        if let Err(reason) = app.try_apply_model_edit(Box::new(command)) {
+            ui.colored_label(crate::theme::ERROR_RED, reason);
+        }
+    }
+}
+
+fn slab_bar_form(
+    ui: &mut egui::Ui,
+    slab: &sepika_app::model::Slab,
+) -> Option<sepika_app::edit::SetFixedSlabReinforcement> {
+    use sepika_app::edit::SetFixedSlabReinforcement;
+    use sepika_app::model::{FixedSlabReinforcement, SlabBars, SlabSpanBasis};
+
+    let id = ui.id().with("draft");
+    let source = slab.plate.fixed_reinforcement;
+    type Draft = (
+        Option<FixedSlabReinforcement>,
+        SlabSpanBasis,
+        [Option<SlabBars>; 6],
+    );
+    let (_, mut span_basis, mut bars) = ui
+        .data(|d| d.get_temp::<Draft>(id))
+        .filter(|(old, _, _)| *old == source)
+        .or_else(|| source.map(|l| (source, l.span_basis, l.bars.map(Some))))
+        .unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label("検定スパン");
+        for basis in [SlabSpanBasis::BeamCenter, SlabSpanBasis::Clear] {
+            ui.selectable_value(&mut span_basis, basis, basis.label());
+        }
+    });
+    ui.label("採用スパンで短手を決定（同寸法はX）。RC規準は内法、梁芯間は略算です。");
+    egui::ComboBox::from_id_salt("all")
+        .selected_text("全箇所に指定")
+        .show_ui(ui, |ui| {
+            for b in SlabBars::choices() {
+                if ui.button(b.to_string()).clicked() {
+                    bars.fill(Some(b));
+                }
+            }
+        });
+    for (name, value) in FixedSlabReinforcement::POSITIONS.into_iter().zip(&mut bars) {
+        egui::ComboBox::from_label(name)
+            .selected_text(value.map_or_else(|| "未選択".into(), |b| b.to_string()))
+            .show_ui(ui, |ui| {
+                for b in SlabBars::choices() {
+                    ui.selectable_value(value, Some(b), b.to_string());
+                }
+            });
+    }
+    if slab.one_way().is_some() {
+        ui.label("伝達方向を二方向に設定してください");
+    }
+    let complete = slab.one_way().is_none() && bars.iter().all(Option::is_some);
+    let confirm = egui::Button::new("周辺固定・等分布荷重を確認して確定");
+    let edit = if ui.add_enabled(complete, confirm).clicked() {
+        Some(SetFixedSlabReinforcement {
+            id: slab.id,
+            layout: Some(FixedSlabReinforcement {
+                span_basis,
+                bars: bars.map(Option::unwrap),
+            }),
+        })
+    } else if ui.button("未指定に戻す").clicked() {
+        span_basis = SlabSpanBasis::default();
+        bars.fill(None);
+        Some(SetFixedSlabReinforcement {
+            id: slab.id,
+            layout: None,
+        })
+    } else {
+        None
+    };
+    ui.data_mut(|d| d.insert_temp(id, (source, span_basis, bars)));
+    edit
 }
 
 fn slab_top_reinforcement(ui: &mut egui::Ui, app: &mut App) {

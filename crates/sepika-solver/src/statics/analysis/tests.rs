@@ -821,6 +821,7 @@ fn test_model_issues_rejects_slab_without_section() {
     let slab_id = model.add_enclosed_slab_from_nodes(
         &boundary,
         SlabPlate {
+            fixed_reinforcement: None,
             top_reinforcement: None,
             section: None,
             loads: Vec::new(),
@@ -2244,6 +2245,7 @@ fn test_model_issues_warns_floating_plate() {
     model.slabs.push(Slab {
         id: slab_id,
         plate: SlabPlate {
+            fixed_reinforcement: None,
             top_reinforcement: None,
             section: Some(sid),
             loads: Vec::new(),
