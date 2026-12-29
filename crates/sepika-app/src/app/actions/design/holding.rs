@@ -564,6 +564,27 @@ impl App {
         self.review_holding(Ok(()))
     }
 
+    /// 選択方向の非崩壊S造階を別途載荷する。採用点・元架構のQuは変更しない。
+    pub fn separate_steel_ds(
+        &self,
+        settings: sepika_job::holding::separate::SeparateDsSettings,
+    ) -> Result<sepika_job::holding::separate::SeparateDsTrial, String> {
+        let mut report = HoldingReport::default();
+        let calculation = self.evaluate_holding(&mut report, false);
+        let base = report.output.evidence.as_ref().ok_or_else(|| {
+            calculation
+                .err()
+                .unwrap_or_else(|| "基本解析の評価点がありません".into())
+        })?;
+        let saved = self.selected_holding_ds_adoption();
+        let source = match saved {
+            Some(saved) => &saved.run,
+            None => self.current_latest_holding_run()?,
+        };
+        let check = saved.and_then(|s| s.steel_checks.get(&settings.layer));
+        HoldingModel::new(&self.core.model).separate_steel_ds(base, source, check, settings)
+    }
+
     pub fn run_holding_review(&mut self) -> HoldingReview {
         self.record_holding_review(Ok(()))
     }
@@ -2505,6 +2526,32 @@ mod tests {
             review.calculation.as_ref().err()
         );
         assert!(review.calculation.is_err());
+    }
+
+    #[test]
+    fn 別途解析は崩壊階と古い入力を拒否し元の採用点を保持する() {
+        use sepika_job::holding::separate::SeparateDsSettings;
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
+        let mut app = wall_shear_app(500.);
+        app.adopt_holding_evaluation(Ds).unwrap();
+        let settings = SeparateDsSettings {
+            layer: 0,
+            factor: 2.,
+            drift_denom: 50.,
+            load_factor_limit: 20,
+            step: None,
+        };
+        let point = app.selected_holding_ds_adoption().unwrap().point.clone();
+        assert!(app.separate_steel_ds(settings).is_err());
+        app.core.model.stories[1].weight_override = Some(20_100_000.);
+        assert!(app
+            .separate_steel_ds(settings)
+            .unwrap_err()
+            .contains("生成入力"));
+        let saved = &app.selected_holding_ds_adoption().unwrap().point;
+        assert_eq!(saved.step, point.step);
+        assert_eq!(saved.run_id, point.run_id);
+        assert_eq!(saved.input_generation, point.input_generation);
     }
 
     #[test]

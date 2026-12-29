@@ -311,6 +311,7 @@ impl PushoverResult {
     /// 終了目標で停止したときのQu評価step。先行する破壊など他の終了理由ではNone。
     /// 水平加力後の許容範囲内の確定点がない場合や記録が不整合の場合はエラー。
     pub fn target_qu_step(&self, model: &Model) -> Result<Option<u32>, String> {
+        self.validate_evaluation_purpose(EvaluationPurpose::HoldingCapacity)?;
         if self.termination != super::PushoverTermination::TargetReached {
             return Ok(None);
         }
@@ -420,6 +421,19 @@ impl PushoverResult {
         Ok(())
     }
 
+    /// 別途解析から元架構の保有水平耐力を参照することを防ぐ。
+    pub fn validate_evaluation_purpose(&self, purpose: EvaluationPurpose) -> Result<(), String> {
+        if purpose == EvaluationPurpose::HoldingCapacity
+            && self
+                .rc_wall_shear
+                .as_ref()
+                .is_some_and(|h| h.extension.is_some())
+        {
+            return Err("別途増分解析から元架構のQu評価点を作成できません".into());
+        }
+        Ok(())
+    }
+
     /// 明示した採用候補を作る。設計側が検定条件を確認してから採用する。
     pub fn evaluation_point(
         &self,
@@ -436,6 +450,7 @@ impl PushoverResult {
             .input_generation
             .as_ref()
             .ok_or("解析runの入力識別情報がありません")?;
+        self.validate_evaluation_purpose(purpose)?;
         let point = EvaluationPoint {
             purpose,
             run_id: run.run_id.clone(),
@@ -571,6 +586,7 @@ impl PushoverResult {
             .wall_run
             .as_ref()
             .ok_or_else(|| "confirmed_run_missing: 解析runの入力識別情報がありません".to_owned())?;
+        self.validate_evaluation_purpose(purpose)?;
         let mismatch = if point.purpose != purpose {
             Some("confirmed_purpose_mismatch")
         } else if point.selection_reason.trim().is_empty() {

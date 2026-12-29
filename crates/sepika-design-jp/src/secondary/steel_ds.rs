@@ -256,6 +256,16 @@ impl SteelStoryCheck {
         self.mechanism_clear.is_some() && self.hinges.get(&id) == Some(&[false; 2])
     }
 
+    /// 同じ架構を再載荷するときに、接合部・横補剛の既知の不適合だけを引き継ぐ。
+    pub fn for_separate_analysis(&self) -> Self {
+        Self {
+            brace_connections: self.brace_connections.filter(|ok| !ok),
+            frame_connections: self.frame_connections.filter(|ok| !ok),
+            lateral_bracing: self.lateral_bracing.filter(|ok| !ok),
+            ..Self::default()
+        }
+    }
+
     pub fn pending(&self, braced: bool) -> bool {
         self.mechanism_clear.is_none()
             || self.mechanism_clear == Some(false) && !self.non_hinge_reviewed
@@ -400,6 +410,28 @@ mod tests {
             ]),
             check,
         )
+    }
+
+    #[test]
+    fn 別途解析に元の崩壊形や適合確認を引き継がない() {
+        let old = SteelStoryCheck {
+            mechanism_clear: Some(true),
+            frame_connections: Some(true),
+            lateral_bracing: Some(false),
+            brace_connections: Some(true),
+            basis: "元架構".into(),
+            ..Default::default()
+        };
+        let trial = old.for_separate_analysis();
+        assert!(trial.failed(true));
+        assert!(trial.pending(true));
+        assert_eq!(
+            trial,
+            SteelStoryCheck {
+                lateral_bracing: Some(false),
+                ..Default::default()
+            }
+        );
     }
 
     #[test]

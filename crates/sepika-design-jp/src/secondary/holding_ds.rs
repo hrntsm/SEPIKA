@@ -70,6 +70,15 @@ pub struct DsGroupRecord {
     pub noncollapsed: bool,
 }
 
+/// 別途解析の試算。確認耐力の合否や設計採用を表さない。
+#[derive(Debug, serde::Serialize)]
+pub struct SeparateSteelAssessment {
+    pub group: DsGroupRecord,
+    pub member_ranks: Vec<(ElemId, MemberRank)>,
+    pub demand: Result<StoryDsDemand, String>,
+    pub holds: Vec<String>,
+}
+
 pub struct DsEvaluation {
     pub comparison_indices: Vec<usize>,
     pub review: Option<CapacityReview>,
@@ -83,6 +92,7 @@ pub struct DsEvaluation {
 }
 
 struct StoryDs {
+    beta_u: Result<f64, String>,
     /// 層の代表部材ランクとDs。付着未確認の崩壊層では候補を採用しない。
     candidate: Result<(MemberRank, f64), String>,
     bond_pending: bool,
@@ -258,20 +268,65 @@ impl DsEvaluation {
     pub fn noncollapsed_demand(
         &self,
         layer: usize,
-        beta_u: Result<f64, String>,
         fes: Result<f64, String>,
         qud_n: f64,
     ) -> Result<StoryDsDemand, String> {
-        let (_, ds) = self
-            .stories
-            .get(layer)
-            .ok_or("非崩壊階のDsがありません")?
-            .candidate
-            .clone()?;
+        let story = self.stories.get(layer).ok_or("非崩壊階のDsがありません")?;
+        let (_, ds) = story.candidate.clone()?;
         Ok(StoryDsDemand {
-            beta_u: beta_u?,
+            beta_u: story.beta_u.clone()?,
             ds,
             qun_n: fes.and_then(|fes| required_capacity_n(ds, fes, qud_n)),
+        })
+    }
+
+    /// 別途解析の対象層を元架構のFes・Qudで試算する。終了目標は崩壊形の証明に使わない。
+    pub fn separate_steel_assessment(
+        &self,
+        layer: usize,
+        termination: &sepika_solver::nonlinear::pushover::PushoverTermination,
+        original: &LayerCapacity,
+    ) -> Result<SeparateSteelAssessment, String> {
+        let mut group = self
+            .groups
+            .get(layer)
+            .filter(|g| g.layer == layer)
+            .ok_or("対象階の部材群がありません")?
+            .clone();
+        let member_ranks = self
+            .member_ranks
+            .iter()
+            .copied()
+            .filter(|(id, _)| group.members.iter().any(|(i, _)| i == id))
+            .collect();
+        let mut holds = vec!["別途解析の崩壊形と柱脚・接合部・横補剛は未確認です".to_owned()];
+        let demand = if matches!(
+            termination,
+            sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached
+        ) {
+            self.noncollapsed_demand(layer, Ok(original.shape.fes()), original.qud_n)
+        } else {
+            Err(termination.describe())
+        };
+        if let Err(reason) = &demand {
+            holds.push(reason.clone());
+        }
+        if let Err(reason) = &group.candidate {
+            if !holds.contains(reason) {
+                holds.push(reason.clone());
+            }
+        }
+        if let DsCandidateState::Held(reasons) = &group.state {
+            holds.extend(reasons.iter().cloned());
+        }
+        if !matches!(group.state, DsCandidateState::Unavailable) {
+            group.state = DsCandidateState::Held(holds.clone());
+        }
+        Ok(SeparateSteelAssessment {
+            group,
+            member_ranks,
+            demand,
+            holds,
         })
     }
 
@@ -1107,6 +1162,10 @@ impl DsInput<'_> {
                     noncollapsed,
                 });
                 StoryDs {
+                    beta_u: layer_forces[i]
+                        .as_ref()
+                        .map(|force| force.beta_u)
+                        .map_err(Clone::clone),
                     candidate,
                     bond_pending,
                 }
@@ -1306,6 +1365,69 @@ mod tests {
     }
 
     #[test]
+    fn 別途解析の負担率と部材群で試算し目標到達だけでは採用しない() {
+        use sepika_solver::nonlinear::pushover::PushoverTermination;
+        let original =
+            LayerCapacity::compare(500_000., 1_000_000., 0.3, StoryShape::new(1., 0.).unwrap())
+                .unwrap();
+        let mut evaluated = DsEvaluation {
+            comparison_indices: vec![0],
+            review: None,
+            groups: vec![DsGroupRecord {
+                layer: 0,
+                members: vec![(ElemId(2), Some(ForceGroup::Brace))],
+                frame: None,
+                wall_or_brace: None,
+                invariant_ds: None,
+                candidate: Ok((MemberRank::FA, 0.4)),
+                state: DsCandidateState::Candidate,
+                noncollapsed: false,
+            }],
+            stories: vec![StoryDs {
+                beta_u: Ok(0.62),
+                candidate: Ok((MemberRank::FA, 0.4)),
+                bond_pending: false,
+            }],
+            member_ranks: vec![(ElemId(1), MemberRank::FB), (ElemId(2), MemberRank::FA)],
+            wall_details: vec![],
+            steel_details: vec![],
+            steel_pending: false,
+            qu_holds: vec![],
+        };
+        let assess = |termination| {
+            evaluated
+                .separate_steel_assessment(0, &termination, &original)
+                .unwrap()
+        };
+        let trial = assess(PushoverTermination::TargetReached);
+        assert_eq!(trial.member_ranks, [(ElemId(2), MemberRank::FA)]);
+        assert!(matches!(trial.group.state, DsCandidateState::Held(_)));
+        let demand = trial.demand.unwrap();
+        assert_eq!((demand.beta_u, demand.ds), (0.62, 0.4));
+        assert_eq!(demand.qun_n.unwrap(), 400_000.);
+        assert_eq!((original.qu_n, original.qun_n), (500_000., 300_000.));
+        for stop in [
+            PushoverTermination::NonConvergence { load_factor: 1. },
+            PushoverTermination::LambdaCap { lambda: 2. },
+        ] {
+            assert!(assess(stop).demand.is_err());
+        }
+        assert!(evaluated
+            .noncollapsed_demand(1, Ok(1.), 1_000_000.)
+            .is_err());
+        evaluated.groups[0].candidate = Err("柱脚の個別確認が必要".into());
+        evaluated.groups[0].state = DsCandidateState::Unavailable;
+        let halted = evaluated
+            .separate_steel_assessment(0, &PushoverTermination::LambdaCap { lambda: 2. }, &original)
+            .unwrap();
+        assert!(halted
+            .holds
+            .iter()
+            .any(|reason| reason.contains("柱脚の個別確認")));
+        assert!(halted.demand.is_err());
+    }
+
+    #[test]
     fn 算定不能層の上下にかかわらず比較できた層の不足を残す() {
         for missing in [0, 1] {
             let evaluated = DsEvaluation {
@@ -1314,6 +1436,7 @@ mod tests {
                 groups: vec![],
                 stories: (0..2)
                     .map(|i| StoryDs {
+                        beta_u: Ok(0.25),
                         candidate: if i == missing {
                             Err("耐力未入力".into())
                         } else {

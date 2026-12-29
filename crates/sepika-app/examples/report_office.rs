@@ -509,69 +509,77 @@ fn check(app: &App) -> Result<(), String> {
 fn run_route3(app: &mut App) -> Result<(), String> {
     for dir in [SeismicDir::Y, SeismicDir::X] {
         for sign in [PushoverSign::Negative, PushoverSign::Positive] {
-            app.core.analysis_cfg.push_dir = dir;
-            app.core.analysis_cfg.push_sign = sign;
-            for (purpose, denominator) in [
-                (EvaluationPurpose::HoldingCapacity, 150.),
-                (EvaluationPurpose::Ds, 50.),
-            ] {
-                app.core.analysis_cfg.push_drift_denom = denominator;
-                app.run_pushover();
-                check(app).map_err(|reason| format!("{dir:?}{sign:?} {reason}"))?;
-                let run = app.current_latest_holding_run()?;
-                if !run.steps.iter().any(|s| s.load_factor.abs() > 0.)
-                    || run
-                        .confirmed_history
-                        .iter()
-                        .flatten()
-                        .any(|s| s.roof_panels.len() != 14)
-                {
-                    return Err(format!(
-                    "{dir:?}{sign:?} 水平加力と屋上14か所の仕口パネルの確定履歴を確認できません"
-                ));
-                }
-                eprintln!(
-                    "{dir:?}{sign:?} {purpose:?} 1/{denominator} {}ステップ、{}",
-                    run.steps.len(),
-                    run.termination.describe(),
-                );
-                if let Some(step) = run.rc_wall_shear_break().map(|failure| failure.step) {
-                    for selection in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
-                        if purpose == EvaluationPurpose::Ds
-                            && selection == EvaluationPurpose::HoldingCapacity
-                        {
-                            continue;
-                        }
-                        app.start_holding_point(selection);
-                        app.set_holding_point(
-                            selection,
-                            step,
-                            "RC耐力壁のせん断終局に初めて達した確定点".into(),
-                        );
-                    }
-                    app.use_holding_ds_resisting_forces(true);
-                    app.set_holding_review_conditions(true, true);
-                    break;
-                }
-                if run.termination != PushoverTermination::TargetReached
-                    || purpose == EvaluationPurpose::Ds
-                {
-                    break;
-                }
-                app.adopt_holding_evaluation(purpose)?;
-            }
-            if let Err(reason) = app.run_holding_review().calculation {
-                eprintln!(
-                    "{dir:?}{sign:?} {}",
-                    reason.lines().next().unwrap_or_default()
-                );
-            }
+            run_direction(app, dir, sign)?;
         }
     }
     Ok(())
 }
 
-fn prepare_office(app: &mut App) -> Result<(), String> {
+pub(crate) fn run_direction(
+    app: &mut App,
+    dir: SeismicDir,
+    sign: PushoverSign,
+) -> Result<(), String> {
+    app.core.analysis_cfg.push_dir = dir;
+    app.core.analysis_cfg.push_sign = sign;
+    for (purpose, denominator) in [
+        (EvaluationPurpose::HoldingCapacity, 150.),
+        (EvaluationPurpose::Ds, 50.),
+    ] {
+        app.core.analysis_cfg.push_drift_denom = denominator;
+        app.run_pushover();
+        check(app).map_err(|reason| format!("{dir:?}{sign:?} {reason}"))?;
+        let run = app.current_latest_holding_run()?;
+        if !run.steps.iter().any(|s| s.load_factor.abs() > 0.)
+            || run
+                .confirmed_history
+                .iter()
+                .flatten()
+                .any(|s| s.roof_panels.len() != 14)
+        {
+            return Err(format!(
+                "{dir:?}{sign:?} 水平加力と屋上14か所の仕口パネルの確定履歴を確認できません"
+            ));
+        }
+        eprintln!(
+            "{dir:?}{sign:?} {purpose:?} 1/{denominator} {}ステップ、{}",
+            run.steps.len(),
+            run.termination.describe(),
+        );
+        if let Some(step) = run.rc_wall_shear_break().map(|failure| failure.step) {
+            for selection in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
+                if purpose == EvaluationPurpose::Ds
+                    && selection == EvaluationPurpose::HoldingCapacity
+                {
+                    continue;
+                }
+                app.start_holding_point(selection);
+                app.set_holding_point(
+                    selection,
+                    step,
+                    "RC耐力壁のせん断終局に初めて達した確定点".into(),
+                );
+            }
+            app.use_holding_ds_resisting_forces(true);
+            app.set_holding_review_conditions(true, true);
+            break;
+        }
+        if run.termination != PushoverTermination::TargetReached || purpose == EvaluationPurpose::Ds
+        {
+            break;
+        }
+        app.adopt_holding_evaluation(purpose)?;
+    }
+    if let Err(reason) = app.run_holding_review().calculation {
+        eprintln!(
+            "{dir:?}{sign:?} {}",
+            reason.lines().next().unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_office(app: &mut App) -> Result<(), String> {
     app.load_model(office()?);
     check(app)?;
     app.core.analysis_cfg.column_beam.routes = [ColumnBeamRoute::Route3; 2];

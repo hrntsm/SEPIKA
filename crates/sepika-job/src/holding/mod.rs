@@ -5,6 +5,7 @@ pub use history::{HoldingHistory, ResponseSeries, ResponseStep, StoryResponse};
 pub mod confirmation;
 pub mod points;
 pub mod rc_column;
+pub mod separate;
 
 pub const CONNECTION_ASSUMPTION: &str = concat!(
     "詳細未入力の鉄骨の柱梁仕口・継手と筋かいの端部・接合部は、保有耐力接合の条件を満たすと仮定します。",
@@ -506,8 +507,7 @@ impl HoldingDemand<'_> {
         if let Err(reason) = points::validate_story_records(
             evaluation_model,
             n_stories,
-            (ds_point, po),
-            (capacity_point, capacity_po),
+            &[(ds_point, po), (capacity_point, capacity_po)],
         ) {
             // 履歴の照合も失敗した場合は、荷重内訳と残差を含む層力の理由を先に返す。
             if !include_noncollapsed {
@@ -606,15 +606,7 @@ impl HoldingDemand<'_> {
                 is_above_ground(layer) && !above_ground_indices.contains(&layer.index)
             }) {
                 let i = layer.index;
-                let design = evaluated.noncollapsed_demand(
-                    i,
-                    layer_forces[i]
-                        .as_ref()
-                        .map(|force| force.beta_u)
-                        .map_err(Clone::clone),
-                    metrics[i].fes(),
-                    qud[i],
-                );
+                let design = evaluated.noncollapsed_demand(i, metrics[i].fes(), qud[i]);
                 output.noncollapsed.push(NoncollapsedStoryDs {
                     layer: i,
                     step: ds_step,
