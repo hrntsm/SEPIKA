@@ -471,7 +471,7 @@ fn report_info(model: &Model) -> ReportInfo {
             ),
             (
                 "limits",
-                "閲覧用に設定した架空の建物。増分解析の応答を示し、崩壊形とDsの設計採用は保留する。RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
+                "閲覧用に設定した架空の建物。2階の設計用Dsは未指定の柱脚・接合・横補剛・柱耐力低減・脆性破壊等に関する仮定のもとで採用する。崩壊形と建物全体の安全性は別途確認する。RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
             ),
         ]
         .into_iter()
@@ -509,69 +509,77 @@ fn check(app: &App) -> Result<(), String> {
 fn run_route3(app: &mut App) -> Result<(), String> {
     for dir in [SeismicDir::Y, SeismicDir::X] {
         for sign in [PushoverSign::Negative, PushoverSign::Positive] {
-            app.core.analysis_cfg.push_dir = dir;
-            app.core.analysis_cfg.push_sign = sign;
-            for (purpose, denominator) in [
-                (EvaluationPurpose::HoldingCapacity, 150.),
-                (EvaluationPurpose::Ds, 50.),
-            ] {
-                app.core.analysis_cfg.push_drift_denom = denominator;
-                app.run_pushover();
-                check(app).map_err(|reason| format!("{dir:?}{sign:?} {reason}"))?;
-                let run = app.current_latest_holding_run()?;
-                if !run.steps.iter().any(|s| s.load_factor.abs() > 0.)
-                    || run
-                        .confirmed_history
-                        .iter()
-                        .flatten()
-                        .any(|s| s.roof_panels.len() != 14)
-                {
-                    return Err(format!(
-                    "{dir:?}{sign:?} 水平加力と屋上14か所の仕口パネルの確定履歴を確認できません"
-                ));
-                }
-                eprintln!(
-                    "{dir:?}{sign:?} {purpose:?} 1/{denominator} {}ステップ、{}",
-                    run.steps.len(),
-                    run.termination.describe(),
-                );
-                if let Some(step) = run.rc_wall_shear_break().map(|failure| failure.step) {
-                    for selection in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
-                        if purpose == EvaluationPurpose::Ds
-                            && selection == EvaluationPurpose::HoldingCapacity
-                        {
-                            continue;
-                        }
-                        app.start_holding_point(selection);
-                        app.set_holding_point(
-                            selection,
-                            step,
-                            "RC耐力壁のせん断終局に初めて達した確定点".into(),
-                        );
-                    }
-                    app.use_holding_ds_resisting_forces(true);
-                    app.set_holding_review_conditions(true, true);
-                    break;
-                }
-                if run.termination != PushoverTermination::TargetReached
-                    || purpose == EvaluationPurpose::Ds
-                {
-                    break;
-                }
-                app.adopt_holding_evaluation(purpose)?;
-            }
-            if let Err(reason) = app.run_holding_review().calculation {
-                eprintln!(
-                    "{dir:?}{sign:?} {}",
-                    reason.lines().next().unwrap_or_default()
-                );
-            }
+            run_direction(app, dir, sign)?;
         }
     }
     Ok(())
 }
 
-fn prepare_office(app: &mut App) -> Result<(), String> {
+pub(crate) fn run_direction(
+    app: &mut App,
+    dir: SeismicDir,
+    sign: PushoverSign,
+) -> Result<(), String> {
+    app.core.analysis_cfg.push_dir = dir;
+    app.core.analysis_cfg.push_sign = sign;
+    for (purpose, denominator) in [
+        (EvaluationPurpose::HoldingCapacity, 150.),
+        (EvaluationPurpose::Ds, 50.),
+    ] {
+        app.core.analysis_cfg.push_drift_denom = denominator;
+        app.run_pushover();
+        check(app).map_err(|reason| format!("{dir:?}{sign:?} {reason}"))?;
+        let run = app.current_latest_holding_run()?;
+        if !run.steps.iter().any(|s| s.load_factor.abs() > 0.)
+            || run
+                .confirmed_history
+                .iter()
+                .flatten()
+                .any(|s| s.roof_panels.len() != 14)
+        {
+            return Err(format!(
+                "{dir:?}{sign:?} 水平加力と屋上14か所の仕口パネルの確定履歴を確認できません"
+            ));
+        }
+        eprintln!(
+            "{dir:?}{sign:?} {purpose:?} 1/{denominator} {}ステップ、{}",
+            run.steps.len(),
+            run.termination.describe(),
+        );
+        if let Some(step) = run.rc_wall_shear_break().map(|failure| failure.step) {
+            for selection in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
+                if purpose == EvaluationPurpose::Ds
+                    && selection == EvaluationPurpose::HoldingCapacity
+                {
+                    continue;
+                }
+                app.start_holding_point(selection);
+                app.set_holding_point(
+                    selection,
+                    step,
+                    "RC耐力壁のせん断終局に初めて達した確定点".into(),
+                );
+            }
+            app.use_holding_ds_resisting_forces(true);
+            app.set_holding_review_conditions(true, true);
+            break;
+        }
+        if run.termination != PushoverTermination::TargetReached || purpose == EvaluationPurpose::Ds
+        {
+            break;
+        }
+        app.adopt_holding_evaluation(purpose)?;
+    }
+    if let Err(reason) = app.run_holding_review().calculation {
+        eprintln!(
+            "{dir:?}{sign:?} {}",
+            reason.lines().next().unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_office(app: &mut App) -> Result<(), String> {
     app.load_model(office()?);
     check(app)?;
     app.core.analysis_cfg.column_beam.routes = [ColumnBeamRoute::Route3; 2];
@@ -583,6 +591,45 @@ fn prepare_office(app: &mut App) -> Result<(), String> {
     check(app)?;
     app.run_static_all();
     check(app)
+}
+
+#[test]
+fn 青葉の二階は圧縮側の上限と軸力反転を含む上限を分ける() {
+    use sepika_solver::nonlinear::pushover::story_response::{CutForce, ForceGroup, StoryCut};
+    let model = office().unwrap();
+    let cut = StoryCut {
+        layer: 1,
+        elevation_mm: 5000.,
+        external_n: 0.,
+        reference_n: 0.,
+        support_n: 0.,
+        tolerance_n: 1.,
+        unavailable: None,
+        forces: model
+            .elements
+            .iter()
+            .filter(|e| e.kind == ElementKind::Brace)
+            .map(|e| CutForce {
+                elem: e.id,
+                group: ForceGroup::Brace,
+                force_n: 0.,
+            })
+            .collect(),
+    };
+    assert_eq!(cut.forces.len(), 6);
+    let positive = cut
+        .brace_bounds(&model, SeismicDir::Y, PushoverSign::Positive)
+        .unwrap();
+    let negative = cut
+        .brace_bounds(&model, SeismicDir::Y, PushoverSign::Negative)
+        .unwrap();
+    assert!((positive.directional_n - 514_893.).abs() < 1.);
+    assert!((negative.directional_n - 3_187_744.).abs() < 1.);
+    assert_eq!(positive.either_sign_n, negative.directional_n);
+    for sign in [PushoverSign::Positive, PushoverSign::Negative] {
+        let x = cut.brace_bounds(&model, SeismicDir::X, sign).unwrap();
+        assert!((x.directional_n - 3_760_911.).abs() < 1.);
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

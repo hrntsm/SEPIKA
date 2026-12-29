@@ -13,6 +13,7 @@ impl HoldingModel<'_> {
         wall_failure_run: Option<&PushoverResult>,
         first_collapse_ds: bool,
         steel_checks: Option<&SteelDsChecks>,
+        noncollapsed: &[super::NoncollapsedStoryDs],
     ) -> Vec<String> {
         sepika_design_jp::secondary::adoption::adoption_reasons(
             self.original,
@@ -21,6 +22,7 @@ impl HoldingModel<'_> {
             wall_failure_run,
             first_collapse_ds,
             steel_checks,
+            noncollapsed,
         )
     }
 }

@@ -1282,7 +1282,7 @@ impl Report<'_> {
                 None => "判定保留",
             }
         ));
-        c.note("非崩壊階のQuは先行破壊まで又は変形制限までに確認した層せん断力の絶対値です。全階でQu＞Qunが必要です。非崩壊階のDsは初回崩壊時の分担から求めており、追加載荷で必要耐力が増えるおそれがあります。");
+        c.note("非崩壊階のQuは先行破壊まで又は変形制限までに確認した層せん断力の絶対値です。全階でQu＞Qunが必要です。非崩壊S造階の自動判定は群種別とβuの成立範囲を参照してください。初回崩壊時の分担だけでDsを求める場合、追加載荷で必要耐力が増えるおそれがあります。");
         c.note(sepika_job::holding::CONNECTION_ASSUMPTION);
         c.note("鉄骨柱脚の詳細未入力時は必要な応力を伝達できると仮定します。柱脚の耐力・定着、接合詳細、崩壊形・保証設計を含む建物全体の採否は別途確認してください。");
         let t = c.table(
@@ -1732,6 +1732,12 @@ impl Report<'_> {
                         DsCandidateState::Held(reasons) => {
                             ("採用保留", "候補算定済み", Some("保留"), reasons.join("、"))
                         }
+                        DsCandidateState::Adopted => (
+                            "設計用Dsに採用",
+                            "算定済み",
+                            Some("採用"),
+                            "非崩壊階のDsに採用。仮定と成立範囲は下記参照".into(),
+                        ),
                         DsCandidateState::Candidate => (
                             "記録あり",
                             "候補算定済み",
@@ -1768,6 +1774,12 @@ impl Report<'_> {
                         format!("/{i}/record/details/evaluation/groups/{j}"),
                     )
                     .link(&r.evidence_id);
+                    if let Some(range) = &g.steel_range {
+                        c.note(format!(
+                            "{target}　{}",
+                            crate::summary::steel_range_description(range)
+                        ));
+                    }
                     for req in ["U03", "U11"] {
                         let d = c.listing(
                             req,

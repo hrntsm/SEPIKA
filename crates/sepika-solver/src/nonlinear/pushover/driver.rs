@@ -175,6 +175,7 @@ pub fn pushover_analysis_recording_signed<S: SteelEvaluation>(
         false,
         ductility_method,
         None,
+        None,
     )
 }
 
@@ -205,6 +206,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
     omit_gravity_bending: bool,
     ductility_method: DuctilityMethod,
     check: Option<BrittleCheck>,
+    extension: Option<super::WallShearExtension>,
 ) -> Result<PushoverResult, PushoverError> {
     let selection = &model.stress_cfg.rc_brittle[brittle_index(dir, sign)];
     let brittle = if selection.members.is_empty() {
@@ -486,6 +488,11 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
     let mut target_refinements = 0;
     const MAX_TARGET_REFINEMENTS: usize = 48;
     let mut wall_refinements = 0;
+    if let Some(limit) = extension {
+        st.rc_wall
+            .extend_layer(limit)
+            .map_err(PushoverError::InvalidInput)?;
+    }
     for step in
         0..max_load_steps + load_refinements + wall_limit_refinements + MAX_TARGET_REFINEMENTS
     {

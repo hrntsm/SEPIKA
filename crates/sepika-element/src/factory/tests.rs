@@ -1037,6 +1037,17 @@ fn make_brace_model() -> (Model, ElementData) {
 }
 
 #[test]
+fn 鋼ブレースの材料強度と実材軸を再利用する() {
+    let (mut model, elem) = make_brace_model();
+    model.nodes[1].coord = [3000., 0., 4000.];
+    let b = crate::frame::incremental_brace_limits(&elem, &model).unwrap();
+    assert!((b.axis[0] - 0.6).abs() < 1e-10 && (b.axis[2] - 0.8).abs() < 1e-10);
+    assert!(b.tension_n > b.compression_n && b.compression_n > 0.);
+    model.materials[0].category = MaterialCategory::Concrete;
+    assert!(crate::frame::incremental_brace_limits(&elem, &model).is_err());
+}
+
+#[test]
 fn 鋼ブレースの圧縮側の注意を鋼材以外やダンパーに流用しない() {
     let (mut model, mut member) = make_brace_model();
     let notes = super::modeling_diagnostics(&member, &model);

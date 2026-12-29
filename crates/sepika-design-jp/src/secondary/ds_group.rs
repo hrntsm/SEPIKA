@@ -92,12 +92,24 @@ enum BetaBand {
     High,
 }
 
+const LOW: f64 = 0.3;
+const STEEL_C: f64 = 0.5;
+const HIGH: f64 = 0.7;
+
+/// 区間が交わる告示表の各行を、右端を含む境界で一度ずつ参照する。
+pub(super) fn steel_rows(min: f64, max: f64) -> impl Iterator<Item = f64> {
+    [0., LOW, STEEL_C, HIGH]
+        .into_iter()
+        .filter(move |&b| min <= b && b < max)
+        .chain([max])
+}
+
 fn beta_band(beta_u: f64) -> BetaBand {
     if beta_u <= 0.0 {
         BetaBand::Zero
-    } else if beta_u <= 0.3 {
+    } else if beta_u <= LOW {
         BetaBand::Low
-    } else if beta_u <= 0.7 {
+    } else if beta_u <= HIGH {
         BetaBand::Mid
     } else {
         BetaBand::High
@@ -165,7 +177,7 @@ pub fn ds_steel(brace_group: GroupType, beta_u: f64, cb_group: GroupType) -> f64
         (GroupType::B, BetaBand::High) => [0.35, 0.35, 0.40, 0.50],
         (GroupType::C, BetaBand::Low) => [0.30, 0.30, 0.35, 0.40],
         (GroupType::C, BetaBand::Mid) | (GroupType::C, BetaBand::High) => {
-            if beta_u <= 0.5 {
+            if beta_u <= STEEL_C {
                 [0.35, 0.35, 0.40, 0.45]
             } else {
                 [0.40, 0.40, 0.45, 0.50]

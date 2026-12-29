@@ -35,6 +35,16 @@ impl RcWallShearCheck {
             && self.excess_n().abs() <= crate::common::newton::STATIC_NEWTON.tol * self.ultimate_n
     }
 
+    fn extend_limit(&mut self, extension: Option<WallShearExtension>) -> Result<(), String> {
+        if let Some(limit) = extension.filter(|limit| limit.layer == self.layer) {
+            self.ultimate_n *= limit.factor;
+            if limit.factor <= 1. || !self.ultimate_n.is_finite() {
+                return Err("延長したRC壁せん断終局耐力が不正です".into());
+            }
+        }
+        Ok(())
+    }
+
     fn matches_face_check(&self, expected: &Self) -> bool {
         let equal = |a: f64, b: f64| {
             a.is_finite() && b.is_finite() && (a - b).abs() <= a.abs().max(b.abs()).max(1.0) * 1e-10
@@ -66,6 +76,15 @@ pub struct RcWallShearStep {
     pub checks: Vec<RcWallShearCheck>,
 }
 
+/// 別途増分解析で指定層のRC壁のせん断終局点をひび割れ後の勾配上に延ばす。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct WallShearExtension {
+    /// 下から0始まりの対象層。
+    pub layer: usize,
+    /// 各試行のせん断終局耐力に乗じる有限の倍率（1超）。
+    pub factor: f64,
+}
+
 /// 増分解析のRC壁せん断照査と適用条件。
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RcWallShearHistory {
@@ -80,6 +99,8 @@ pub struct RcWallShearHistory {
     pub first_break: Option<RcWallShearBreak>,
     #[serde(default)]
     pub upper: Option<RcWallShearUpper>,
+    #[serde(default)]
+    pub extension: Option<WallShearExtension>,
 }
 
 /// 確定壁脚に対応する左右側柱の局所断面力と軸力判定許容差。
@@ -318,6 +339,13 @@ impl PushoverResult {
         model: &Model,
     ) -> Result<Option<&RcWallShearBreak>, String> {
         let invalid = || "RC耐力壁のせん断破壊時点と最終確定履歴が不整合です".to_owned();
+        if self
+            .rc_wall_shear
+            .as_ref()
+            .is_some_and(|h| h.extension.is_some())
+        {
+            return Err("別途増分解析を元架構の壁破壊判定には使えません".into());
+        }
         let failure = self.rc_wall_shear_break();
         let PushoverTermination::RcWallShearBreak { load_factor } = self.termination else {
             return failure.map_or(Ok(None), |_| Err(invalid()));
@@ -557,7 +585,20 @@ impl PushoverResult {
             .face
             .recover_sections(*center, *columns)
             .map_err(|error| error.to_string())?;
-        let evaluated = input.evaluate(forces, faces.axial_tolerance_n)?;
+        let mut evaluated = input.evaluate(forces, faces.axial_tolerance_n)?;
+        if let Some(expected) = &mut evaluated {
+            if self
+                .steps
+                .get(row.step as usize)
+                .is_some_and(|s| s.load_factor > 0.)
+            {
+                expected.check.extend_limit(
+                    self.rc_wall_shear
+                        .as_ref()
+                        .and_then(|history| history.extension),
+                )?;
+            }
+        }
         match (check, evaluated) {
             (None, None) if same_force(wall.qw_n, 0.0) => Ok(None),
             (Some(check), Some(expected))
@@ -782,6 +823,18 @@ impl RcWallShearSystem {
         system
     }
 
+    pub(super) fn extend_layer(&mut self, extension: WallShearExtension) -> Result<(), String> {
+        if !extension.factor.is_finite()
+            || extension.factor <= 1.0
+            || !self.walls.iter().any(|w| w.input.layer == extension.layer)
+            || !self.history.issues.is_empty()
+        {
+            return Err("RC壁のせん断終局点を延長する層・倍率・照査条件が不正です".into());
+        }
+        self.history.extension = Some(extension);
+        Ok(())
+    }
+
     pub(super) fn update(
         &mut self,
         model: &Model,
@@ -842,6 +895,10 @@ impl RcWallShearSystem {
                 center: trial_center.ok_or_else(|| error("壁柱の試行断面力がありません".into()))?,
                 side_columns: columns,
             });
+            // 連成ばねの第2勾配を保つ。βsを固定して終局力を増すと元の終局点より前の応答まで変わる。
+            if let Some(check) = &mut trial {
+                check.extend_limit(self.history.extension).map_err(error)?;
+            }
             self.trial.extend(trial);
             self.trial_issues
                 .extend(issue.map(|reason| (wall_id, reason)));
@@ -1035,22 +1092,189 @@ pub(super) mod tests {
     }
 
     fn run_to(model: &Model, sign: PushoverSign, disp_mm: f64) -> PushoverResult {
+        analyze(model, sign, disp_mm, None).unwrap()
+    }
+
+    fn analyze(
+        model: &Model,
+        sign: PushoverSign,
+        disp_mm: f64,
+        extension: Option<WallShearExtension>,
+    ) -> Result<PushoverResult, super::super::PushoverError> {
         let dofmap = DofMap::build(model);
         let reducer = Reducer::build(model, &dofmap);
-        let mut result = pushover_analysis_recording_signed::<crate::mechanics::Mechanics>(
+        let mut result = super::super::pushover_with_brittle_check::<crate::mechanics::Mechanics>(
             model,
             &dofmap,
             &reducer,
             SeismicDir::X,
             sign,
             5,
+            PushoverTarget::default_load_factor_limit(),
             PushoverTarget::from_max_disp(disp_mm),
             &model.combinations[0].terms,
+            false,
             DuctilityMethod::default(),
+            None,
+            extension,
+        )?;
+        result.identify_wall_input(vec![1]);
+        Ok(result)
+    }
+
+    #[test]
+    fn separate_wall_limit_preserves_response_until_failure_in_both_signs() {
+        let model = cantilever_model();
+        for sign in [PushoverSign::Positive, PushoverSign::Negative] {
+            let original = run(&model, sign);
+            let extended = analyze(
+                &model,
+                sign,
+                500.,
+                Some(WallShearExtension {
+                    layer: 0,
+                    factor: 1.05,
+                }),
+            )
+            .unwrap();
+            let stop = original.rc_wall_shear_break().unwrap().step;
+            let later = extended
+                .rc_wall_shear_break()
+                .unwrap_or_else(|| panic!("{:?}", extended.termination))
+                .step;
+            assert!(later > stop);
+            // 終局の探索で細分する前の共通の荷重点を比較する。
+            for lambda in [0.2, 0.4, 0.6, 0.8] {
+                let disp = |r: &PushoverResult| {
+                    r.steps
+                        .iter()
+                        .find(|s| (s.load_factor - lambda).abs() < 1e-9)
+                        .unwrap()
+                        .top_disp
+                };
+                assert_eq!(disp(&original), disp(&extended));
+            }
+            let state = &extended.steps[later as usize];
+            let shear_n = sign.factor() * 4_000_000. * state.load_factor - 24_000. * state.top_disp;
+            assert!((shear_n.abs() - 1.05 * cantilever_capacity_n(3_000_000., 5300.)).abs() < 25.);
+            let check = extended
+                .validated_rc_wall_shear_at(&model, ElemId(4), later)
+                .unwrap()
+                .unwrap();
+            assert!(check.at_ultimate());
+            assert!(extended.validated_rc_wall_shear_break(&model).is_err());
+            assert!(extended.target_qu_step(&model).is_err());
+            assert!(extended
+                .evaluation_point(
+                    super::super::story_response::EvaluationPurpose::HoldingCapacity,
+                    SeismicDir::X,
+                    later,
+                    "試算".into()
+                )
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn separate_wall_limit_rejects_missing_layer_and_invalid_multiplier() {
+        let model = cantilever_model();
+        for (layer, factor) in [(1, 2.), (0, 1.), (0, 0.), (0, f64::NAN), (0, f64::INFINITY)] {
+            assert!(analyze(
+                &model,
+                PushoverSign::Positive,
+                500.,
+                Some(WallShearExtension { layer, factor })
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn lower_wall_extension_allows_upper_steel_brace_to_reach_its_tensile_limit() {
+        use sepika_core::ids::{MaterialId, SectionId, StoryId};
+        use sepika_core::model::{FrameSectionUse, StoryStructure};
+        let mut model = cantilever_model();
+        for node in &mut model.nodes[2..] {
+            node.restraint = Dof6Mask(0b111110);
+        }
+        let mut roof = model.nodes[3].clone();
+        roof.id = NodeId(4);
+        roof.coord[2] += 3000.;
+        roof.story = Some(StoryId(2));
+        model.nodes.push(roof);
+        let mut story = model.stories[1].clone();
+        story.node_ids = vec![NodeId(4)];
+        story.id = StoryId(2);
+        story.name = "RF".into();
+        story.elevation = Some(8600.);
+        story.structure = StoryStructure::S;
+        model.stories.push(story);
+        let steel = super::super::tests::single_column_model(235., 20_000_000.);
+        for (i, area, fy) in [(0, 7500., 235.), (1, 5000., 490.)] {
+            let mut material = steel.materials[0].clone();
+            material.id = MaterialId(3 + i);
+            material.fy = Some(fy);
+            material.strength_factor = Some(1.);
+            let mut section = steel.sections[0].clone();
+            section.id = SectionId(3 + i);
+            section.frame_use = Some(FrameSectionUse::Brace);
+            section.area = area;
+            section.material = Some(material.id);
+            let mut brace = steel.elements[0].clone();
+            brace.id = ElemId(6 + i);
+            brace.nodes[0] = NodeId(2);
+            brace.nodes[1] = NodeId(4);
+            brace.kind = ElementKind::Brace;
+            brace.local_axis.ref_vector = [0., 1., 0.];
+            brace.section = Some(section.id);
+            model.materials.push(material);
+            model.sections.push(section);
+            model.elements.push(brace);
+        }
+        let base = run(&model, PushoverSign::Positive);
+        let trial = analyze(
+            &model,
+            PushoverSign::Positive,
+            500.,
+            Some(WallShearExtension {
+                layer: 0,
+                factor: 2.,
+            }),
         )
         .unwrap();
-        result.identify_wall_input(vec![1]);
-        result
+        let upper = |r: &PushoverResult| {
+            r.confirmed_history.as_ref().unwrap().last().unwrap().cuts[1]
+                .evaluate()
+                .unwrap()
+        };
+        let before = upper(&base);
+        let after = upper(&trial);
+        assert!(
+            base.rc_wall_shear_break().is_some(),
+            "{:?}",
+            base.termination
+        );
+        assert!(
+            before.brace_n < 2_350_000. && after.brace_n > 2_350_000.,
+            "{before:?} {after:?} {:?}",
+            trial.termination
+        );
+        let initial = base
+            .member_response
+            .iter()
+            .find(|m| m.elem == ElemId(6))
+            .unwrap();
+        assert!((initial.horizontal_force - 0.6 * before.brace_n).abs() < 2.);
+        let first = trial
+            .member_response
+            .iter()
+            .find(|m| m.elem == ElemId(6))
+            .unwrap();
+        assert!(
+            (first.horizontal_force - 1_410_000.).abs() < 1.,
+            "{first:?}"
+        );
+        assert!((after.beta_u - 1.).abs() < 1e-8);
     }
 
     pub(in crate::nonlinear::pushover) fn cantilever_capacity_n(
