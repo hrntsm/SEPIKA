@@ -23,11 +23,11 @@ fn sample(chapters: Vec<Chapter<'_>>) -> PrintDocument<'_> {
 }
 
 #[test]
-fn 分数と添字を含む式を日本語と同じ紙面に組む() {
-    let terms = ["θ", "=", "δ/h", "=", "max | u上 − u下 |/h"].map(String::from);
+fn 箇条書きは一項目でも入力を命令として実行せず組む() {
+    let items = [r#"#panic("失敗") 柱・耐震壁端の最大値"#.to_owned()];
     let doc = sample(vec![Chapter {
         title: "層間変形角",
-        blocks: vec![Block::Equation { terms: &terms }],
+        blocks: vec![Block::List { items: &items }],
     }]);
     assert!(layout(&doc).unwrap().page_count() >= 3);
 }
@@ -63,6 +63,7 @@ fn render_note(note: &str) -> Result<Vec<u8>, String> {
                 columns: &["項目", "内容"],
                 rows: vec![Row {
                     cells: &cells,
+                    list_column: Some(1),
                     attention: true,
                     target: Some("reaction"),
                     figures: vec!["F01"],

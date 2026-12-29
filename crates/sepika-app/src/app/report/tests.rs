@@ -357,7 +357,7 @@ fn 三階建ては両方向とも屋上までの三層を順に描く() {
 }
 
 #[test]
-fn 層別分布は一定の目盛りで限度上と範囲外を区別して算式を組む() {
+fn 層別分布は一定の目盛りで限度上と範囲外を区別する() {
     let app = portal();
     let mut report = Report::collect(&app).unwrap();
     report.drift[0].angle = Some(0.005);
@@ -370,16 +370,66 @@ fn 層別分布は一定の目盛りで限度上と範囲外を区別して算�
     assert!(svg.contains(&format!("{}-{}", stories[0].name, stories[1].name)));
     assert!(!svg.contains("上端階 FL"));
     assert!(!svg.contains("範囲外 0.005 rad"));
-    let html = &files["html/10_層間変形角.html"];
-    assert!(html.contains("<mfrac>") && html.contains("<msub><mi>u</mi><mi>上</mi>"));
-    assert!(files["markdown/10_層間変形角.md"].contains(r"\frac{\delta}{h}"));
-    assert!(files["html/算出方法.html"].contains("<msub><mi>Q</mi><mi>un</mi>"));
     report.drift[0].angle = Some(0.006);
     report.drift[0].ok = Some(false);
     let files = report.files().unwrap();
     let svg = &files["figures/drift/drift-001.svg"];
     assert!(svg.contains("範囲外 0.006 rad"));
     assert!(svg.contains("× 基準外") && svg.contains(">1/200</text>"));
+}
+
+#[test]
+fn 算出方法は条項と採用条件を箇条書きで示し規準の式を載せない() {
+    let mut app = portal();
+    let mut info = ReportInfo::default();
+    info.outline
+        .insert("assumptions".into(), "支点はピン支持。\nA<B".into());
+    info.outline.insert("standards".into(), "例示規準".into());
+    app.set_calculation_report_info(info).unwrap();
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let conditions = "<ul><li>支点はピン支持。</li><li>A&lt;B</li></ul>";
+    for page in [
+        "index.html",
+        "html/01_建築物概要.html",
+        "markdown/01_建築物概要.md",
+    ] {
+        assert!(files[page].contains(conditions), "{page}");
+    }
+    assert!(files["html/01_建築物概要.html"].contains("<ul><li>例示規準</li></ul>"));
+    for (chapter, clause, choice) in [
+        (
+            "10_層間変形角",
+            "施行令第82条の2",
+            "水平変位差の絶対値が最大",
+        ),
+        ("11_剛性率・偏心率等", "告示第1792号第7", "「柱平均」"),
+        (
+            "12_保有水平耐力",
+            "施行令第82条の3第2号",
+            "代表節点の加力方向変位の差",
+        ),
+    ] {
+        for name in [chapter, "算出方法"] {
+            let html = &files[&format!("html/{name}.html")];
+            let md = &files[&format!("markdown/{name}.md")];
+            for phrase in [clause, choice] {
+                assert!(
+                    html.split("<li>").skip(1).any(|s| s
+                        .split_once("</li>")
+                        .is_some_and(|(item, _)| item.contains(phrase))),
+                    "{name} {phrase}"
+                );
+                assert!(
+                    md.lines()
+                        .any(|s| s.starts_with("- ") && s.contains(phrase)),
+                    "{name} {phrase}"
+                );
+            }
+            assert!(!html.contains("<math") && !md.contains("$$"));
+        }
+    }
+    let data = &files["data/methods.json"];
+    assert!(!data.contains("expression") && !data.contains("θ ="));
 }
 
 #[test]
@@ -2549,7 +2599,7 @@ fn 出力開始時の記述と記載事項の掲載頁を分冊と一式で共�
             .collect::<Vec<_>>()
     );
     let html = read("html/計算書情報.html");
-    assert!(html.contains("&lt;script&gt;") && !html.contains("<script>"));
+    assert!(html.contains("<li>&lt;script&gt;") && !html.contains("<script>"));
     assert!(read("markdown/計算書情報.md").contains("別紙の検討"));
     let loc = &pages["locations"]["requirement-C07"][0];
     let docs = pages["documents"].as_array().unwrap();
@@ -3185,7 +3235,10 @@ fn 床配筋の六位置を伏図と明細に出力し再読込後の変更で�
     assert!(!files["figures/slab-plan/slab-plan-003.svg"].contains("短手"));
     assert!(plan.contains("短手 X") && plan.contains("梁芯間"));
     assert!(html.contains("D10・D13交互@100") && html.contains("D16@200"));
-    assert!(plan.contains("#floor-slab-0-bar-5") && html.contains("<mfrac>"));
+    assert!(plan.contains("#floor-slab-0-bar-5"));
+    assert!(html.contains("RC規準2024 第10条2項") && !html.contains("<math"));
+    let md = &files["markdown/08_床板・二次部材.md"];
+    assert!(md.contains("- 周辺固定の長方形床") && !md.contains("195jA"));
     let path = std::env::temp_dir().join(format!("sepika-slab-bars-{}.ovika", std::process::id()));
     app.save_project_to(path.clone());
     let mut loaded = App::default();

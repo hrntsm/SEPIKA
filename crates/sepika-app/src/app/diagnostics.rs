@@ -404,6 +404,11 @@ impl App {
         let uses_bond = self.has_beam_inputs(dir, sign);
         let scoped = &mut self.core.scoped;
         if let Some(bundle) = &mut scoped.results {
+            for input in &mut bundle.holding_evaluations {
+                if input.point.direction == dir && input.conditions.push_sign == sign {
+                    input.member_reviews.clear();
+                }
+            }
             bundle.calculation_records.forget_holding(dir, sign);
         }
         scoped.review_diagnostics.retain(|r| match r.section.scope {

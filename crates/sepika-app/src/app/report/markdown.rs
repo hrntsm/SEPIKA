@@ -34,8 +34,11 @@ pub(super) fn render(c: &Chapter, index: &Index<'_>) -> String {
                     writeln!(md, "  - {}", text(gap)).unwrap();
                 }
             }
-            Block::Equation(terms) => {
-                writeln!(md, "{}\n", super::markup::equation(terms, false)).unwrap()
+            Block::List(items) => {
+                for item in items {
+                    writeln!(md, "- {}", text(item)).unwrap();
+                }
+                md.push('\n');
             }
             Block::Note(s) => writeln!(md, "{}\n", text(s)).unwrap(),
             Block::Table(t) => {
@@ -52,8 +55,16 @@ pub(super) fn render(c: &Chapter, index: &Index<'_>) -> String {
                 )
                 .unwrap();
                 for row in &t.rows {
-                    for cell in &row.cells {
-                        write!(md, "|{}", text(cell)).unwrap();
+                    for (i, cell) in row.cells.iter().enumerate() {
+                        if row.list_column == Some(i) {
+                            md.push_str("|<ul>");
+                            for item in cell.lines() {
+                                write!(md, "<li>{}</li>", text(item)).unwrap();
+                            }
+                            md.push_str("</ul>");
+                        } else {
+                            write!(md, "|{}", text(cell)).unwrap();
+                        }
                     }
                     md.push('|');
                     if let Some(file) = &row.figure {

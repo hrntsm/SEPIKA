@@ -59,23 +59,46 @@ Dsに使うには、Ds判定用の解析を保存し、下記の「別途確認�
 
 他の崩壊形を壁のせん断破壊と同じ確定ステップに登録しても、その時点の付着照査で設計上FDとした柱の判定は残ります。壁の破壊時点から柱の付着割裂の時点を特定できないため、影響するQuの採用を保留します。
 
+SEPIKAの増分解析では次の条件を使います。
+
+- 地上部の外力は[標準地震荷重のAi分布](../../../theory/analysis/pushover/horizontal-load.md)です。Qun分布への変更条件は対象外です。
+- Ds用とQu用の解析では脆性部材も残します。群耐力の集計から外す場合も解析モデルには残るため、除外を前提とする鉛直力再配分の確認は求めません。
+- 直交梁の拘束による軸力と負担せん断力は立体解析の応答を使います。接続や剛性が実際と異なる場合、その影響は反映されません。
+- ピロティ専用の判定は行いません。剛性率だけでは単独柱の安全性を確認できません。解説書付録1-6の方法を採る場合は適用条件と性能を別途確認してください。
+
 | 採用条件 | 不足する証拠 |
 | --- | --- |
-| Ai/Qun外力分布 | Qun分布へ変更する場合の全体崩壊形・非崩壊部分の成立 |
-| 全体・部分・局部崩壊形 | 加力軸・正負ごとに評価点より先に抵抗を失う箇所の有無と対象階 |
+| 全体・部分・局部崩壊形 | 方向・符号ごとの破壊記録、確定履歴と別途確認した崩壊点で、先行する抵抗喪失の有無や必要な崩壊範囲を特定できない場合 |
 | 非崩壊階の別途Ds応力 | さらに水平力を作用させた別途評価応力。下記のRC造の簡略化では、この条件を省きます。 |
 | 壁せん断破壊時のβu | 対象壁の破壊時点と同じ応力状態・層の釣合い・照査結果の対応が未確認の場合の根拠 |
-| Ds/Quの脆性部材除外整合 | 除外対象、除外後の双方の応力と成立条件 |
-| 局部崩壊時の鉛直支持 | 対象と崩壊後の鉛直荷重支持力 |
-| 未崩壊の確認済耐力Qu | 利用条件と全層の成立。Qu≥Qunだけでは代替不可 |
-| 連層壁脚拘束のDs/Qu対応 | 対象への該当性、Ds時の浮上り・沈み込み拘束とQu時の拘束状態の対応 |
-| 直交梁押さえ効果 | 対象への該当性、作用軸力、負担せん断力、部材種別及びDsへの適用 |
-| ピロティ設計方針・単独柱変動軸力 | 形式への該当性、層崩壊回避又は許容の方針、単独柱軸力・外力分布・変形集中等の検討 |
-| ピロティの性能確認 | 該当性と設計方針に対応する性能確認。Ds割増しでも省略不可 |
+| FD柱・梁、WD壁の除去時 | 群A～Cを採るときに、該当部材を取り除いた場合の局部崩壊の有無。既に群Dなら不要です。実際に先行する抵抗喪失は群Dでも確認します。 |
+| 未崩壊の確認済耐力Qu | 全地上階の確認耐力・付着の判定が成立しない場合。等号では採用できません。 |
+| 連層壁脚拘束のDs/Qu対応 | 壁の上下端を共有する連層壁で脚部の鉛直拘束を確認できない場合。回転系破壊の可能性、Ds時の浮上りと沈み込み、Qu時の拘束を確認してください。 |
 
 目的ごとに一つの解析と確定状態を保持する現在の機能では、非崩壊階ごとに別途評価した応力を保持できません。その他の条件も、現在の機構分類や選定理由の文章から確認済みへ変換しません。確認チェックボックスやキーワードで保留を解除する機能はありません。新しい解析・余耐力法・拘束変更や押さえ効果の近似を自動で追加しません。
 
 設計画面と増分結果画面には不足する全条件の理由を表示し、レポートCSVにも各理由を出力します。前回の採用結果や合否を残しません。評価点の入力・run・方向・確定状態の混合や釣合い不成立がある場合は、その既存検査の理由を先に表示します。CSVの採用保留理由一覧は、これらの成立確認とは独立して出力します。
+
+## 増分解析結果の設計採用と個別確認票
+
+- 設計用Dsの選択、全地上階の確認耐力・RC付着の判定、増分解析結果の設計採用を分けて表示します。X・Yの正負それぞれで採用条件がそろうと、計算書第12章で全方向の成立を確認できます。
+- 個別確認票の対象は、壁の急激な耐力低下防止、耐震壁面内と側柱面外の相互作用、引張経路でのせん断、群判定に伴う部材除去時の局部崩壊、設計用FD梁の抵抗維持です。該当する行だけが出力されます。
+- 保存する確定応答と壁せん断照査の各ステップには、生成入力のSHA-256を記録します。実行時の入力と照合できない履歴は採用できません。以前の解析結果は再解析が必要です。
+- 方向・符号ごとにDs評価点を保存し、必要なQu評価点や付着等の入力を確定してから、次のコマンドで確認票を書き出します。出力先には新しいファイル名を使います。
+
+```text
+cargo run --locked -p sepika-app --example holding_reviews -- 入力.ovika 確認票.json
+```
+
+- 各行の `requirement` を読み、条件を満たす場合は `satisfied` を `true`、満たさない場合は `false` とします。除去時の確認は局部崩壊を生じない場合が `true` です。局部崩壊を確認した場合は `false` と根拠を登録します。該当するRC群のDs比較には群Dを使い、個別確認のNGは残します。`basis` に照査書の該当箇所、適用した条件と判定根拠を記入します。未確認なら `null` を残します。
+- 全行と `target`、`requirement` を保持します。別の解析実行、部材、加力方向・符号、目的、ステップ、確認項目の記録は使えません。評価点や照査入力を変更したら、確認票を書き出し直してください。
+- 同じ入力ファイルを指定して次のコマンドで登録・再照査します。登録済みの物件で計算書を出力すると `holding.json` の `record.details.evaluation.member_reviews` で根拠を確認できます。
+
+```text
+cargo run --locked -p sepika-app --example holding_reviews -- 入力.ovika 確認票.json 登録後.ovika
+```
+
+- 解析の不成立、数値照査の超過、必要な断面力や付着照査の不足は、確認票で解消できません。確認票の根拠の妥当性と解析の適用範囲は設計者が確認してください。
 
 ## 青葉事務所の確認耐力と付着の判定
 
@@ -177,6 +200,6 @@ RC梁・柱のせん断破壊を伴う部分・局部崩壊を別途確認した
 
 <div class="impl-ref">
 
-**実装参照**：指定部材の適用判定と耐力比は `brittle_shear_ratios`（`crates/sepika-design-jp/src/ultimate/brittle.rs`）、荷重区間の探索は `try_load_step`（`crates/sepika-solver/src/nonlinear/pushover/driver.rs`）、初到達の確認は `brittle_qu`（`crates/sepika-job/src/brittle.rs`）、`PushoverResult::brittle_qu`（`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`）。評価点の照合は `crates/sepika-job/src/holding/points.rs`、層別の比較と採用保留の判定は `DsEvaluation::compare_layers`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、応答の収集は `HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`）。結果の採用は `App::compute_holding_capacity`、`App::noncollapsed_story_design_ds`（`crates/sepika-app/src/app/actions/design/holding.rs`）、別途解析は `App::separate_steel_ds` と `crates/sepika-job/src/holding/separate.rs`、全体の採用保留の理由は `adoption_reasons`（`crates/sepika-design-jp/src/secondary/adoption.rs`）。
+**実装参照**：指定部材の適用判定と耐力比は `brittle_shear_ratios`（`crates/sepika-design-jp/src/ultimate/brittle.rs`）、荷重区間の探索は `try_load_step`（`crates/sepika-solver/src/nonlinear/pushover/driver.rs`）、初到達の確認は `brittle_qu`（`crates/sepika-job/src/brittle.rs`）、`PushoverResult::brittle_qu`（`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`）。評価点の照合は `crates/sepika-job/src/holding/points.rs`、層別の比較と採用保留の判定は `DsEvaluation::compare_layers`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、応答の収集は `HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`）。結果の採用は `App::compute_holding_capacity`、`App::noncollapsed_story_design_ds`（`crates/sepika-app/src/app/actions/design/holding.rs`）、別途解析は `App::separate_steel_ds` と `crates/sepika-job/src/holding/separate.rs`、個別確認は `MemberReview`（`crates/sepika-design-jp/src/secondary/adoption/member_review.rs`）、登録は `App::set_holding_member_reviews`（`crates/sepika-app/src/app/actions/design/holding.rs`）、全体の採用保留の理由は `evaluated_reasons`（`crates/sepika-design-jp/src/secondary/adoption.rs`）。
 
 </div>

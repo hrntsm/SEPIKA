@@ -18,7 +18,7 @@
     <text x="808" y="82" stroke="white" stroke-width="5" paint-order="stroke">600</text>
     <text x="508" y="91">梁上端 ＝ 床上面</text>
     <path d="M508 98V119" stroke="#476077"/>
-    <text x="508" y="176" fill="#086c60">梁芯・柱脚ピン</text>
+    <text x="508" y="176" fill="#086c60">梁芯・ピン支点</text>
     <path d="M238 106V244M778 106V244" stroke="#09786a" stroke-width="2"/>
     <path d="M238 230H778M232 236L244 224M772 236L784 224" stroke="#09786a" stroke-width="2"/>
     <text x="508" y="220" font-weight="bold" fill="#086c60">内法 5,400</text>

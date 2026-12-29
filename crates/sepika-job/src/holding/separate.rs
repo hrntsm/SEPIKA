@@ -67,9 +67,10 @@ impl HoldingModel<'_> {
             return Err("複数層の同時破壊は別途解析の対象外です".into());
         };
         let record = source.reference_response(direction, failure.step)?;
-        let input = record
-            .input_generation
+        let input = source
+            .wall_run
             .as_ref()
+            .and_then(|run| run.input_generation.as_ref())
             .ok_or("基本解析の入力世代がありません")?;
         if base.ds.purpose != EvaluationPurpose::Ds
             || base.capacity.purpose != EvaluationPurpose::HoldingCapacity
@@ -180,6 +181,7 @@ impl HoldingModel<'_> {
             manual_rank: None,
             steel_checks: checks.as_ref(),
             wall_structure: false,
+            registered_reviews: &[],
             column_unavailable: &[],
             column_ranks: &Default::default(),
             through_bars: &[],

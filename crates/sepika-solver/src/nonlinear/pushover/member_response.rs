@@ -412,11 +412,7 @@ fn rc_column_certified_shear_faces(
     geometry: &mut Option<RcShearFaceGeometry>,
 ) -> Result<Option<RcColumnShearFaces>, RcColumnForceIssue> {
     let geometry = geometry.get_or_insert_with(|| RcShearFaceGeometry::new(model));
-    if elem
-        .nodes
-        .iter()
-        .any(|node| geometry.other_connections.contains(node))
-    {
+    if !geometry.column_connections_known(elem) {
         return Ok(None);
     }
     let Some(certified) =
@@ -540,7 +536,7 @@ fn rc_column_ultimate_shear_faces(
     let length_mm = dist(ends[0], ends[1]);
     let position = |end: usize| {
         let node = elem.nodes[end];
-        if geometry.other_connections.contains(&node) {
+        if !geometry.column_connections_known(elem) {
             return None;
         }
         let others = geometry
@@ -572,10 +568,52 @@ pub(super) struct RcShearFaceGeometry {
     pub(super) frame: NodeAdjacency,
     pub(super) other_connections: HashSet<NodeId>,
     pub(super) diaphragm_nodes: HashSet<NodeId>,
+    unresolved: HashSet<NodeId>,
+    wall_nodes: std::collections::HashMap<NodeId, Vec<ElemId>>,
+    sides: sepika_core::model::WallSideColumnIndex,
 }
 
 impl RcShearFaceGeometry {
+    fn column_connections_known(&self, elem: &ElementData) -> bool {
+        elem.nodes.iter().all(|node| {
+            !self.unresolved.contains(node)
+                && self.wall_nodes.get(node).is_none_or(|walls| {
+                    self.sides.replacement_bindings(elem.id).is_ok_and(|sides| {
+                        walls
+                            .iter()
+                            .all(|wall| sides.iter().any(|side| side.wall == *wall))
+                    })
+                })
+        })
+    }
+
     pub(super) fn new(model: &Model) -> Self {
+        use sepika_core::model::ElementKind;
+        let mut unresolved = HashSet::new();
+        let mut wall_nodes = std::collections::HashMap::<_, Vec<_>>::new();
+        for elem in &model.elements {
+            match elem.kind {
+                ElementKind::Beam => (),
+                // 軸材の節点力は柱端力に反映済み。パネルの第2節点以降は方向の参照先。
+                ElementKind::Brace if elem.nodes.len() == 2 => (),
+                ElementKind::PanelZone => unresolved.extend(elem.nodes.first().copied()),
+                ElementKind::Wall => {
+                    for &node in &elem.nodes {
+                        wall_nodes.entry(node).or_default().push(elem.id);
+                    }
+                }
+                _ => unresolved.extend(elem.nodes.iter().copied()),
+            }
+        }
+        for plate in &model.wall_plates {
+            if let Some(nodes) = plate.boundary_nodes(model) {
+                if !model.elements.iter().any(|e| {
+                    e.kind == ElementKind::Wall && nodes.iter().all(|n| e.nodes.contains(n))
+                }) {
+                    unresolved.extend(nodes);
+                }
+            }
+        }
         let mut other_connections: HashSet<_> = model
             .elements
             .iter()
@@ -595,10 +633,14 @@ impl RcShearFaceGeometry {
                 Constraint::RigidLink { master, slaves, .. } => {
                     other_connections.insert(*master);
                     other_connections.extend(slaves);
+                    unresolved.insert(*master);
+                    unresolved.extend(slaves);
                 }
                 Constraint::Mpc { master, terms } => {
                     other_connections.insert(*master);
                     other_connections.extend(terms.iter().map(|&(node, _, _)| node));
+                    unresolved.insert(*master);
+                    unresolved.extend(terms.iter().map(|&(node, _, _)| node));
                 }
                 Constraint::RigidDiaphragm { master, slaves, .. } => {
                     diaphragm_nodes.insert(*master);
@@ -610,6 +652,9 @@ impl RcShearFaceGeometry {
             frame: NodeAdjacency::primary_frame(model),
             other_connections,
             diaphragm_nodes,
+            unresolved,
+            wall_nodes,
+            sides: sepika_core::model::WallSideColumnIndex::build(model),
         }
     }
 }
@@ -751,6 +796,29 @@ mod tests {
         beam.end_offsets_mm = [[0.0, 0.0, girder_offset_mm]; 2];
         model.elements.push(beam);
         model
+    }
+
+    #[test]
+    fn パネル参照端と軸材は柱の切断を妨げず実接続の未確認は残す() {
+        let mut model = column_at_girder([0., 3000.], 1, 600., 0.);
+        let mut other = model.elements[1].clone();
+        other.id = ElemId(2);
+        other.nodes = [NodeId(2), NodeId(1)].into_iter().collect();
+        model.elements.push(other);
+        for (kind, known) in [
+            (ElementKind::PanelZone, true),
+            (ElementKind::Brace, true),
+            (ElementKind::NodalSpring, false),
+        ] {
+            model.elements[2].kind = kind;
+            assert_eq!(
+                RcShearFaceGeometry::new(&model).column_connections_known(&model.elements[0]),
+                known
+            );
+        }
+        model.elements[2].kind = ElementKind::PanelZone;
+        model.elements[2].nodes.reverse();
+        assert!(!RcShearFaceGeometry::new(&model).column_connections_known(&model.elements[0]));
     }
 
     fn record_column_point_load(

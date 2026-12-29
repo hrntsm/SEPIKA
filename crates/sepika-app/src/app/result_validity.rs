@@ -333,6 +333,8 @@ pub struct HoldingEvaluationInput {
     #[serde(default)]
     rc_column_confirmations: RcColumnConfirmations,
     #[serde(default)]
+    pub(crate) member_reviews: Vec<sepika_design_jp::secondary::adoption::MemberReview>,
+    #[serde(default)]
     pub other_collapse: Option<OtherCollapseConfirmation>,
     #[serde(default)]
     pub steel_checks: sepika_design_jp::secondary::steel_ds::SteelDsChecks,
@@ -912,6 +914,7 @@ impl App {
             conditions,
             run,
             rc_column_confirmations,
+            member_reviews: Vec::new(),
             other_collapse: existing.and_then(|input| input.other_collapse.clone()),
             steel_checks: existing
                 .map(|input| input.steel_checks.clone())

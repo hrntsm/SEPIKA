@@ -449,10 +449,14 @@ fn report_info(model: &Model) -> ReportInfo {
         building: "青葉事務所（架空）".into(),
         scope: "1階RC造・2階S造の混構造。X・Y両方向のルート3で静的解析・断面検定・増分解析の記録を読むための例。".into(),
         outline: [
-            ("usage", "1階・2階は事務室。2階の前面にテラス、屋上は非歩行用。"),
+            ("usage", "1階・2階は事務室。\n2階の前面にテラス、屋上は非歩行用。"),
             (
                 "structure",
-                "1階RC造・2階S造、延べ437.4 m²。16.5 m × 14.4 mの3×3スパン。2階は正面右側の2区画を3.6 m後退させたL形平面。",
+                concat!(
+                    "1階RC造・2階S造、延べ437.4 m²。\n",
+                    "16.5 m × 14.4 mの3×3スパン。\n",
+                    "2階は正面右側の2スパンを3.6 m後退させたL形平面。",
+                ),
             ),
             ("above", "2"),
             ("below", "0"),
@@ -461,19 +465,42 @@ fn report_info(model: &Model) -> ReportInfo {
             ("floor_area", "437.4"),
             (
                 "policy",
-                "静的解析と断面検定の後、X・Y各方向の正負で同じAi分布の増分解析を行う。Qu用の層間変形角は1/150、Ds用は1/50を探索上限とし、壁のせん断終局が先行するときはその確定点を共用する。2FのRC大梁の長期たわみは下のRC柱C1の側面間を内法とする。",
+                concat!(
+                    "静的解析と断面検定の後、X・Y各方向の正負で同じAi分布の増分解析を行う。\n",
+                    "Qu用の層間変形角は1/150、Ds用は1/50を探索上限とする。\n",
+                    "壁のせん断終局が先行するときはその確定点を共用する。\n",
+                    "2FのRC大梁の長期たわみは下のRC柱C1の側面間を内法とする。",
+                ),
             ),
             (
                 "assumptions",
-                "柱脚はピン支持（並進3方向を拘束、回転3方向は自由）、ブレース両端ピン。SC1の座屈長さは両軸とも例題の指定値6.4 m。階高（FL間）は1階3.5 m、2階3.2 m。床板上面をFLとし、節点は大梁芯のSLに置く。1F・2FはFL−325 mm、RFはFL−350 mm。鉄骨梁の上端は床板下面にそろえる。",
+                concat!(
+                    "1Fの支点16か所はピン支持。\n",
+                    "ブレースは両端ピン。\n",
+                    "SC1の座屈長さは両軸とも指定値6.4 m。\n",
+                    "階高（FL間）は1階3.5 m、2階3.2 m。\n",
+                    "床板上面をFLとし、節点は大梁芯のSLに置く。\n",
+                    "SLは1F・2FでFL−325 mm、RFでFL−350 mm。\n",
+                    "鉄骨梁の上端は床板下面にそろえる。",
+                ),
             ),
             (
                 "specifications",
-                "1階はRC柱C1・大梁G1、中央と両側に壁W1（厚180 mm）。2階は角形鋼管柱SC1・H形鋼大梁SG1、X・Y方向にブレースV1。2階床・屋根に鉄骨小梁SB1（各端F10T M20を3本）。床板は厚150 mm、Fc24。",
+                concat!(
+                    "1階はRC柱C1・大梁G1、中央と両側に壁W1（厚180 mm）。\n",
+                    "2階は角形鋼管柱SC1・H形鋼大梁SG1、X・Y方向にブレースV1。\n",
+                    "2階床・屋根に鉄骨小梁SB1（各端F10T M20を3本）。\n",
+                    "床板は厚150 mm、Fc24。",
+                ),
             ),
             (
                 "limits",
-                "閲覧用に設定した架空の建物。2階の設計用Dsは未指定の柱脚・接合・横補剛・柱耐力低減・脆性破壊等に関する仮定のもとで採用する。崩壊形と建物全体の安全性は別途確認する。RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
+                concat!(
+                    "閲覧用に設定した架空の建物。\n",
+                    "2階の設計用Dsは未指定の柱脚・接合・横補剛・柱耐力低減・脆性破壊等に関する仮定のもとで採用する。\n",
+                    "崩壊形と建物全体の安全性は別途確認する。\n",
+                    "RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
+                ),
             ),
         ]
         .into_iter()
@@ -564,6 +591,10 @@ pub(crate) fn run_direction(
             }
             app.use_holding_ds_resisting_forces(true);
             app.set_holding_review_conditions(true, true);
+            app.adopt_holding_evaluation(EvaluationPurpose::Ds)?;
+            if purpose == EvaluationPurpose::HoldingCapacity {
+                app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)?;
+            }
             break;
         }
         if run.termination != PushoverTermination::TargetReached || purpose == EvaluationPurpose::Ds
@@ -808,6 +839,10 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
         .filter(|n| n.coord[2] == -325. && !model.is_automatic_seismic_master_restraint(n.id))
         .collect();
     assert_eq!(supports.len(), 16);
+    let info = report_info(model);
+    let mut conditions = info.outline["assumptions"].lines();
+    assert_eq!(conditions.next(), Some("1Fの支点16か所はピン支持。"));
+    assert_eq!(conditions.next(), Some("ブレースは両端ピン。"));
     assert!(supports
         .iter()
         .all(|n| n.restraint == sepika_core::dof::Dof6Mask::PINNED));
