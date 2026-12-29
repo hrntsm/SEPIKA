@@ -24,7 +24,7 @@ impl SetMaterialPlan {
     }
 }
 
-pub(super) fn validate_material_change(m: &Model, sec: &Section) -> Result<(), String> {
+pub(crate) fn validate_material_change(m: &Model, sec: &Section) -> Result<(), String> {
     if let Some(shape) = &sec.shape {
         let material = |id: MaterialId| m.materials.get(id.index());
         shape.validate_rebar_size_materials(
@@ -93,10 +93,19 @@ impl EditCommand for RestoreMaterials {
 pub struct ImportMaterial(pub Material);
 impl ImportMaterial {
     pub fn validate(&self, m: &Model) -> Result<(), String> {
+        self.validate_except(m, None)
+    }
+    /// 表形式で編集した既存材料の入力と、他の材料との名前の重複を検査する。
+    pub fn validate_update(&self, m: &Model) -> Result<(), String> {
+        self.validate_except(m, Some(self.0.id))
+    }
+    fn validate_except(&self, m: &Model, except: Option<MaterialId>) -> Result<(), String> {
         let v = &self.0;
         if v.name.trim().is_empty()
             || v.name.trim() != v.name
-            || m.materials.iter().any(|a| a.name == v.name)
+            || m.materials
+                .iter()
+                .any(|a| Some(a.id) != except && a.name == v.name)
         {
             return Err("材料名が空欄・前後に空白あり・登録済みのいずれかです".into());
         }

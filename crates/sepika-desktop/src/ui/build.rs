@@ -46,6 +46,8 @@ pub(super) enum Command {
     CopyMode(usize, usize),
     CopyTo(usize),
     CopyScoped(bool),
+    CopyShared(usize),
+    CopyLink(usize),
     CopyPlacement(bool),
     LocateCopy(usize),
     Grid(editing::batch::Pick),
@@ -200,6 +202,7 @@ impl Editor {
         self.transform.clear_points();
         self.handle_drag = None;
         self.transfer.details.clear();
+        self.transfer.highlighted = None;
         self.sheet.changes.clear();
         self.profile_preview = None;
         self.first = None;
@@ -328,6 +331,20 @@ impl Editor {
             self.geometry_overlay(s, sheet);
         }
         let Some(t) = self.tool else { return };
+        if t == Tool::Copy
+            && view == View::Plan
+            && self.transfer.revision == editing::batch::revision(s)
+        {
+            for (i, detail) in self.transfer.details.iter().enumerate() {
+                if detail.story.index() != sheet.key.level || detail.points_mm.is_empty() {
+                    continue;
+                }
+                let active = self.transfer.highlighted == Some(i);
+                let color = if active { ORANGE } else { 0x008171 };
+                sheet.trace(&detail.points_mm, color, if active { 5. } else { 2.5 });
+                sheet.marker(detail.points_mm[0], if active { 10. } else { 5. }, color);
+            }
+        }
         if t == Tool::Loads(loads::Kind::Member)
             && let Ok(e) = loads::primary(s)
             && let Ok([a, b]) = s.project.model().member_load_ends_mm(e.id)
@@ -666,6 +683,12 @@ impl Shell {
     ) -> Result<String> {
         use Command::*;
         ensure!(!self.loading, "ファイル操作中です");
+        if matches!(
+            action,
+            CopyShared(_) | CopyTo(_) | CopyMode(..) | CopyPlacement(_) | CopyScoped(_)
+        ) {
+            self.editor.transfer.expected_target = None;
+        }
         match action {
             Library(pick) if self.editor.guard.is_none() => return self.section_action(pick),
             Library(_) => bail!("確認中の操作を完了してください"),
@@ -936,8 +959,27 @@ impl Shell {
             }
             CopyPlacement(enabled) => self.editor.transfer.placement = enabled,
             CopyScoped(scoped) => self.editor.transfer.scoped = scoped,
+            CopyShared(i) => self.editor.transfer.shared = i,
+            CopyLink(i) => {
+                self.editor.reset_draft();
+                self.editor.transfer.pick_link(&mut self.state, i)?;
+                self.sheets.clear();
+                return Ok(
+                    "対象の部材・階・項目だけを選択しました。Enter で変更を確認してください".into(),
+                );
+            }
             LocateCopy(i) => {
-                let detail = &self.editor.transfer.details[i];
+                ensure!(
+                    self.editor.transfer.revision == editing::batch::revision(&self.state),
+                    "モデルが変わりました。見込みを更新してください"
+                );
+                self.editor.transfer.highlighted = Some(i);
+                let detail = self
+                    .editor
+                    .transfer
+                    .details
+                    .get(i)
+                    .ok_or_else(|| anyhow!("見込みを更新してください"))?;
                 self.editor.transfer.focus = detail.story.index();
                 if let Some(id) = detail.elem
                     && let Some(j) = self
@@ -947,11 +989,31 @@ impl Shell {
                         .iter()
                         .position(|m| m.element == Some(id.index()))
                 {
-                    self.state.select([j], Selection::Replace);
+                    if !self.editor.transfer.scoped {
+                        self.state.select([j], Selection::Replace);
+                    }
                     self.state.locate(j);
                 }
+                if let Some(sh) = self.sheets.last() {
+                    let points = detail
+                        .elem
+                        .and_then(|id| self.state.project.model().element(id))
+                        .map_or_else(
+                            || detail.points_mm.clone(),
+                            |e| {
+                                e.nodes
+                                    .iter()
+                                    .map(|n| self.state.project.model().nodes[n.index()].coord)
+                                    .collect()
+                            },
+                        );
+                    crate::scene::focus_points(&mut self.state, View::Plan, sh.rect, &points);
+                }
                 self.sheets.clear();
-                return Ok("複製先を表示しました".into());
+                return Ok(format!(
+                    "{}　{} → {}　{}",
+                    detail.item, detail.before, detail.after, detail.reason
+                ));
             }
             Begin(t) => {
                 if self.state.layer == Layer::Prepared {
@@ -1401,6 +1463,7 @@ impl Shell {
                 editing::resize(&self.state, &self.command, e.mode == 1)?
             } else if t == Tool::Copy {
                 self.state.dock = Dock::Command;
+                self.editor.transfer.symbol = self.command.clone();
                 self.editor.transfer.prepare(&self.state)?
             } else if t == Tool::Grid {
                 self.editor.sheet.paste(&self.state, &self.command)?

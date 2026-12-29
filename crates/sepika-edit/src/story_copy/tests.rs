@@ -301,6 +301,20 @@ fn 連動先に載らない荷重は元の入力も履歴も変更しない() {
 #[test]
 fn 大梁中央の小梁を対応する支持材に載せて分割後の床を複製する() {
     let mut m = empty_top();
+    use sepika_core::model::{BeamDirection, BeamLayout, FixedSlabReinforcement, SlabBars};
+    let boundary = m
+        .floor_assignment_regions
+        .regions
+        .iter()
+        .find(|r| {
+            m.floor_assignment_region_coords(r.id)
+                .unwrap()
+                .iter()
+                .all(|p| p[2] == 7500. && p[0] <= 6000.)
+        })
+        .unwrap()
+        .boundary
+        .clone();
     let anchors = [0., 6000.].map(|y| m.resolve_point_anchor([3000., y, 7500.], None).unwrap());
     let id = m.alloc_secondary_member_id();
     m.unassigned_beams.push(SecondaryMember {
@@ -336,9 +350,41 @@ fn 大梁中央の小梁を対応する支持材に載せて分割後の床を�
         };
         assert!(!op.apply(&mut m).is_noop());
     }
+    m.beam_layouts.push(BeamLayout {
+        boundary,
+        direction: BeamDirection::Y,
+        slots: vec![Some(id)],
+    });
+    let rebar = FixedSlabReinforcement {
+        span_basis: Default::default(),
+        bars: [SlabBars::choices().next().unwrap(); 6],
+    };
+    m.slabs[0].plate.fixed_reinforcement = Some(rebar);
     let mut op = placement();
     op.modes.secondary = CopyMode::Empty;
     op.modes.slabs = CopyMode::Empty;
+    let mut scope = StoryScope::default();
+    scope
+        .floors
+        .insert(m.slab_assignment_region(SlabId(0)).unwrap().id);
+    let held = op.clone().only_selected(scope.clone()).preview(&m);
+    assert!(!held.changed() && held.skipped == 1, "{held:?}");
+    scope.primary.extend(m.elements.iter().map(|e| e.id));
+    let mut region_op = op.clone().only_selected(scope);
+    region_op.modes.secondary = CopyMode::Off;
+    let scoped = region_op.preview(&m);
+    assert!(
+        scoped
+            .details
+            .iter()
+            .any(|d| d.points_mm.len() == 5 && d.points_mm.iter().all(|p| p[2] == 11000.)),
+        "{scoped:?}"
+    );
+    assert_eq!(
+        (scoped.secondary_created, scoped.slabs_created),
+        (1, 2),
+        "{scoped:?}"
+    );
     let r = op.preview(&m);
     assert_eq!((r.secondary_created, r.slabs_created), (1, 2), "{r:?}");
     let mut stack = UndoStack::new();
@@ -349,7 +395,17 @@ fn 大梁中央の小梁を対応する支持材に載せて分割後の床を�
         Some(([3000., 0., 11000.], [3000., 6000., 11000.]))
     );
     assert_eq!(m.slabs.len(), 4);
+    assert_eq!(m.beam_layouts.len(), 2);
+    assert_eq!(m.beam_layouts[1].slots, [Some(sm.id)]);
+    assert_eq!(
+        m.slabs[2..]
+            .iter()
+            .filter(|s| s.plate.fixed_reinforcement == Some(rebar))
+            .count(),
+        1
+    );
     assert_eq!(m.nodes.len(), 24);
+    assert!(!region_op.preview(&m).changed());
 }
 
 #[test]
@@ -387,6 +443,13 @@ fn 壁版と開口際スリットは支持四辺に対応させて複製する()
         cuts: [true, false, true, false, false, false, false, false],
     });
     m.put_wall_layout(layout);
+    let mut scope = StoryScope::default();
+    scope.walls.insert(WallPlateId(0));
+    let held = placement().only_selected(scope.clone()).preview(&m);
+    assert!(!held.changed() && held.skipped == 1, "{held:?}");
+    scope.primary.extend(m.elements.iter().map(|e| e.id));
+    let scoped = placement().only_selected(scope).preview(&m);
+    assert_eq!(scoped.walls_created, 1, "{scoped:?}");
     let r = placement().preview(&m);
     assert_eq!(r.walls_created, 1, "{r:?}");
     let mut stack = UndoStack::new();
@@ -506,4 +569,300 @@ fn 階高が変わるとき柱下端からの距離でブレースを対応さ�
     assert_eq!(m.story_links.len(), 2);
     let r = op().preview(&m);
     assert!(r.rejection.is_none() && !r.changed(), "{r:?}");
+}
+
+#[test]
+fn 一本材の両外端と直接指定を保ち一部だけの配置は保留する() {
+    use sepika_core::model::{GirderRun, LayoutRule};
+    let mut m = empty_top();
+    let mut right = m
+        .elements
+        .iter()
+        .find(|e| {
+            e.nodes.iter().all(|n| {
+                let [x, y, z] = m.nodes[n.index()].coord;
+                x <= 6000. && y == 0. && z == 7500.
+            })
+        })
+        .unwrap()
+        .clone();
+    let left = right.id;
+    let mut section = Section::zero(SectionId(0), "G1".into());
+    section.frame_use = Some(FrameSectionUse::Girder);
+    section.floor = Some(m.stories[2].name.clone());
+    m.sections.push(section);
+    m.elements[left.index()].section = Some(SectionId(0));
+    right.section = Some(SectionId(0));
+    let mid = NodeId(m.nodes.len() as u32);
+    let mut n = m.nodes[right.nodes[0].index()].clone();
+    n.id = mid;
+    n.coord[0] = 3000.;
+    m.nodes.push(n);
+    let ends = [right.nodes[0], right.nodes[1]];
+    m.elements[left.index()].nodes[1] = mid;
+    right.nodes[0] = mid;
+    let last = ElemId(m.elements.len() as u32);
+    right.id = last;
+    m.elements.push(right);
+    m.girder_runs.push(GirderRun {
+        members: vec![left, last],
+        buckling_mm: [None, Some(4300.)],
+    });
+    m.layout_rules.push(LayoutRule::Equal {
+        nodes: vec![ends[0], mid, ends[1]],
+    });
+    m.rebuild_assignment_regions().unwrap();
+    m.validate_girder_runs().unwrap();
+    let partial = placement().only_members([left]).preview(&m);
+    assert!(!partial.changed() && partial.skipped == 1, "{partial:?}");
+    let mut op = placement().only_members([left, last]);
+    op.modes.sections = CopyMode::Empty;
+    let report = op.preview(&m);
+    assert!(
+        report
+            .details
+            .iter()
+            .any(|d| d.after.contains("強軸 全長・弱軸 直接 4300 mm")),
+        "{report:?}"
+    );
+    let mut stack = UndoStack::new();
+    assert!(
+        stack.run(&mut m, Box::new(op.clone())),
+        "{:?}",
+        stack.last_error()
+    );
+    assert_eq!(m.girder_runs.len(), 2);
+    assert_eq!(m.girder_runs[1].node_span_mm(&m), Some(6000.));
+    assert_eq!(m.girder_runs[1].buckling_mm, [None, Some(4300.)]);
+    assert!(
+        matches!(&m.layout_rules[1],LayoutRule::Equal{nodes} if nodes.iter().all(|n|m.nodes[n.index()].coord[2]==11000.))
+    );
+    assert!(!op.preview(&m).changed());
+    stack.undo(&mut m);
+    assert_eq!(m.girder_runs.len(), 1);
+    assert_eq!(m.layout_rules.len(), 1);
+}
+
+#[test]
+fn 選択外と共有する断面は保留し全体変更と別符号を区別する() {
+    let mut m = frame_model(&FrameSpec {
+        with_slabs: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let (a, b, c) = (beam(&m, 1), beam(&m, 2), beam(&m, 3));
+    for (i, height) in [400., 300.].into_iter().enumerate() {
+        let command = AddSectionShape {
+            new_id: SectionId(i as u32),
+            name: "G1".into(),
+            floor: Some(m.stories[i + 1].name.clone()),
+            frame_use: Some(FrameSectionUse::Girder),
+            shape: sepika_core::section_shape::SectionShape::SteelH {
+                height,
+                width: 150.,
+                web_thick: 6.5,
+                flange_thick: 9.,
+                root_r: Some(0.),
+            },
+        };
+        assert!(!command.apply(&mut m).is_noop());
+    }
+    m.elements[a.index()].section = Some(SectionId(0));
+    for id in [b, c] {
+        m.elements[id.index()].section = Some(SectionId(1));
+    }
+    let op = |shared| {
+        StoryTransfer::new(StoryId(1), vec![StoryId(2)], CopyModes::default())
+            .only_members([a])
+            .with_attributes(StoryAttributes {
+                dimensions: CopyMode::Update,
+                shared,
+                ..Default::default()
+            })
+    };
+    let held = op(SharedSection::Hold).preview(&m);
+    assert!(!held.changed() && held.skipped == 1, "{held:?}");
+    assert!(held.details[0].reason.contains(&format!("#{}", c.0)));
+    let (all, _) = op(SharedSection::All).copied_model(&m).unwrap();
+    assert_eq!(all.sections[1].depth, 400.);
+    assert_eq!(all.elements[c.index()].section, Some(SectionId(1)));
+    let (split, _) = op(SharedSection::Separate("G2".into()))
+        .copied_model(&m)
+        .unwrap();
+    assert_eq!(split.elements[b.index()].section, Some(SectionId(2)));
+    assert_eq!(split.sections[2].name, "G2");
+    assert_eq!(split.sections[2].depth, 400.);
+    assert_eq!(split.elements[c.index()].section, Some(SectionId(1)));
+    assert_eq!(split.sections[1].depth, 300.);
+    assert!(op(SharedSection::Separate("G1".into()))
+        .copied_model(&m)
+        .is_err());
+}
+
+#[test]
+fn 逆向きの基本材端と剛域は実端に対応し空きだけでは固定と明示ゼロを維持する() {
+    use sepika_core::model::ZoneSource;
+    let mut m = frame_model(&FrameSpec {
+        with_slabs: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let (a, b) = (beam(&m, 1), beam(&m, 2));
+    let source = &mut m.elements[a.index()];
+    source.end_cond[0] = EndCondition::Pinned;
+    source.rigid_zone.source_i = ZoneSource::Manual;
+    source.rigid_zone.length_i = 250.;
+    source.rigid_zone.local_z_mm = Some([100., 0.]);
+    let target = &mut m.elements[b.index()];
+    target.nodes.reverse();
+    target.rigid_zone.source_j = ZoneSource::Manual;
+    target.rigid_zone.length_j = 0.;
+    let op = |mode| {
+        StoryTransfer::new(StoryId(1), vec![StoryId(2)], CopyModes::default())
+            .only_members([a])
+            .with_attributes(StoryAttributes {
+                zones: mode,
+                conditions: mode,
+                ..Default::default()
+            })
+    };
+    let (empty, _) = op(CopyMode::Empty).copied_model(&m).unwrap();
+    assert_eq!(empty.elements[b.index()].end_cond[1], EndCondition::Fixed);
+    assert_eq!(empty.elements[b.index()].rigid_zone.length_j, 0.);
+    let (updated, _) = op(CopyMode::Update).copied_model(&m).unwrap();
+    let dest = &updated.elements[b.index()];
+    assert_eq!(dest.end_cond, [EndCondition::Fixed, EndCondition::Pinned]);
+    assert_eq!(dest.rigid_zone.length_j, 250.);
+    assert_eq!(dest.rigid_zone.local_z_lengths_mm(), [0., 100.]);
+    assert!(!op(CopyMode::Update).preview(&updated).changed());
+}
+
+#[test]
+fn 配筋と寸法を分けて反映し標準参照だけ変わるときも変更として扱う() {
+    use sepika_core::ids::MaterialId;
+    use sepika_core::model::{
+        Material, MaterialCategory, MaterialLink, MaterialRule, MaterialScope, SectionMaterialRole,
+    };
+    use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize, SectionShape};
+    let mut m = frame_model(&FrameSpec {
+        with_slabs: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let (a, b) = (beam(&m, 1), beam(&m, 2));
+    let role = SectionMaterialRole::Main;
+    let category = MaterialCategory::Concrete;
+    for (i, e) in [a, b].into_iter().enumerate() {
+        let id = SectionId(i as u32);
+        let mat = MaterialId(i as u32);
+        let shape = SectionShape::RcBeamRect {
+            b: 400.,
+            d: [700., 600.][i],
+            rebar: RcBeamRebar {
+                main_dia: RebarSize::DiameterMm(22.),
+                top: vec![[4, 3][i]],
+                bottom: vec![3],
+                cover: 40.,
+                stirrup: BeamStirrup {
+                    dia: RebarSize::DiameterMm(10.),
+                    pitch: 150.,
+                    legs: 2,
+                },
+            },
+        };
+        let mut sec = shape.to_section(id, "G1".into());
+        sec.floor = Some(m.stories[i + 1].name.clone());
+        sec.frame_use = Some(FrameSectionUse::Girder);
+        sec.material = Some(mat);
+        m.materials.push(Material {
+            id: mat,
+            name: format!("Fc{}", 24 + i * 3),
+            category,
+            young: 21000.,
+            poisson: 0.2,
+            density: 2.4e-9,
+            shear: None,
+            fc: Some(24. + 3. * i as f64),
+            fy: None,
+            approved_rebar: Default::default(),
+            strength_factor: None,
+            concrete_class: Default::default(),
+        });
+        m.material_plan.rules.push(MaterialRule {
+            scope: MaterialScope {
+                role,
+                category,
+                floor: sec.floor.clone(),
+                usage: None,
+                size: None,
+            },
+            material: mat,
+        });
+        m.sections.push(sec);
+        m.elements[e.index()].section = Some(id);
+    }
+    m.material_plan.links.push(MaterialLink {
+        section: SectionId(0),
+        role,
+        category,
+    });
+    let transfer = |attrs| {
+        StoryTransfer::new(StoryId(1), vec![StoryId(2)], CopyModes::default())
+            .only_members([a])
+            .with_attributes(attrs)
+    };
+    let run = |attrs| transfer(attrs).copied_model(&m).unwrap();
+    let (bars, _) = run(StoryAttributes {
+        reinforcement: CopyMode::Update,
+        ..Default::default()
+    });
+    let (size, _) = run(StoryAttributes {
+        dimensions: CopyMode::Update,
+        ..Default::default()
+    });
+    let top = |m: &Model| {
+        m.sections[1]
+            .shape
+            .as_ref()
+            .unwrap()
+            .beam_rebar()
+            .unwrap()
+            .top[0]
+    };
+    assert_eq!((bars.sections[1].depth, top(&bars)), (600., 4));
+    assert_eq!((size.sections[1].depth, top(&size)), (700., 3));
+    let (material, report) = run(StoryAttributes {
+        materials: CopyMode::Update,
+        ..Default::default()
+    });
+    assert!(report.changed());
+    assert_eq!(material.sections[1].material, Some(MaterialId(1)));
+    assert!(material.material_plan.link(SectionId(1), role).is_some());
+    assert_eq!(material.sections[1], m.sections[1]);
+}
+
+#[test]
+fn 平行の基準材がない組を保留し両材があれば上階の参照へ付け替える() {
+    use sepika_core::model::LayoutRule;
+    let mut m = empty_top();
+    let ids: Vec<_> = m
+        .elements
+        .iter()
+        .filter(|e| {
+            e.nodes.iter().all(|n| {
+                let [x, _, z] = m.nodes[n.index()].coord;
+                z == 7500. && x <= 6000.
+            }) && m.nodes[e.nodes[0].index()].coord[0] != m.nodes[e.nodes[1].index()].coord[0]
+        })
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let rule = LayoutRule::direction(&m, ids[0], ids[1], false, None, None).unwrap();
+    m.layout_rules.push(rule);
+    let held = placement().only_members([ids[1]]).preview(&m);
+    assert!(!held.changed() && held.skipped == 1, "{held:?}");
+    let (after, _) = placement().only_members(ids).copied_model(&m).unwrap();
+    assert!(
+        matches!(after.layout_rules[1],LayoutRule::Direction{reference,target,..} if reference.index()>=m.elements.len() && target.index()>=m.elements.len())
+    );
 }

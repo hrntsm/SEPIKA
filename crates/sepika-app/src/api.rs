@@ -28,7 +28,6 @@ pub mod model {
     pub use sepika_core::material_grade::{
         material_presets, material_strength_factor_steel, steel_grade_base, MaterialPreset,
     };
-    pub use sepika_core::model::LayoutRule;
     pub use sepika_core::model::{
         default_story_name, perimeter_slabs, section_key_taken, standard_seismic_case_axis,
         AdditionalWall, AnalysisKind, AnchorBolts, AreaLoad, AttachmentPosition, AuxiliaryLevel,
@@ -64,6 +63,7 @@ pub mod model {
         GirderEnd, GirderEndProfile, MemberSplices, ProfileAlignment, ProfileLength,
         ResolvedGirderEnd, SectionSplice, SpliceOrigin, SplicePosition,
     };
+    pub use sepika_core::model::{LayoutRule, StoryLinkItem};
     pub use sepika_core::section_shape::face_geometry::{
         Primitive as SectionPrimitive, SectionGeometry,
     };
@@ -159,8 +159,8 @@ pub mod edit {
         SetSteelDesignAttr, SetSteelShearCombination, SetStoryFireproof, SetStoryLevel,
         SetStoryLevelKind, SetStoryWeight, SetUltimateGravityCombination, SetWallInput,
         SetWallPlateAttrs, SetWallPlateRegionNoPlate, SetWallPlateSection, SetWallShearAreaMethod,
-        SetWeightSettings, StorySectionEdit, StoryTransfer, UnsetFloorPlateRegion,
-        UnsetWallPlateRegion, UpdateDamperDef,
+        SetWeightSettings, SharedSection, StoryAttributes, StoryScope, StorySectionEdit,
+        StoryTransfer, UnsetFloorPlateRegion, UnsetWallPlateRegion, UpdateDamperDef,
     };
     pub use sepika_edit::{AxisFollowers, LayoutEdit};
     pub use sepika_edit::{EditBeamLayout, SetEdgeSlabs};

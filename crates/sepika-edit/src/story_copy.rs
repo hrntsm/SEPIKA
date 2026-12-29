@@ -38,14 +38,21 @@
 //! 中身を書き換えると複製の対象範囲の外にある部材まで変わってしまう。寸法が食い違う
 //! 場合は [`CopyStoryReport::mismatched_sections`] で名指しし、利用者が判断する。
 
+mod attributes;
+pub use attributes::{SharedSection, StoryAttributes};
 mod links;
 mod placement;
 mod profiles;
+mod regions;
+mod relations;
 #[cfg(test)]
 mod tests;
 use super::*;
 pub(crate) use links::follow_story_links;
-use sepika_core::ids::{ElemId, NodeId, SectionId, SlabId, StoryId};
+use sepika_core::ids::{
+    ElemId, FloorPlateAssignmentRegionId, NodeId, SecondaryMemberId, SectionId, SlabId, StoryId,
+    WallPlateId,
+};
 use sepika_core::model::{
     FrameSectionUse, SecondaryMember, SecondaryMemberEnds, SecondaryMemberKind, Section, Slab,
     SlabPlate, SlabUsage,
@@ -78,11 +85,13 @@ impl CopyTargets {
 }
 
 /// 複製の結果。ダイアログへ出して、何が配られて何が配られなかったかを示す。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CopyStoryReport {
     pub nodes_created: usize,
     pub members_created: usize,
     pub walls_created: usize,
+    pub attributes_changed: usize,
+    pub relations_changed: usize,
     pub links_changed: usize,
     /// 断面を割り当てた部材の数。
     pub sections_assigned: usize,
@@ -127,8 +136,10 @@ pub struct CopyStoryReport {
     pub rejection: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CopyDetail {
+    /// 複製先の新設候補の頂点列 [mm]。面は末尾に始点を含む。
+    pub points_mm: Vec<[f64; 3]>,
     pub story: StoryId,
     pub elem: Option<ElemId>,
     pub item: String,
@@ -148,6 +159,7 @@ impl CopyStoryReport {
         reason: &str,
     ) {
         self.details.push(CopyDetail {
+            points_mm: Vec::new(),
             story,
             elem,
             item: item.into(),
@@ -156,6 +168,13 @@ impl CopyStoryReport {
             reason: reason.into(),
         });
     }
+    fn mark_new(&mut self, mut points: Vec<[f64; 3]>) {
+        if points.len() > 2 {
+            points.push(points[0]);
+        }
+        self.details.last_mut().unwrap().points_mm = points;
+    }
+
     fn reject_section(&mut self, reason: String) {
         self.sections_rejected += 1;
         self.section_rejection_reasons.push(reason);
@@ -163,7 +182,13 @@ impl CopyStoryReport {
 
     /// 何か 1 つでも複製したか。
     pub fn changed(&self) -> bool {
-        self.nodes_created + self.members_created + self.walls_created + self.links_changed > 0
+        self.attributes_changed
+            + self.relations_changed
+            + self.nodes_created
+            + self.members_created
+            + self.walls_created
+            + self.links_changed
+            > 0
             || self.ends_changed > 0
             || self.sections_assigned > 0
             || self.sections_cleared > 0
@@ -191,6 +216,12 @@ impl CopyStoryReport {
             return reason.clone();
         }
         let mut parts = Vec::new();
+        if self.attributes_changed > 0 {
+            parts.push(format!("断面・材端・剛域 {} 件", self.attributes_changed));
+        }
+        if self.relations_changed > 0 {
+            parts.push(format!("一本材・配置規則 {} 件", self.relations_changed));
+        }
         if self.members_created > 0 || self.walls_created > 0 {
             parts.push(format!(
                 "新設　節点 {}・部材 {}・壁版 {}",
@@ -449,12 +480,31 @@ pub struct CopyModes {
     pub secondary: CopyMode,
 }
 
+/// 複製元で選択した入力。複製中に床板が削除されても追跡できるよう床は領域で指定する。
+#[derive(Clone, Default)]
+pub struct StoryScope {
+    pub primary: HashSet<ElemId>,
+    pub secondary: HashSet<SecondaryMemberId>,
+    pub floors: HashSet<FloorPlateAssignmentRegionId>,
+    pub walls: HashSet<WallPlateId>,
+}
+
+impl StoryScope {
+    pub fn is_empty(&self) -> bool {
+        self.primary.is_empty()
+            && self.secondary.is_empty()
+            && self.floors.is_empty()
+            && self.walls.is_empty()
+    }
+}
+
 #[derive(Clone)]
 pub struct StoryTransfer {
     from: StoryId,
     to: Vec<StoryId>,
     modes: CopyModes,
-    members: Option<HashSet<ElemId>>,
+    attributes: StoryAttributes,
+    scope: Option<StoryScope>,
     held: HashSet<ElemId>,
     legacy: bool,
     placement: bool,
@@ -506,7 +556,8 @@ impl StoryTransfer {
             from,
             to,
             modes,
-            members: None,
+            attributes: StoryAttributes::default(),
+            scope: None,
             held: HashSet::new(),
             legacy: false,
             placement: false,
@@ -517,12 +568,38 @@ impl StoryTransfer {
         self.placement = enabled;
         self
     }
-    pub fn only_members(mut self, ids: impl IntoIterator<Item = ElemId>) -> Self {
-        self.members = Some(ids.into_iter().collect());
+    pub fn with_attributes(mut self, attributes: StoryAttributes) -> Self {
+        self.attributes = attributes;
         self
     }
+    pub fn only_members(self, ids: impl IntoIterator<Item = ElemId>) -> Self {
+        self.only_selected(StoryScope {
+            primary: ids.into_iter().collect(),
+            ..Default::default()
+        })
+    }
+
+    pub fn only_selected(mut self, scope: StoryScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
     fn includes(&self, id: ElemId) -> bool {
-        !self.held.contains(&id) && self.members.as_ref().is_none_or(|ids| ids.contains(&id))
+        !self.held.contains(&id) && self.scope.as_ref().is_none_or(|s| s.primary.contains(&id))
+    }
+
+    fn includes_secondary(&self, id: SecondaryMemberId) -> bool {
+        self.scope
+            .as_ref()
+            .is_none_or(|s| s.secondary.contains(&id))
+    }
+
+    fn includes_slab(&self, model: &Model, id: SlabId) -> bool {
+        self.scope.as_ref().is_none_or(|s| {
+            model
+                .slab_assignment_region(id)
+                .is_some_and(|r| s.floors.contains(&r.id))
+        })
     }
 
     /// 複製を試したときの結果を、モデルを変えずに求める（ダイアログの事前表示用）。
@@ -549,11 +626,6 @@ impl StoryTransfer {
             || matches!(self.modes.secondary, CopyMode::Link | CopyMode::Independent)
         {
             return Err("連動対象は主架構の断面・材端回転・部材荷重です".into());
-        }
-        if self.members.is_some()
-            && (self.modes.slabs != CopyMode::Off || self.modes.secondary != CopyMode::Off)
-        {
-            return Err("床板・二次部材の配置は階全体で選択してください".into());
         }
         let mut unique = HashSet::new();
         if !self.legacy
@@ -589,7 +661,7 @@ impl StoryTransfer {
         }
         model.validate_section_uses().map_err(|e| e.to_string())?;
         let mut probe = model.clone();
-        let report = copy_into(model, &mut probe, self);
+        let report = regions::transfer(model, &mut probe, self)?;
         if let Some(reason) = report.rejection {
             return Err(reason);
         }
@@ -820,10 +892,14 @@ impl Ctx {
 }
 
 /// 複製の本体。
-fn copy_into(before: &Model, model: &mut Model, cmd: &StoryTransfer) -> CopyStoryReport {
-    let mut report = CopyStoryReport::default();
+fn copy_into(
+    before: &Model,
+    model: &mut Model,
+    cmd: &StoryTransfer,
+    mut report: CopyStoryReport,
+) -> CopyStoryReport {
     let mut held = HashMap::new();
-    if cmd.placement {
+    if cmd.placement || (cmd.scope.is_some() && cmd.modes.secondary.once()) {
         if let Err(reason) = placement::build(model, cmd, &mut report, &mut held) {
             report.rejection = Some(reason);
             return report;
@@ -840,7 +916,10 @@ fn copy_into(before: &Model, model: &mut Model, cmd: &StoryTransfer) -> CopyStor
         if report.rejection.is_some() {
             break;
         }
-        if let Err(reason) = profiles::copy_new(before, model, &ctx, &transfer, to, &mut report) {
+        if let Err(reason) = attributes::copy(model, &ctx, &transfer, to, &mut report)
+            .and_then(|_| profiles::copy_new(before, model, &ctx, &transfer, to, &mut report))
+            .and_then(|_| relations::copy(before, model, &ctx, &transfer, to, &mut report))
+        {
             report.rejection = Some(reason);
             break;
         }
@@ -896,13 +975,11 @@ fn copy_values(
     } else {
         Vec::new()
     };
-    if !cmd.placement && cmd.modes.secondary != CopyMode::Off {
+    if !cmd.placement && cmd.scope.is_none() && cmd.modes.secondary != CopyMode::Off {
         copy_secondary(model, ctx, cmd, to, dz, &dst_story_name, report);
     }
     if cmd.modes.loads.once() {
-        if cmd.members.is_none() {
-            copy_slab_loads(model, ctx, cmd, to, &created_slabs, report);
-        }
+        copy_slab_loads(model, ctx, cmd, to, &created_slabs, report);
         copy_case_loads(model, ctx, cmd, to, dz, report);
     }
 }
@@ -1378,15 +1455,14 @@ fn copy_sections(
         }
     }
 
-    if cmd.members.is_some() {
-        return;
-    }
     let src_slabs = slabs_by_plan(model, ctx, cmd.from);
     let dst_slabs = slabs_by_plan(model, ctx, to);
     let src: Vec<(PlanKey, Option<SectionId>)> = model
         .slabs
         .iter()
-        .filter(|sl| slab_story(model, ctx, sl) == Some(cmd.from))
+        .filter(|sl| {
+            cmd.includes_slab(model, sl.id) && slab_story(model, ctx, sl) == Some(cmd.from)
+        })
         .filter_map(|sl| {
             let boundary = sl.boundary_coords(model)?;
             Some((ctx.geometry_key(cmd.from, &boundary)?, sl.section()))
@@ -1448,7 +1524,7 @@ fn copy_sections(
         .into_iter()
         .filter_map(|slot| {
             let sm = secondary_at(model, slot)?;
-            if secondary_story(model, ctx, sm) != Some(cmd.from) {
+            if !cmd.includes_secondary(sm.id) || secondary_story(model, ctx, sm) != Some(cmd.from) {
                 return None;
             }
             let key = ctx.secondary_key(model, cmd.from, sm)?;
@@ -1684,10 +1760,20 @@ fn copy_regions(
     let src = regions(cmd.from);
     let mut changes = Vec::new();
     for r in &model.floor_assignment_regions.regions {
+        if cmd
+            .scope
+            .as_ref()
+            .is_some_and(|s| !s.floors.contains(&r.id))
+        {
+            continue;
+        }
         let Some(key) = region_key(cmd.from, r.id) else {
             continue;
         };
         if src.get(&key) != Some(&r.id) {
+            if cmd.scope.is_some() {
+                report.skipped += 1;
+            }
             continue;
         }
         let Some(&region) = dst.get(&key) else {
@@ -1715,7 +1801,9 @@ fn copy_regions(
         }
         changes.push((r.id, region));
     }
-    report.skipped += src.ambiguous.len();
+    if cmd.scope.is_none() {
+        report.skipped += src.ambiguous.len();
+    }
     let mut created = Vec::new();
     let mut mapped = HashMap::new();
     // 床板の削除で SlabId が変わるので、領域から都度引き直し、新規登録は削除後に行う。
@@ -1776,6 +1864,10 @@ fn copy_regions(
                         "伝達方法・高さを更新",
                     );
                 }
+                if let Err(reason) = regions::check_slab(model, &slab, existing, false) {
+                    report.rejection = Some(reason);
+                    return created;
+                }
                 continue;
             }
             let plate = SlabPlate {
@@ -1806,9 +1898,16 @@ fn copy_regions(
             target.plate.section = section;
             target.reference_story = slab.reference_story.map(|_| to);
             target.vertical_eccentricity_mm = slab.vertical_eccentricity_mm;
+            if let Err(reason) = regions::check_slab(model, &slab, new, true) {
+                report.rejection = Some(reason);
+                return created;
+            }
             report.slabs_created += 1;
             created.push(new);
             report.detail(to, None, &item, old.into(), "床板あり".into(), "追加");
+            if let Some(points) = model.floor_assignment_region_coords(region) {
+                report.mark_new(points);
+            }
         } else if before != source {
             let inverse = if source.is_no_plate() {
                 crate::SetFloorPlateRegionNoPlate { region }.apply(model)
@@ -1863,7 +1962,9 @@ fn copy_slabs(
         let src_keys: HashSet<PlanKey> = model
             .slabs
             .iter()
-            .filter(|sl| slab_story(model, ctx, sl) == Some(cmd.from))
+            .filter(|sl| {
+                cmd.includes_slab(model, sl.id) && slab_story(model, ctx, sl) == Some(cmd.from)
+            })
             .filter_map(|sl| {
                 let boundary = sl.boundary_nodes(model)?;
                 ctx.key(model, cmd.from, &boundary)
@@ -1895,7 +1996,9 @@ fn copy_slabs(
     let src: Vec<Slab> = model
         .slabs
         .iter()
-        .filter(|sl| slab_story(model, ctx, sl) == Some(cmd.from))
+        .filter(|sl| {
+            cmd.includes_slab(model, sl.id) && slab_story(model, ctx, sl) == Some(cmd.from)
+        })
         .cloned()
         .collect();
     let mut mapped: HashMap<SectionId, SectionId> = HashMap::new();
@@ -1974,7 +2077,9 @@ fn copy_slab_loads(
     )> = model
         .slabs
         .iter()
-        .filter(|sl| slab_story(model, ctx, sl) == Some(cmd.from))
+        .filter(|sl| {
+            cmd.includes_slab(model, sl.id) && slab_story(model, ctx, sl) == Some(cmd.from)
+        })
         .filter_map(|sl| {
             let boundary = sl.boundary_coords(model)?;
             Some((
@@ -2068,11 +2173,10 @@ fn copy_secondary(
     dst_story_name: &str,
     report: &mut CopyStoryReport,
 ) {
-    let supports = cmd
-        .placement
+    let supports = (cmd.placement || cmd.scope.is_some())
         .then(|| placement::Supports::build(model, ctx, cmd.from, to));
     let source = secondary_by_plan(model, ctx, cmd.from);
-    if cmd.modes.secondary == CopyMode::Mirror {
+    if cmd.scope.is_none() && cmd.modes.secondary == CopyMode::Mirror {
         let targets = secondary_by_plan(model, ctx, to);
         let mut src_keys: HashSet<SecondaryPlanKey> = all_secondary_slots(model)
             .into_iter()
@@ -2158,13 +2262,15 @@ fn copy_secondary(
     let src: Vec<SecondaryMember> = all_secondary_slots(model)
         .into_iter()
         .filter_map(|slot| secondary_at(model, slot))
-        .filter(|sm| secondary_story(model, ctx, sm) == Some(cmd.from))
+        .filter(|sm| {
+            cmd.includes_secondary(sm.id) && secondary_story(model, ctx, sm) == Some(cmd.from)
+        })
         .cloned()
         .collect();
     let mut mapped: HashMap<SectionId, SectionId> = HashMap::new();
     for mut sm in src {
         let nodes = secondary_nodes(model, &sm);
-        if nodes.is_none() && !cmd.placement {
+        if nodes.is_none() && !cmd.placement && cmd.scope.is_none() {
             report.skipped += 1;
             continue;
         }
@@ -2285,6 +2391,12 @@ fn copy_secondary(
             SecondaryMemberKind::Post => model.unassigned_posts.push(new_sm),
         }
         report.detail(to, None, "二次部材", "なし".into(), sm.name, "追加");
+        if let Some((a, b)) = model
+            .secondary_member(id)
+            .and_then(|sm| model.secondary_member_end_points(sm))
+        {
+            report.mark_new(vec![a, b]);
+        }
         report.secondary_created += 1;
     }
 }
@@ -2370,7 +2482,7 @@ fn copy_case_loads(
             Some((e.id, (dst, model.member_length(dst_elem))))
         })
         .collect();
-    let dst_nodes: HashSet<NodeId> = if cmd.members.is_some() {
+    let dst_nodes: HashSet<NodeId> = if cmd.scope.is_some() {
         HashSet::new()
     } else {
         node_map.values().copied().collect()
@@ -2386,12 +2498,12 @@ fn copy_case_loads(
         let lc = &model.load_cases[i];
         let mut add_nodal = Vec::new();
         for nl in lc.nodal.iter().filter(|l| !l.source.is_auto()) {
-            if let Some(&n) = node_map.get(&nl.node) {
+            if let Some(&n) = node_map.get(&nl.node).filter(|_| cmd.scope.is_none()) {
                 add_nodal.push(sepika_core::model::NodalLoad {
                     node: n,
                     ..nl.clone()
                 });
-            } else if cmd.members.is_none()
+            } else if cmd.scope.is_none()
                 && ctx.stories.get(nl.node.index()) == Some(&Some(cmd.from))
             {
                 report.skipped += 1;

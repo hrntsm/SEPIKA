@@ -1,5 +1,4 @@
 use super::*;
-use sepika_core::ids::WallPlateId;
 use sepika_core::model::{
     AttachmentPosition as Position, ElementKind, FrameConnection as Connection, Node,
     PlateAssignment,
@@ -44,16 +43,21 @@ pub(super) fn build(
     let mut groups = [Vec::new(), Vec::new(), Vec::new()];
     let mut seen = HashSet::new();
     for e in &m.elements {
-        if !e.is_member_load_target()
+        if !cmd.placement
+            || !e.is_member_load_target()
             || !cmd.includes(e.id)
             || m.input_member_story(e, &ctx.stories) != Some(cmd.from)
             || seen.contains(&e.id)
         {
             continue;
         }
-        let ids = grouped
-            .get(&e.id)
-            .map_or_else(|| vec![e.id], |pair| pair.to_vec());
+        let ids = if let Some(run) = m.girder_run(e.id) {
+            run.members.clone()
+        } else {
+            grouped
+                .get(&e.id)
+                .map_or_else(|| vec![e.id], |pair| pair.to_vec())
+        };
         seen.extend(ids.iter().copied());
         let phase = if e.kind == ElementKind::Brace {
             2
@@ -85,9 +89,21 @@ pub(super) fn build(
                     .flat_map(|e| e.nodes.iter().copied())
                     .collect(),
             };
+            let missing = super::relations::missing_directions(m, &pass.target, &ctx, cmd);
             for ids in groups {
                 let result = if ids.iter().any(|&id| !cmd.includes(id)) {
-                    Err("一組のブレースが選択範囲をまたぎます")
+                    Err("一本材または一組のブレースが選択範囲をまたぎます")
+                } else if ids.iter().any(|id| missing.contains(id)) {
+                    Err("平行・直交の基準材または対象材がありません")
+                } else if m.girder_run(ids[0]).is_some()
+                    && matches!(cmd.modes.sections, CopyMode::Off | CopyMode::Independent)
+                    && ids.iter().any(|id| {
+                        ctx.key(m, cmd.from, &m.elements[id.index()].nodes)
+                            .and_then(|k| pass.target.get(&k))
+                            .is_none_or(|id| !m.is_girder(*id))
+                    })
+                {
+                    Err("一本材の新設には断面割当を選択してください")
                 } else {
                     pass.place(m, ids, r)
                 };
@@ -133,10 +149,10 @@ pub(super) fn build(
         }
         m.rebuild_assignment_regions()?;
     }
-    if cmd.members.is_none() {
+    if cmd.placement && cmd.scope.as_ref().is_none_or(|s| !s.walls.is_empty()) {
         let ctx = Ctx::build(m);
         for &to in &cmd.to {
-            walls(m, &ctx, cmd.from, to, r)?;
+            walls(m, &ctx, cmd, to, r)?;
         }
     }
     Ok(())
@@ -342,6 +358,7 @@ impl Pass<'_> {
                         format!("#{} {:?} mm", id.0, p.coord),
                         "新設・支点なし",
                     );
+                    r.mark_new(vec![p.coord]);
                     id
                 });
                 self.mapped.insert(p.source, *node);
@@ -382,6 +399,13 @@ impl Pass<'_> {
                 format!("元 #{}", src.0),
                 format!("新設 #{}", id.0),
                 "局所軸・偏心・基本材端・剛域を継承。断面・個別回転・荷重は項目別",
+            );
+            r.mark_new(
+                m.elements[id.index()]
+                    .nodes
+                    .iter()
+                    .map(|n| m.nodes[n.index()].coord)
+                    .collect(),
             );
         }
         if let [a, b] = new_ids.as_slice() {
@@ -441,10 +465,11 @@ impl Pass<'_> {
 fn walls(
     m: &mut Model,
     ctx: &Ctx,
-    from: StoryId,
+    cmd: &StoryTransfer,
     to: StoryId,
     r: &mut CopyStoryReport,
 ) -> Result<(), String> {
+    let from = cmd.from;
     let regions = |story| {
         PlanIndex::build(m.wall_assignment_regions.regions.iter().filter_map(|reg| {
             let nodes = m.wall_assignment_region_nodes(reg.id)?;
@@ -464,13 +489,34 @@ fn walls(
         let Some(old) = reg.assignment.plate() else {
             continue;
         };
+        if cmd.scope.as_ref().is_some_and(|s| !s.walls.contains(&old)) {
+            continue;
+        }
         let Some(nodes) = m.wall_assignment_region_nodes(reg.id) else {
+            if cmd.scope.is_some() {
+                hold(
+                    r,
+                    to,
+                    "壁版",
+                    format!("壁版 #{}", old.0),
+                    "支持四辺の節点を特定できません",
+                );
+            }
             continue;
         };
         let Some(key) = ctx.key(m, from, &nodes) else {
             continue;
         };
         if src.get(&key) != Some(&reg.id) {
+            if cmd.scope.is_some() {
+                hold(
+                    r,
+                    to,
+                    "壁版",
+                    format!("壁版 #{}", old.0),
+                    "四隅の節点・重複を確認してください",
+                );
+            }
             continue;
         }
         let label = format!("壁版 #{}", old.0);
@@ -546,12 +592,15 @@ fn walls(
             format!("#{}・開口 {} 箇所", id.0, openings),
             "壁断面・スリット・偏心・自重支持・壁面荷重を継承",
         );
+        if let Some(points) = m.wall_assignment_region_coords(target) {
+            r.mark_new(points);
+        }
     }
     Ok(())
 }
 
 pub(super) struct Supports {
-    pairs: HashMap<ElemId, (ElemId, bool)>,
+    pub(super) pairs: HashMap<ElemId, (ElemId, bool)>,
 }
 
 impl Supports {

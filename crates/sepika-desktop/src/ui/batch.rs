@@ -175,7 +175,7 @@ impl Controls<'_, '_> {
             .child(
                 row()
                     .child(btn("階全体", Build::CopyScoped(false), !f.scoped))
-                    .child(btn("選択した主架構", Build::CopyScoped(true), f.scoped)),
+                    .child(btn("図上の選択範囲", Build::CopyScoped(true), f.scoped)),
             )
             .child(bold("複製先（複数可）"));
         let mut levels = row().flex_wrap();
@@ -193,10 +193,29 @@ impl Controls<'_, '_> {
                     .child(btn("配置を複製", Build::CopyPlacement(true), f.placement)),
             )
             .child(if f.placement {
-                "空きに節点・主架構を新設。階全体では壁版も対象。新設材の断面は下で選択します。"
+                "新設候補を緑で表示します。一覧で選んだ候補は橙色です。新設材の断面は下で選択します。"
             } else {
-                "柱・大梁の配置と断面定義は維持します。"
+                "柱・大梁の配置を維持し、選択した項目だけ反映します。"
             });
+        let links = f.link_rows(self.s);
+        if !links.is_empty() {
+            p = p.child(bold(format!("連動の影響範囲　{} 件", links.len())));
+            if links.len() > 30 {
+                p = p.child("先頭30件を表示。図上で部材を選ぶと絞り込めます。");
+            }
+            for (i, text) in links.into_iter().take(30) {
+                let action = if self.s.project.model().story_links[i].active {
+                    "個別にする"
+                } else {
+                    "再連動"
+                };
+                p = p.child(
+                    div()
+                        .child(text)
+                        .child(btn(action, Build::CopyLink(i), false)),
+                );
+            }
+        }
         for (k, label) in edit::ITEMS.iter().enumerate() {
             p = p.child(bold(*label).mt(px(6.))).child(
                 row().flex_wrap().children(
@@ -217,8 +236,21 @@ impl Controls<'_, '_> {
                 ),
             );
         }
+        if f.modes[5..8].iter().any(|m| *m != edit::MODES[0]) {
+            p = p.child(bold("選択外にも使う断面")).child(
+                row().flex_wrap().children(
+                    ["保留", "使用箇所全体", "別符号"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, label)| btn(label, Build::CopyShared(i), f.shared == i)),
+                ),
+            );
+            if f.shared == 2 {
+                p = p.child("コマンド欄に新しい符号を入力します。");
+            }
+        }
         p.child("連動は主架構の断面割当・個別回転・部材荷重が対象です。元に揃えた後、先で変更した項目だけ個別になります。")
-        .child("床板・二次部材の配置は階全体で指定してください。")
+        .child("範囲指定では小梁・床板、間柱・壁版を領域単位で扱います。外周の柱梁は別途選択します。支持不足は領域ごと保留します。")
     }
     pub(super) fn grid_fields(&self) -> Div {
         let f = &self.editor.sheet;
@@ -285,6 +317,9 @@ impl Controls<'_, '_> {
             }
             Page::Ends => "fix（剛接）、pin（ピン）、正の回転ばね値 N·mm/rad、auto（継承）。",
             Page::Factors => "曲げ・せん断・軸・ねじりの順。正の倍率、- で 1 に戻す。",
+            Page::Properties => {
+                "標準材料は参照のみ。自作材料の物性は共有先すべてに反映します。指定書の基準強度は対象鉄筋のみ、- で解除。"
+            }
             Page::Materials => {
                 "物件内の材料名。auto で標準に戻す。- で解除。共有断面の全使用箇所に反映します。"
             }
@@ -386,6 +421,9 @@ impl Controls<'_, '_> {
                             let o = owner.clone();
                             return Some(
                                 line.children(cols.map(|v| div().flex_1().truncate().child(v)))
+                                    .when(sh.editor.transfer.highlighted == Some(r), |l| {
+                                        l.bg(rgb(c.mint))
+                                    })
                                     .when(
                                         v.reason.contains("削除") || v.reason.contains("解除"),
                                         |l| l.bg(rgb(PEACH)),
