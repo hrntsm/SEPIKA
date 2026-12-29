@@ -368,7 +368,12 @@ fn 大梁中央の小梁を対応する支持材に載せて分割後の床を�
         .floors
         .insert(m.slab_assignment_region(SlabId(0)).unwrap().id);
     let held = op.clone().only_selected(scope.clone()).preview(&m);
-    assert!(!held.changed() && held.skipped == 1, "{held:?}");
+    assert!(
+        !held.changed()
+            && held.skipped == 1
+            && held.details.iter().any(|d| d.notice == CopyNotice::Held),
+        "{held:?}"
+    );
     scope.primary.extend(m.elements.iter().map(|e| e.id));
     let mut region_op = op.clone().only_selected(scope);
     region_op.modes.secondary = CopyMode::Off;
@@ -445,8 +450,31 @@ fn 壁版と開口際スリットは支持四辺に対応させて複製する()
     m.put_wall_layout(layout);
     let mut scope = StoryScope::default();
     scope.walls.insert(WallPlateId(0));
+    let (frame_only, _) = placement()
+        .only_members(m.elements.iter().map(|e| e.id))
+        .copied_model(&m)
+        .unwrap();
+    let floor_only = StoryTransfer::new(
+        StoryId(2),
+        vec![StoryId(3)],
+        CopyModes {
+            slabs: CopyMode::Empty,
+            ..Default::default()
+        },
+    )
+    .only_selected(scope.clone())
+    .preview(&frame_only);
+    assert!(
+        !floor_only.changed() && floor_only.rejection.is_none(),
+        "{floor_only:?}"
+    );
     let held = placement().only_selected(scope.clone()).preview(&m);
-    assert!(!held.changed() && held.skipped == 1, "{held:?}");
+    assert!(
+        !held.changed()
+            && held.skipped == 1
+            && held.details.iter().any(|d| d.notice == CopyNotice::Held),
+        "{held:?}"
+    );
     scope.primary.extend(m.elements.iter().map(|e| e.id));
     let scoped = placement().only_selected(scope).preview(&m);
     assert_eq!(scoped.walls_created, 1, "{scoped:?}");
@@ -622,7 +650,8 @@ fn 一本材の両外端と直接指定を保ち一部だけの配置は保留�
         report
             .details
             .iter()
-            .any(|d| d.after.contains("強軸 全長・弱軸 直接 4300 mm")),
+            .any(|d| d.notice == CopyNotice::DirectBuckling
+                && d.after.contains("強軸 全長・弱軸 直接 4300 mm")),
         "{report:?}"
     );
     let mut stack = UndoStack::new();
@@ -681,7 +710,12 @@ fn 選択外と共有する断面は保留し全体変更と別符号を区別�
             })
     };
     let held = op(SharedSection::Hold).preview(&m);
-    assert!(!held.changed() && held.skipped == 1, "{held:?}");
+    assert!(
+        !held.changed()
+            && held.skipped == 1
+            && held.details.iter().any(|d| d.notice == CopyNotice::Held),
+        "{held:?}"
+    );
     assert!(held.details[0].reason.contains(&format!("#{}", c.0)));
     let (all, _) = op(SharedSection::All).copied_model(&m).unwrap();
     assert_eq!(all.sections[1].depth, 400.);
@@ -860,7 +894,12 @@ fn 平行の基準材がない組を保留し両材があれば上階の参照�
     let rule = LayoutRule::direction(&m, ids[0], ids[1], false, None, None).unwrap();
     m.layout_rules.push(rule);
     let held = placement().only_members([ids[1]]).preview(&m);
-    assert!(!held.changed() && held.skipped == 1, "{held:?}");
+    assert!(
+        !held.changed()
+            && held.skipped == 1
+            && held.details.iter().any(|d| d.notice == CopyNotice::Held),
+        "{held:?}"
+    );
     let (after, _) = placement().only_members(ids).copied_model(&m).unwrap();
     assert!(
         matches!(after.layout_rules[1],LayoutRule::Direction{reference,target,..} if reference.index()>=m.elements.len() && target.index()>=m.elements.len())

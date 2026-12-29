@@ -210,7 +210,8 @@ pub(super) fn copy(
                 format!("#{}", e.id.0),
                 "保留".into(),
                 "対応先なし・重複",
-            );
+            )
+            .notice = CopyNotice::Held;
             continue;
         };
         let target = &m.elements[id.index()];
@@ -227,7 +228,8 @@ pub(super) fn copy(
                 format!("#{}", e.id.0),
                 "保留".into(),
                 "部材種別・局所軸が不一致",
-            );
+            )
+            .notice = CopyNotice::Held;
             continue;
         }
         let reverse =
@@ -403,18 +405,21 @@ fn apply_sections(
                         old.display_name(),
                         "保留".into(),
                         &reason,
-                    );
+                    )
+                    .notice = CopyNotice::Held;
                     r.skipped += 1;
                     continue;
                 }
-                SharedSection::All => r.detail(
-                    to,
-                    elem,
-                    "共有断面",
-                    old.display_name(),
-                    "全体変更".into(),
-                    &reason,
-                ),
+                SharedSection::All => {
+                    r.detail(
+                        to,
+                        elem,
+                        "共有断面",
+                        old.display_name(),
+                        "全体変更".into(),
+                        &reason,
+                    );
+                }
                 SharedSection::Separate(symbol) => {
                     if symbol.trim().is_empty()
                         || m.sections

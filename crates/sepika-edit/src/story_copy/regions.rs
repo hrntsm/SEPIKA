@@ -6,7 +6,7 @@ struct Group {
     scope: StoryScope,
 }
 
-fn groups(before: &Model, selection: &StoryScope) -> Result<Vec<Group>, String> {
+fn groups(before: &Model, selection: &StoryScope) -> Result<(Vec<Group>, Vec<Group>), String> {
     let mut m = before.clone();
     sepika_core::region_rebuild::rebuild_floor_regions(&mut m);
     sepika_core::wall_region_rebuild::rebuild_wall_regions(&mut m);
@@ -69,6 +69,8 @@ fn groups(before: &Model, selection: &StoryScope) -> Result<Vec<Group>, String> 
             },
         });
     }
+    let floors = groups;
+    let mut groups = Vec::new();
     for region in &m.wall_regions {
         let secondary: HashSet<_> = region.posts.iter().map(|sm| sm.id).collect();
         let walls: HashSet<_> = region.wall_plate_ids.iter().copied().collect();
@@ -100,7 +102,7 @@ fn groups(before: &Model, selection: &StoryScope) -> Result<Vec<Group>, String> 
                 .into(),
         );
     }
-    Ok(groups)
+    Ok((floors, groups))
 }
 
 pub(super) fn transfer(
@@ -114,7 +116,7 @@ pub(super) fn transfer(
     if selection.floors.is_empty() && selection.walls.is_empty() && selection.secondary.is_empty() {
         return Ok(copy_into(before, m, cmd, CopyStoryReport::default()));
     }
-    let groups = groups(before, selection)?;
+    let (floors, walls) = groups(before, selection)?;
     let mut report = CopyStoryReport::default();
     if !selection.primary.is_empty() {
         let mut frame = cmd.clone().only_members(selection.primary.iter().copied());
@@ -125,19 +127,30 @@ pub(super) fn transfer(
             return Ok(report);
         }
     }
-    let mut op = cmd.clone();
-    if op.modes.secondary.once() || op.modes.slabs.once() || op.placement {
-        if !op.modes.secondary.once() {
-            op.modes.secondary = CopyMode::Empty;
+    for (groups, place) in [
+        (
+            floors,
+            cmd.placement || cmd.modes.secondary.once() || cmd.modes.slabs.once(),
+        ),
+        (walls, cmd.placement || cmd.modes.secondary.once()),
+    ] {
+        if groups.is_empty() {
+            continue;
         }
-        if !op.modes.slabs.once() {
-            op.modes.slabs = CopyMode::Empty;
+        let mut op = cmd.clone();
+        if place {
+            if !op.modes.secondary.once() {
+                op.modes.secondary = CopyMode::Empty;
+            }
+            if !op.modes.slabs.once() {
+                op.modes.slabs = CopyMode::Empty;
+            }
+            op.placement = true;
         }
-        op.placement = true;
-    }
-    for &to in &cmd.to {
-        op.to = vec![to];
-        apply_groups(m, &mut op, &groups, &mut report);
+        for &to in &cmd.to {
+            op.to = vec![to];
+            apply_groups(m, &mut op, &groups, &mut report);
+        }
     }
     Ok(report)
 }
@@ -164,7 +177,7 @@ fn apply_groups(
             || {
                 next.details[report.details.len()..]
                     .iter()
-                    .find(|d| d.after == "保留" || d.reason.contains("対応付けられません"))
+                    .find(|d| d.notice == CopyNotice::Held)
                     .map_or(
                         "支持関係・配置・断面を確認してください",
                         |d| d.reason.as_str(),
@@ -175,14 +188,16 @@ fn apply_groups(
     if let Some(reason) = reason {
         if let [group] = groups {
             report.skipped += 1;
-            report.detail(
-                to,
-                None,
-                &group.name,
-                "領域全体".into(),
-                "保留".into(),
-                reason,
-            );
+            report
+                .detail(
+                    to,
+                    None,
+                    &group.name,
+                    "領域全体".into(),
+                    "保留".into(),
+                    reason,
+                )
+                .notice = CopyNotice::Held;
         } else if !groups.is_empty() {
             drop(candidate);
             drop(next);

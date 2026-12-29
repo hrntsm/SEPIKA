@@ -8750,7 +8750,10 @@ fn story_transfer_holds_whole_load_group_and_only_mirror_can_remove_missing_inpu
     m.load_cases[0].member = vec![load(src, 1000.), load(src, 3800.), load(dst, 2200.)];
     let preview = op(CopyMode::Mirror).preview(&m);
     assert!(!preview.changed());
-    assert!(preview.details.iter().any(|d| d.reason.contains("保留")));
+    assert!(preview
+        .details
+        .iter()
+        .any(|d| d.notice == crate::CopyNotice::Held));
     m.load_cases[0].member.remove(1);
     assert!(!op(CopyMode::Empty).preview(&m).changed());
     assert!(stack.run(&mut m, Box::new(op(CopyMode::Update))));
@@ -8763,6 +8766,11 @@ fn story_transfer_holds_whole_load_group_and_only_mirror_can_remove_missing_inpu
     assert_eq!(m.load_cases[0].member.pop(), Some(load(dst, 2200.)));
     m.load_cases[0].member = vec![load(dst, 2200.)];
     assert!(!op(CopyMode::Update).preview(&m).changed());
+    let preview = op(CopyMode::Mirror).preview(&m);
+    assert!(preview
+        .details
+        .iter()
+        .any(|d| d.elem == Some(dst) && d.notice == crate::CopyNotice::Removal));
     assert!(stack.run(&mut m, Box::new(op(CopyMode::Mirror))));
     assert!(m.load_cases[0].member.is_empty());
     stack.undo(&mut m);

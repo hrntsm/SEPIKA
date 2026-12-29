@@ -130,8 +130,8 @@ pub mod edit {
     pub use sepika_edit::{
         AddCatalogSection, AddDamper, AddDamperDef, AddMaterial, AddMember, AddNode,
         AddSectionShape, AddStory, ApplySlabSpec, AssignSlabToFloorPlateRegion,
-        AssignWallPlateToRegion, CompositeCommand, CopyDetail, CopyMode, CopyModes, CopyStory,
-        CopyStoryReport, CopyTargets, DeleteCombination, DeleteMaterial, DeleteMember,
+        AssignWallPlateToRegion, CompositeCommand, CopyDetail, CopyMode, CopyModes, CopyNotice,
+        CopyStory, CopyStoryReport, CopyTargets, DeleteCombination, DeleteMaterial, DeleteMember,
         DeleteMemberLoad, DeleteNodalLoad, DeleteNode, DeleteSecondaryMember, DeleteSection,
         DeleteSlab, DeleteStory, DeleteWallPlate, DetectPlacementRegions,
         DuplicateSectionForMember, EditCatalogSection, EditCommand, EditGirderRun, EditLevels,

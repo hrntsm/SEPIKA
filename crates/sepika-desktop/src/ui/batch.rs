@@ -424,10 +424,9 @@ impl Controls<'_, '_> {
                                     .when(sh.editor.transfer.highlighted == Some(r), |l| {
                                         l.bg(rgb(c.mint))
                                     })
-                                    .when(
-                                        v.reason.contains("削除") || v.reason.contains("解除"),
-                                        |l| l.bg(rgb(PEACH)),
-                                    )
+                                    .when(v.notice == sepika_app::edit::CopyNotice::Removal, |l| {
+                                        l.bg(rgb(PEACH))
+                                    })
                                     .cursor_pointer()
                                     .hover(move |d| d.bg(rgb(c.mint)))
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {

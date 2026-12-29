@@ -120,7 +120,12 @@ pub(super) fn copy(
             "指定なし".into(),
             format!("強軸 {y}・弱軸 {z}"),
             "軸圧縮座屈長さ。全長は複製先で決定",
-        );
+        )
+        .notice = if target.buckling_mm.iter().any(Option::is_some) {
+            CopyNotice::DirectBuckling
+        } else {
+            CopyNotice::Normal
+        };
         m.girder_runs.push(target);
         r.relations_changed += 1;
     }

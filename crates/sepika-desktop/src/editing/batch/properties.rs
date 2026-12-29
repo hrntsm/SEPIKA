@@ -47,19 +47,17 @@ pub(super) fn edit(
     if old == raw {
         return Ok(old);
     }
-    ensure!(!standard(mat), "SEPIKA 標準の材料は変更できません");
     if col == 0 {
-        ensure!(
-            !material_presets().iter().any(|p| p.name == raw),
-            "標準材料の名前は使用できません"
-        );
         d.ops.push(Box::new(SetMaterialName {
             id,
             name: raw.into(),
         }));
         return Ok(raw.into());
     }
-    ensure!(old != "対象外", "指定書の基準強度は対象鉄筋のみです");
+    ensure!(
+        col < 5 || mat.supports_approved_rebar_input(),
+        "指定書の基準強度は対象鉄筋のみです"
+    );
     let field = match col {
         1 => MaterialField::Young,
         2 => MaterialField::Poisson,

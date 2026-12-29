@@ -245,7 +245,7 @@ impl Transfer {
         }
         let mut text = report.summary();
         for row in &report.details {
-            if row.item == "一本材" && row.after.contains("直接") {
+            if row.notice == CopyNotice::DirectBuckling {
                 text.push_str(&format!(
                     "　{} 一本材　{}",
                     s.project.level(row.story.index()),
@@ -926,19 +926,6 @@ impl Sheet {
             .map_err(anyhow::Error::msg)?;
         let candidate = preview.model;
         d.ops = preview.ops;
-        if self.page == Page::Properties {
-            for (old, new) in m
-                .materials
-                .iter()
-                .zip(&candidate.materials)
-                .filter(|(a, b)| a != b)
-            {
-                ImportMaterial(new.clone())
-                    .validate_update(&candidate)
-                    .map_err(anyhow::Error::msg)?;
-                ensure!(new.category == old.category, "材料種別を確認してください");
-            }
-        }
         if matches!(self.page, Page::Materials | Page::Rules) {
             for (old, new) in m.sections.iter().zip(&candidate.sections) {
                 for role in SectionMaterialRole::ALL {

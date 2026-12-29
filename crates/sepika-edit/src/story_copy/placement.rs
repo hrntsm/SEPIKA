@@ -6,7 +6,8 @@ use sepika_core::model::{
 
 fn hold(r: &mut CopyStoryReport, to: StoryId, label: &str, source: String, reason: &str) {
     r.skipped += 1;
-    r.detail(to, None, label, source, "保留".into(), reason);
+    r.detail(to, None, label, source, "保留".into(), reason)
+        .notice = CopyNotice::Held;
 }
 
 pub(super) fn build(

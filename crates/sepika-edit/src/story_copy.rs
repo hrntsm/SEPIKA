@@ -136,8 +136,17 @@ pub struct CopyStoryReport {
     pub rejection: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyNotice {
+    Normal,
+    Held,
+    Removal,
+    DirectBuckling,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CopyDetail {
+    pub notice: CopyNotice,
     /// 複製先の新設候補の頂点列 [mm]。面は末尾に始点を含む。
     pub points_mm: Vec<[f64; 3]>,
     pub story: StoryId,
@@ -146,6 +155,14 @@ pub struct CopyDetail {
     pub before: String,
     pub after: String,
     pub reason: String,
+}
+
+impl CopyDetail {
+    fn mark_removal_if(&mut self, removed: bool) {
+        if removed {
+            self.notice = CopyNotice::Removal;
+        }
+    }
 }
 
 impl CopyStoryReport {
@@ -157,8 +174,9 @@ impl CopyStoryReport {
         before: String,
         after: String,
         reason: &str,
-    ) {
+    ) -> &mut CopyDetail {
         self.details.push(CopyDetail {
+            notice: CopyNotice::Normal,
             points_mm: Vec::new(),
             story,
             elem,
@@ -167,6 +185,7 @@ impl CopyStoryReport {
             after,
             reason: reason.into(),
         });
+        self.details.last_mut().unwrap()
     }
     fn mark_new(&mut self, mut points: Vec<[f64; 3]>) {
         if points.len() > 2 {
@@ -1422,29 +1441,33 @@ fn copy_sections(
             };
             let previous = model.member_end_sections(elem);
             if current != next {
-                report.detail(
-                    to,
-                    Some(elem),
-                    "中央断面",
-                    name(current),
-                    name(next),
-                    if next.is_none() { "解除" } else { "割当" },
-                );
+                report
+                    .detail(
+                        to,
+                        Some(elem),
+                        "中央断面",
+                        name(current),
+                        name(next),
+                        if next.is_none() { "解除" } else { "割当" },
+                    )
+                    .mark_removal_if(next.is_none());
             }
             for (k, title) in ["i 端断面", "j 端断面"].into_iter().enumerate() {
                 if previous[k] != ends[k] {
-                    report.detail(
-                        to,
-                        Some(elem),
-                        title,
-                        name(previous[k]),
-                        name(ends[k]),
-                        if ends[k].is_none() {
-                            "解除"
-                        } else {
-                            "実端で対応"
-                        },
-                    );
+                    report
+                        .detail(
+                            to,
+                            Some(elem),
+                            title,
+                            name(previous[k]),
+                            name(ends[k]),
+                            if ends[k].is_none() {
+                                "解除"
+                            } else {
+                                "実端で対応"
+                            },
+                        )
+                        .mark_removal_if(ends[k].is_none());
                 }
             }
             count_section_change(current, next, report);
@@ -1504,14 +1527,16 @@ fn copy_sections(
         }
         if let Some(sl) = model.slabs.get_mut(sid.index()) {
             if sl.plate.section != next {
-                report.detail(
-                    to,
-                    None,
-                    &format!("床板 #{} 断面", sid.0),
-                    section_label(sl.plate.section),
-                    section_label(next),
-                    if next.is_none() { "解除" } else { "割当" },
-                );
+                report
+                    .detail(
+                        to,
+                        None,
+                        &format!("床板 #{} 断面", sid.0),
+                        section_label(sl.plate.section),
+                        section_label(next),
+                        if next.is_none() { "解除" } else { "割当" },
+                    )
+                    .mark_removal_if(next.is_none());
                 count_section_change(sl.plate.section, next, report);
                 sl.plate.section = next;
             }
@@ -1569,14 +1594,16 @@ fn copy_sections(
             continue;
         };
         if sm.section != next {
-            report.detail(
-                to,
-                None,
-                &format!("{} 断面", sm.name),
-                section_label(sm.section),
-                section_label(next),
-                if next.is_none() { "解除" } else { "割当" },
-            );
+            report
+                .detail(
+                    to,
+                    None,
+                    &format!("{} 断面", sm.name),
+                    section_label(sm.section),
+                    section_label(next),
+                    if next.is_none() { "解除" } else { "割当" },
+                )
+                .mark_removal_if(next.is_none());
             count_section_change(sm.section, next, report);
             sm.section = next;
         }
@@ -1777,14 +1804,16 @@ fn copy_regions(
             continue;
         }
         let Some(&region) = dst.get(&key) else {
-            report.detail(
-                to,
-                None,
-                "床板",
-                format!("床領域 #{}", r.id.0),
-                "保留".into(),
-                "対応する支持辺なし・重複",
-            );
+            report
+                .detail(
+                    to,
+                    None,
+                    "床板",
+                    format!("床領域 #{}", r.id.0),
+                    "保留".into(),
+                    "対応する支持辺なし・重複",
+                )
+                .notice = CopyNotice::Held;
             report.skipped += 1;
             continue;
         };
@@ -1835,14 +1864,16 @@ fn copy_regions(
             let slab = model.slabs[id.index()].clone();
             let Some(datum) = mapped_datum(model, ctx, &slab, cmd.from, to) else {
                 report.skipped += 1;
-                report.detail(
-                    to,
-                    None,
-                    &item,
-                    old.into(),
-                    old.into(),
-                    "基準梁を対応付けられません",
-                );
+                report
+                    .detail(
+                        to,
+                        None,
+                        &item,
+                        old.into(),
+                        old.into(),
+                        "基準梁を対応付けられません",
+                    )
+                    .notice = CopyNotice::Held;
                 continue;
             };
             if let Some(existing) = before.plate() {
@@ -1924,23 +1955,25 @@ fn copy_regions(
             } else {
                 report.slabs_updated += 1;
             }
-            report.detail(
-                to,
-                None,
-                &item,
-                old.into(),
-                if source.is_no_plate() {
-                    "版なし"
-                } else {
-                    "未設定"
-                }
-                .into(),
-                if delete {
-                    "床板を削除"
-                } else {
-                    "割当変更"
-                },
-            );
+            report
+                .detail(
+                    to,
+                    None,
+                    &item,
+                    old.into(),
+                    if source.is_no_plate() {
+                        "版なし"
+                    } else {
+                        "未設定"
+                    }
+                    .into(),
+                    if delete {
+                        "床板を削除"
+                    } else {
+                        "割当変更"
+                    },
+                )
+                .mark_removal_if(delete);
         }
     }
     created
@@ -2125,14 +2158,16 @@ fn copy_slab_loads(
                     if u.is_some() { "あり" } else { "なし" }
                 )
             };
-            report.detail(
-                to,
-                None,
-                &format!("床板 #{} 荷重", sid.0),
-                label(plate.loads.len(), plate.usage),
-                label(loads.len(), usage),
-                if removed { "削除・解除" } else { "更新" },
-            );
+            report
+                .detail(
+                    to,
+                    None,
+                    &format!("床板 #{} 荷重", sid.0),
+                    label(plate.loads.len(), plate.usage),
+                    label(loads.len(), usage),
+                    if removed { "削除・解除" } else { "更新" },
+                )
+                .mark_removal_if(removed);
         }
         plate.loads = loads;
         plate.usage = usage;
@@ -2191,7 +2226,9 @@ fn copy_secondary(
         src_keys.extend(targets.ambiguous);
         for sm in model.beams().chain(model.posts()) {
             if should_delete_copied_secondary(model, ctx, to, dz, sm, &src_keys) {
-                report.detail(to, None, "二次部材", sm.name.clone(), "なし".into(), "削除");
+                report
+                    .detail(to, None, "二次部材", sm.name.clone(), "なし".into(), "削除")
+                    .notice = CopyNotice::Removal;
             }
         }
         let before = secondary_count(model);
@@ -2331,14 +2368,16 @@ fn copy_secondary(
         }
         let (id, ends) = if let Some(supports) = &supports {
             let Some(ends) = supports.ends(sm.ends, &mut sm.post_distances) else {
-                report.detail(
-                    to,
-                    None,
-                    "二次部材",
-                    sm.name.clone(),
-                    "保留".into(),
-                    "対応する支持材なし・重複",
-                );
+                report
+                    .detail(
+                        to,
+                        None,
+                        "二次部材",
+                        sm.name.clone(),
+                        "保留".into(),
+                        "対応する支持材なし・重複",
+                    )
+                    .notice = CopyNotice::Held;
                 report.skipped += 1;
                 continue;
             };
@@ -2467,14 +2506,16 @@ fn copy_case_loads(
                 || e.local_axis != dst_elem.local_axis
             {
                 if cmd.includes(e.id) {
-                    report.detail(
-                        to,
-                        Some(dst),
-                        "部材荷重",
-                        "".into(),
-                        "保留".into(),
-                        "端順・局所軸・種別を確認",
-                    );
+                    report
+                        .detail(
+                            to,
+                            Some(dst),
+                            "部材荷重",
+                            "".into(),
+                            "保留".into(),
+                            "端順・局所軸・種別を確認",
+                        )
+                        .notice = CopyNotice::Held;
                     report.skipped += 1;
                 }
                 return None;
@@ -2507,14 +2548,16 @@ fn copy_case_loads(
                 && ctx.stories.get(nl.node.index()) == Some(&Some(cmd.from))
             {
                 report.skipped += 1;
-                report.detail(
-                    to,
-                    None,
-                    &format!("{} 節点 #{}", lc.name, nl.node.0),
-                    "節点荷重".into(),
-                    "保留".into(),
-                    "対応節点なし・重複",
-                );
+                report
+                    .detail(
+                        to,
+                        None,
+                        &format!("{} 節点 #{}", lc.name, nl.node.0),
+                        "節点荷重".into(),
+                        "保留".into(),
+                        "対応節点なし・重複",
+                    )
+                    .notice = CopyNotice::Held;
             }
         }
         let mut add_member = Vec::new();
@@ -2573,18 +2616,20 @@ fn copy_case_loads(
                 (_, 0, _) => (true, "追加"),
                 _ => (true, "置換"),
             };
-            report.detail(
-                to,
-                target,
-                &format!("{case} {label}"),
-                format!("{before}件"),
-                if change {
-                    format!("{after}件")
-                } else {
-                    "維持".into()
-                },
-                reason,
-            );
+            report
+                .detail(
+                    to,
+                    target,
+                    &format!("{case} {label}"),
+                    format!("{before}件"),
+                    if change {
+                        format!("{after}件")
+                    } else {
+                        "維持".into()
+                    },
+                    reason,
+                )
+                .mark_removal_if(change && after == 0);
             if change {
                 report.loads_removed += before;
                 report.loads_copied += after;
@@ -2614,14 +2659,16 @@ fn copy_case_loads(
         );
         for id in blocked {
             if !cmd.legacy {
-                report.detail(
-                    to,
-                    Some(id),
-                    &format!("{case} 部材荷重"),
-                    "既存".into(),
-                    "維持".into(),
-                    "載荷範囲・参照先不適合、同じ組を保留",
-                );
+                report
+                    .detail(
+                        to,
+                        Some(id),
+                        &format!("{case} 部材荷重"),
+                        "既存".into(),
+                        "維持".into(),
+                        "載荷範囲・参照先不適合、同じ組を保留",
+                    )
+                    .notice = CopyNotice::Held;
             }
         }
     }

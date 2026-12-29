@@ -156,3 +156,38 @@ fn csv_io_preserves_report_bytes_and_reports_failed_operations_without_starting_
         .unwrap()
         .starts_with("レポート保存エラー"));
 }
+
+#[test]
+fn 材料表の標準保護と物性検査は画面を通さず適用される() {
+    use sepika_app::edit::{MaterialField, SetMaterialField, SetMaterialName};
+    let mut m = portal_frame();
+    let id = m.materials[0].id;
+    m.materials[0].name = "SN400".into();
+    let mut app = App::default();
+    assert!(app.load_model(m.clone()));
+    let rename = |app: &App, name: &str| {
+        app.preview_table_edits(
+            vec![Box::new(SetMaterialName {
+                id,
+                name: name.into(),
+            })],
+            false,
+        )
+    };
+    assert!(rename(&app, "別名").is_err());
+    m.materials[0].name = "試験用鋼材".into();
+    assert!(app.load_model(m));
+    assert!(rename(&app, "SN490").is_err());
+    assert!(rename(&app, "変更後").is_ok());
+    assert!(app
+        .preview_table_edits(
+            vec![Box::new(SetMaterialField {
+                id,
+                field: MaterialField::Poisson,
+                value: Some(0.5)
+            })],
+            false
+        )
+        .is_err());
+    assert_eq!(app.core.model.materials[0].name, "試験用鋼材");
+}
