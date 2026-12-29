@@ -24,12 +24,6 @@ pub(crate) fn boundary_coords(model: &Model, slab: &Slab) -> Option<Vec<[f64; 3]
     Some(coords)
 }
 
-/// 矩形床の支持材の内面間距離 [mm]。境界頂点 0→1、0→3 の順。
-/// 単一の支持面を定められない場合は理由を返す。
-pub fn slab_clear_spans_mm(model: &Model, slab: &Slab) -> Result<[f64; 2], String> {
-    slab_design_spans_mm(model, slab, sepika_core::model::SlabSpanBasis::Clear)
-}
-
 /// 矩形床の梁芯間または内法 [mm] を境界頂点 0→1、0→3 の順で返す。
 /// どちらも支持材の配置と正の内法を確認できる場合に限る。
 pub fn slab_design_spans_mm(

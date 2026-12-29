@@ -39,8 +39,7 @@ pub use beam_design::{
 pub(crate) use fem::fem_uniform;
 pub use fem::{fixed_end_moments, simple_beam_moment_at, simple_reactions};
 pub use geometry::{
-    point_in_slab_boundary, slab_clear_spans_mm, slab_design_spans_mm, slab_dimensions,
-    slab_dimensions_of,
+    point_in_slab_boundary, slab_design_spans_mm, slab_dimensions, slab_dimensions_of,
 };
 pub use polygon::{
     integrate_polygon, PolygonDistribution, PolygonDistributionError, PolygonIntegrationOptions,

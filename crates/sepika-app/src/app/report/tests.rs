@@ -3053,9 +3053,9 @@ fn reinforced_example() -> App {
 
 #[test]
 fn 床配筋の内法は支持材の偏心と回転に追随し離れた支持材を拒む() {
-    use sepika_core::model::SlabSpanBasis::BeamCenter;
+    use sepika_core::model::SlabSpanBasis::{BeamCenter, Clear};
     use sepika_core::model::SupportMemberId;
-    use sepika_load::floor::{slab_clear_spans_mm, slab_design_spans_mm};
+    use sepika_load::floor::slab_design_spans_mm;
     let mut model = three_story_frame().core.model.clone();
     let slab = model.slabs[0].clone();
     let p = model.resolved_slab_placement(slab.id).unwrap();
@@ -3068,7 +3068,10 @@ fn 床配筋の内法は支持材の偏心と回転に追随し離れた支持�
         slab_design_spans_mm(&model, &slab, BeamCenter).unwrap(),
         [5950., 6000.]
     );
-    assert_eq!(slab_clear_spans_mm(&model, &slab).unwrap(), [5750., 5800.]);
+    assert_eq!(
+        slab_design_spans_mm(&model, &slab, Clear).unwrap(),
+        [5750., 5800.]
+    );
     let rotate = |[x, y, z]: [f64; 3]| [0.6 * x - 0.8 * y, 0.8 * x + 0.6 * y, z];
     for n in &mut model.nodes {
         n.coord = rotate(n.coord);
@@ -3076,11 +3079,11 @@ fn 床配筋の内法は支持材の偏心と回転に追随し離れた支持�
     for e in &mut model.elements {
         e.end_offsets_mm = e.end_offsets_mm.map(rotate);
     }
-    let [x, y] = slab_clear_spans_mm(&model, &slab).unwrap();
+    let [x, y] = slab_design_spans_mm(&model, &slab, Clear).unwrap();
     assert!((x - 5750.).abs() < 1e-6 && (y - 5800.).abs() < 1e-6);
     model.elements[id.index()].end_offsets_mm = [[0., 0., -1000.]; 2];
     assert!(slab_design_spans_mm(&model, &slab, BeamCenter).is_err());
-    assert!(slab_clear_spans_mm(&model, &slab).is_err());
+    assert!(slab_design_spans_mm(&model, &slab, Clear).is_err());
 }
 
 #[test]
