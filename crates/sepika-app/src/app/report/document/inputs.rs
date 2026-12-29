@@ -551,6 +551,28 @@ impl Report<'_> {
         }
         if self
             .model
+            .slabs
+            .iter()
+            .any(|s| s.plate.fixed_reinforcement.is_some())
+        {
+            let t = c.table(
+                "床配筋の指定（周辺固定・等分布荷重）",
+                &["床板", "位置", "配筋"],
+            );
+            for s in &self.model.slabs {
+                if let Some(layout) = s.plate.fixed_reinforcement {
+                    for (name, bars) in sepika_core::model::FixedSlabReinforcement::POSITIONS
+                        .into_iter()
+                        .zip(layout.bars)
+                    {
+                        t.row(cells![s.id.0, name, bars.to_string()])
+                            .link(format!("slab-input-{}", s.id.0));
+                    }
+                }
+            }
+        }
+        if self
+            .model
             .stories
             .iter()
             .any(|s| s.standard_floor_load.is_some())

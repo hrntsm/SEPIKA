@@ -152,7 +152,7 @@ pub fn floor_design_checks(model: &Model) -> Result<FloorDesignChecks, String> {
                 None => lx.min(ly),
             };
             if span > 1e-9 {
-                let r = super::design_slab_oneway(
+                let mut r = super::design_slab_oneway(
                     span,
                     w,
                     8.0,
@@ -161,6 +161,29 @@ pub fn floor_design_checks(model: &Model) -> Result<FloorDesignChecks, String> {
                     super::REBAR_FT_LONG_SD295,
                     super::SLAB_J_RATIO,
                 );
+                if let Some(layout) = slab.plate.fixed_reinforcement {
+                    r.flexure = if slab.one_way().is_some()
+                        || slab.method() == sepika_core::model::DistributionMethod::OneWay
+                    {
+                        Err("一方向伝達の床は周辺固定の照合対象外です".into())
+                    } else {
+                        model
+                            .slab_plate_material(slab)
+                            .filter(|m| {
+                                m.category == sepika_core::model::MaterialCategory::Concrete
+                                    && m.density.is_finite()
+                                    && m.density >= 0.
+                            })
+                            .ok_or_else(|| {
+                                "床板のコンクリート材料と密度を確認してください".to_owned()
+                            })
+                            .and_then(|_| sepika_load::floor::slab_clear_spans_mm(model, slab))
+                            .and_then(|spans| {
+                                super::FixedSlabCheck::calculate(spans, thickness, w, layout)
+                            })
+                            .map(Box::new)
+                    };
+                }
                 slab_checks.push((slab.id, r));
             }
         }

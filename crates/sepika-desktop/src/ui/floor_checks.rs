@@ -53,15 +53,50 @@ pub(super) fn records(project: &Project, m: &Member, c: Colors) -> Div {
         } else {
             "未算定".into()
         };
+        area = area.child(bold("床配筋　周辺固定・長期曲げの略算"));
+        match &r.flexure {
+            Err(reason) => area = area.child(div().child(format!("未検定　{reason}"))),
+            Ok(f) => {
+                let [x, y] = f.clear_spans_mm;
+                area = area.child(div().child(format!("内法 X {x:.1} / Y {y:.1} mm")));
+                for (name, v) in sepika_app::model::FixedSlabReinforcement::POSITIONS
+                    .into_iter()
+                    .zip(&f.checks)
+                {
+                    let status = if v.ok {
+                        "許容値以下"
+                    } else {
+                        "許容値超過"
+                    };
+                    area = area
+                        .child(
+                            bold(format!("{name}　比 {}　{status}", ratio_value(v.ratio)))
+                                .when(!v.ok, |d| d.text_color(rgb(HOT))),
+                        )
+                        .child(div().child(format!(
+                            "M {:.3} kN·m/m　d {:.1} mm",
+                            moment_kn_m_per_m(v.moment_nmm_per_mm),
+                            v.depth_mm
+                        )))
+                        .child(div().child(format!(
+                            "{}　必要 {:.1} / 指定 {:.1} mm²/m",
+                            v.bars, v.required_mm2_per_m, v.provided_mm2_per_m
+                        )));
+                }
+            }
+        }
         return area
-            .child(div().child("床板　長期略算・一方向版"))
-            .child(div().child(format!("短辺 {:.1} mm　厚さ {:.1} mm", r.span, r.thickness)))
+            .child(div().child("参考　長期略算・一方向版"))
+            .child(div().child(format!(
+                "スパン {:.1} mm　厚さ {:.1} mm",
+                r.span, r.thickness
+            )))
             .child(div().child(format!(
                 "設計曲げ {:.3} kN·m/m",
                 moment_kn_m_per_m(r.moment)
             )))
             .child(div().child(format!("必要鉄筋量 {steel}")))
-            .child("配筋の合否・短期は対象外");
+            .child("一方向版は必要量のみ。短期は対象外");
     }
     let Some(SupportMemberId::Secondary(member)) = m.support else {
         return area.child("二次部材検定の対象外");

@@ -148,6 +148,7 @@ pub fn beam_with_recorded_continuous_slab_rebar() -> Model {
             id,
             plate: SlabPlate {
                 section: Some(section_id),
+                fixed_reinforcement: None,
                 top_reinforcement: Some(SlabTopReinforcement {
                     monolithic_pour: "2F-A".into(),
                     straight_bars: Vec::new(),

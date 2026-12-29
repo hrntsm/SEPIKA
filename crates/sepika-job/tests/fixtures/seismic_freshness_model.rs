@@ -221,6 +221,7 @@ pub fn two_storeys_with_weightless_steel_girders() -> Model {
         let slab_id = model.add_enclosed_slab_from_nodes(
             &[a, b, far[1], far[0]],
             SlabPlate {
+                fixed_reinforcement: None,
                 top_reinforcement: None,
                 section: Some(SectionId(2)),
                 loads: Vec::new(),

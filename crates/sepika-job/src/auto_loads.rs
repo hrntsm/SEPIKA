@@ -920,6 +920,7 @@ mod tests {
         let slab_id = model.add_enclosed_slab_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
             SlabPlate {
+                fixed_reinforcement: None,
                 top_reinforcement: None,
                 section: None,
                 loads: vec![AreaLoad {
@@ -1496,6 +1497,7 @@ mod cascade_tests {
             mk_beam(3, 3, 0),
         ];
         let plate = SlabPlate {
+            fixed_reinforcement: None,
             top_reinforcement: None,
             section: None,
             loads: vec![AreaLoad {

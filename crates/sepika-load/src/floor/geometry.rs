@@ -24,6 +24,62 @@ pub(crate) fn boundary_coords(model: &Model, slab: &Slab) -> Option<Vec<[f64; 3]
     Some(coords)
 }
 
+/// 矩形床の支持材の内面間距離 [mm]。境界頂点 0→1、0→3 の順。
+/// 単一の支持面を定められない場合は理由を返す。
+pub fn slab_clear_spans_mm(model: &Model, slab: &Slab) -> Result<[f64; 2], String> {
+    use sepika_core::geom::{vec3, MEMBER_AXIS_TOL_MM as TOL};
+    use sepika_core::model::SupportMemberId;
+    let p = model.resolved_slab_placement(slab.id)?;
+    let pts = &p.top_boundary;
+    slab_dimensions_of(pts).ok_or("四辺のある矩形床に限ります")?;
+    let axis = |i| vec3::unit_from(pts[0], pts[i]).ok_or("床板の方向が不明です");
+    let axes = [axis(1)?, axis(3)?];
+    let mut faces = [[0.; 2]; 2];
+    let mut extents = [[[0.; 2]; 2]; 2];
+    for (k, edges) in [[3, 1], [0, 2]].into_iter().enumerate() {
+        for (side, edge) in edges.into_iter().enumerate() {
+            let support = p.support_boundary[edge].support;
+            if let SupportMemberId::Primary(id) = support {
+                let section = model.element(id).and_then(|e| e.section);
+                if model
+                    .member_end_sections(id)
+                    .into_iter()
+                    .flatten()
+                    .any(|s| Some(s) != section)
+                {
+                    return Err("端部別断面の支持面は未対応です".into());
+                }
+            }
+            let (beam, _) = model.slab_contact_placement(support)?;
+            let [a, b] = beam.actual_ends;
+            let normal = axes[k];
+            if (a[2] - b[2]).abs() > TOL || vec3::dot(vec3::sub(b, a), normal).abs() > TOL {
+                return Err("支持材が水平でないか、床板の辺と平行ではありません".into());
+            }
+            let [bottom, top] = beam.section_projection_range_mm([0., 0., 1.])?;
+            if a[2] + top < p.bottom_z_mm - TOL || a[2] + bottom > p.top_z_mm + TOL {
+                return Err("支持材と床板が高さ方向に離れています".into());
+            }
+            let range = beam.section_projection_range_mm(normal)?;
+            if range[1] - range[0] <= TOL {
+                return Err("支持材の幅を特定できません".into());
+            }
+            faces[k][side] = vec3::dot(vec3::sub(a, pts[0]), normal) + range[1 - side];
+            let [u, v] = [a, b].map(|q| vec3::dot(vec3::sub(q, pts[0]), axes[1 - k]));
+            extents[1 - k][side] = [u.min(v), u.max(v)];
+        }
+    }
+    for ([lo, hi], sides) in faces.into_iter().zip(extents) {
+        if !(hi - lo).is_finite()
+            || hi - lo <= TOL
+            || sides.iter().any(|[a, b]| *a > lo + TOL || *b < hi - TOL)
+        {
+            return Err("正の内法または支持材の有効範囲を確認できません".into());
+        }
+    }
+    Ok(faces.map(|[lo, hi]| hi - lo))
+}
+
 /// 2 点間の距離 [mm]。算定の情報源は `sepika-core` に置く。
 pub(crate) use sepika_core::geom::vec3::dist as dist3;
 

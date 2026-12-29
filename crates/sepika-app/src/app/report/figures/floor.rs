@@ -29,9 +29,9 @@ impl Report<'_> {
                 "slab-plan",
                 i + 1,
                 c,
-                format!("床板の必要鉄筋量　{}", v.name),
+                format!("床配筋の検定比と参考必要量　{}", v.name),
                 &source.snapshot_id,
-                "S 床板ID　必要鉄筋量（mm²/m）　— 算定記録なし　配筋との比較は含みません。",
+                "S 床板ID　端部上／中央下　○ 基準内　× 超過　未検定時は一方向版の必要量（mm²/m）",
             );
             for (j, (id, s)) in checks.slabs.iter().enumerate() {
                 let Some(coords) = model
@@ -47,6 +47,56 @@ impl Report<'_> {
                 let mut pts: Vec<_> = coords.into_iter().map(|p| [p[0], p[1]]).collect();
                 let p = frames::center(&pts);
                 pts.push(pts[0]);
+                if let Ok(flex) = &s.flexure {
+                    let target = |n: usize| Some(format!("floor-slab-{j}-bar-{n}"));
+                    let (k, max) = flex.governing();
+                    let (ink, mark) = style(Some(max.ok));
+                    let label = format!("S{} {mark}", id.0);
+                    let names = sepika_core::model::FixedSlabReinforcement::POSITIONS;
+                    f.shapes
+                        .push(Shape::Path(pts.clone(), Ink::Slab, Some(f.items.len())));
+                    f.item(
+                        Some(p),
+                        ink,
+                        label.clone(),
+                        format!(
+                            "床板 #{}　最大 {} {}",
+                            id.0,
+                            names[k],
+                            display::ratio(max.ratio)
+                        ),
+                        target(k),
+                    );
+                    f.caption([0.; 2], vec![label]);
+                    for (n, check) in flex.checks.iter().enumerate() {
+                        let point = if let Some(edge) =
+                            [Some(3), None, Some(1), Some(0), None, Some(2)][n]
+                        {
+                            std::array::from_fn(|a| {
+                                0.2 * p[a] + 0.4 * (pts[edge][a] + pts[edge + 1][a])
+                            })
+                        } else {
+                            p
+                        };
+                        let offset = match n {
+                            1 => -24.,
+                            4 => 24.,
+                            _ => 0.,
+                        };
+                        let (ink, mark) = style(Some(check.ok));
+                        let text = format!("{} {mark} {}", names[n], display::ratio(check.ratio));
+                        f.item(
+                            Some(point),
+                            ink,
+                            text.clone(),
+                            format!("床板 #{}　{text}　{}", id.0, check.bars),
+                            target(n),
+                        );
+                        f.caption([0., offset], vec![text]);
+                    }
+                    slabs[j] = true;
+                    continue;
+                }
                 f.shapes
                     .push(Shape::Path(pts, Ink::Slab, Some(f.items.len())));
                 let value = s
@@ -66,7 +116,10 @@ impl Report<'_> {
                     ),
                     Some(format!("floor-slab-{j}")),
                 );
-                f.caption([0.; 2], vec![label, value]);
+                f.caption(
+                    [0.; 2],
+                    vec![format!("{label} 未検定"), format!("参考 {value}")],
+                );
                 slabs[j] = true;
             }
             if !f.items.is_empty() {
