@@ -7,14 +7,37 @@ use sepika_core::{
     ids::{NodeId, StoryId},
     model::{LoadSource, Model},
 };
+use sepika_design_jp::secondary::story_metrics::{story_drifts_from_displacements, DriftRecord};
 use sepika_solver::statics::analysis::{standard_seismic_cases, SeismicForceResultant};
+use sepika_solver::statics::{analysis::SeismicDir, linear::segments::SegmentSolver};
 use std::collections::BTreeMap;
+
+/// 下層から順に、加力方向の符号付き層せん断力 [N] と同じ層の最大層間変位を保持する。
+#[derive(Debug)]
+pub struct LayerResponse {
+    pub shear_n: f64,
+    pub record: DriftRecord,
+}
+
+type DirectionResponse = Result<Vec<LayerResponse>, String>;
 
 /// 標準地震力の生成時に採用した分布と、同じ下層順の載荷床。
 #[derive(Debug)]
 pub struct PreparedSeismic {
     pub table: PrepSeismic,
     pub floors: Vec<SeismicFloor>,
+    responses: Option<[DirectionResponse; 2]>,
+}
+
+impl PreparedSeismic {
+    /// 準備だけなら None。求解失敗は方向ごとに区別する。
+    pub fn response(&self, dir: SeismicDir) -> Option<Result<&[LayerResponse], &str>> {
+        self.responses.as_ref().map(|r| {
+            r[usize::from(dir == SeismicDir::Y)]
+                .as_deref()
+                .map_err(String::as_str)
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -33,6 +56,7 @@ pub(super) fn collect(
     model: &Model,
     settings: &AnalysisSettings,
     data: GeneratedSeismic,
+    solver: Option<&mut SegmentSolver>,
 ) -> Result<PreparedSeismic, String> {
     let [ex, ey] = standard_seismic_cases(model)?.ok_or("標準 EX・EY の載荷先がありません")?;
     let mut loads = BTreeMap::<_, Vec<_>>::new();
@@ -72,7 +96,28 @@ pub(super) fn collect(
     if !loads.is_empty() {
         return Err("所属不明の地震力があります".into());
     }
+    let responses = solver.map(|solver| {
+        [ex, ey].map(|case| {
+            let solved = solver.story_response(case.id).map_err(|e| e.to_string())?;
+            let records = story_drifts_from_displacements(model, solved.dir, solved.disp);
+            if records.len() != floors.len()
+                || solved.shear_n.len() != floors.len()
+                || records
+                    .iter()
+                    .zip(&data.distribution.layers)
+                    .any(|(r, l)| r.bottom != l.bottom || r.top != l.top)
+            {
+                return Err("層応答と標準地震力の上下階が一致しません".into());
+            }
+            Ok(records
+                .into_iter()
+                .zip(solved.shear_n)
+                .map(|(record, &shear_n)| LayerResponse { shear_n, record })
+                .collect())
+        })
+    });
     Ok(PreparedSeismic {
+        responses,
         table: seismic_table(settings, data.period_s, data.distribution),
         floors,
     })

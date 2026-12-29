@@ -2,10 +2,11 @@ use super::*;
 use sepika_app::analysis::SeismicDir;
 mod conditions;
 pub(super) use conditions::Change;
+mod response;
 mod seismic;
 use seismic::Page;
 mod weights;
-use sepika_app::app::frame_review::{Correction, Finding, FrameReview, Stage};
+use sepika_app::app::frame_review::{Correction, Finding, FrameReview, ReviewMode, Stage};
 use std::collections::BTreeSet;
 use weights::WeightView;
 
@@ -20,6 +21,7 @@ pub(super) enum Cmd {
     Fix(usize),
     Batch,
     Seismic(Option<SeismicDir>),
+    Response,
     Conditions,
     Change(Change),
     Page(Page),
@@ -31,6 +33,9 @@ pub(super) fn parse_command(raw: &str) -> Option<Cmd> {
     let op = words.next()?.to_lowercase();
     if matches!(op.as_str(), "seismic" | "地震力条件") {
         return words.next().is_none().then_some(Cmd::Conditions);
+    }
+    if matches!(op.as_str(), "response" | "層応答") {
+        return words.next().is_none().then_some(Cmd::Response);
     }
     let mm = words.next().unwrap_or("1").parse::<f64>().ok()?;
     if !mm.is_finite() || mm <= 0. || words.next().is_some() {
@@ -76,6 +81,10 @@ impl Panel {
                 .then_some(i)
             })
             .collect();
+    }
+
+    pub(super) fn show_response(&self) -> bool {
+        self.page == Page::Response
     }
 
     pub(super) fn marker(&self, s: &State, view: View) -> Option<[f64; 3]> {
@@ -130,12 +139,22 @@ impl Shell {
             return;
         }
         let revision = crate::editing::batch::revision(s);
-        let work = s
-            .project
-            .session
-            .frame_review_task(scope, mm, matches!(cmd, Cmd::Prepare(_)));
+        let solving = cmd == Cmd::Response;
+        let mode = match cmd {
+            Cmd::Prepare(_) => ReviewMode::Prepare,
+            Cmd::Response => ReviewMode::StoryResponse,
+            _ => ReviewMode::Inspect,
+        };
+        let work = s.project.session.review_task(scope, mm, mode);
         self.loading = true;
-        self.log("モデルの接続を確認中…".into());
+        self.log(
+            if solving {
+                "標準 EX・EY の層応答を計算中…"
+            } else {
+                "モデルの接続を確認中…"
+            }
+            .into(),
+        );
         let task = cx.background_executor().spawn(async move { work() });
         cx.spawn(async move |this, cx| {
             let report = task.await;
@@ -149,7 +168,8 @@ impl Shell {
                     let prep = match &report.prepared {
                         Some(Ok(frame)) => {
                             let (n, k) = frame.mesh_counts();
-                            format!("準備完了　{n} 節点・{k} 区間（未求解）")
+                            let note = if solving { "" } else { "（未求解）" };
+                            format!("準備完了　{n} 節点・{k} 区間{note}")
                         }
                         Some(Err(_)) => "準備計算停止".into(),
                         None => format!(
@@ -180,7 +200,9 @@ impl Shell {
                         match result {
                             Ok(current) => {
                                 shell.review.before = before.filter(|old| old.matches(current));
-                                if shell.review.before.is_some() {
+                                if solving {
+                                    shell.review.page = Page::Response;
+                                } else if shell.review.before.is_some() {
                                     shell.review.page = Page::Compare;
                                 }
                             }
@@ -214,6 +236,21 @@ impl Shell {
         cx.notify();
         if let Cmd::All(mm) | Cmd::Selected(mm) | Cmd::Prepare(mm) = cmd {
             self.start_review(cmd, mm, None, cx);
+            return;
+        }
+        if cmd == Cmd::Response {
+            let report = self.state.project.review.as_ref();
+            let dir = self.review.seismic.unwrap_or(SeismicDir::X);
+            let data = report.and_then(|r| r.seismic.as_ref()?.as_ref().ok());
+            if data.and_then(|d| d.response(dir)).is_some() {
+                self.review.page = Page::Response;
+                self.state.dock = Dock::Review;
+                self.review_action(Cmd::Seismic(Some(dir)), cx);
+            } else {
+                let mm = report.map_or(1., |r| r.search_mm);
+                let before = data.and_then(|_| self.review.before.take());
+                self.start_review(cmd, mm, Some((dir, before)), cx);
+            }
             return;
         }
         if cmd == Cmd::Conditions {
@@ -252,10 +289,19 @@ impl Shell {
                     .or_else(|| data.floors.first());
                 if let Some(floor) = current {
                     let level = floor.top.index();
+                    let hint = if self.review.show_response() {
+                        match data.response(dir) {
+                            Some(Ok(_)) => {
+                                "層を選ぶと最大層間変位の位置を伏図に表示します".to_owned()
+                            }
+                            Some(Err(reason)) => format!("層応答を算定できません　{reason}"),
+                            None => "層応答　未計算".to_owned(),
+                        }
+                    } else {
+                        "層を選ぶと上端床の載荷先を伏図に表示します".to_owned()
+                    };
                     self.view_seismic_floor(level, cx);
-                    self.log(format!(
-                        "標準 E{dir:?}　層を選ぶと上端床の載荷先を伏図に表示します"
-                    ));
+                    self.log(format!("標準 E{dir:?}　{hint}"));
                 }
             }
             if dir.is_none() {
@@ -524,6 +570,9 @@ mod tests {
 
     #[test]
     fn 診断コマンドの探索距離は正の有限値だけを受け付ける() {
+        assert!(parse_command("response") == Some(Cmd::Response));
+        assert!(parse_command("層応答") == Some(Cmd::Response));
+        assert!(parse_command("response 5").is_none());
         assert!(parse_command("準備計算") == Some(Cmd::Prepare(1.)));
         assert!(parse_command("inspect 4") == Some(Cmd::All(4.)));
         assert!(parse_command("inspectsel 0.5") == Some(Cmd::Selected(0.5)));

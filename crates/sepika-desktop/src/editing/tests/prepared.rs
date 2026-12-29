@@ -814,6 +814,94 @@ fn 地震力は上端床の採用重量と実際の載荷節点を示し方向�
 }
 
 #[test]
+fn 二層の応答を床外力の累計と柱の節点変位に照合し伏図を更新する() {
+    use sepika_app::{
+        analysis::SeismicDir,
+        app::frame_review::{ReviewMode, drift_target},
+    };
+    let mut s = State::default();
+    s.load(frame("9000 / 6000 / 3500,3500", 0).unwrap());
+    omit_plates(&mut s);
+    let ops = [1, 2].map(|i| {
+        Box::new(SetStoryWeight {
+            story: StoryId(i),
+            weight: Some(500_000.),
+        }) as Edit
+    });
+    s.project.commit(ops.into(), "階重量").unwrap();
+    let report = s
+        .project
+        .session
+        .review_task(None, 1., ReviewMode::StoryResponse)();
+    s.project.review = Some(report);
+    s.stage = 2;
+    s.layer = Layer::Prepared;
+    for (axis, dir) in [SeismicDir::X, SeismicDir::Y].into_iter().enumerate() {
+        let run = s.project.session.linear_preview_task(format!("E{dir:?}"))().unwrap();
+        let disp = &run.single.response.disp;
+        for level in [1, 2] {
+            s.set_level(level);
+            let data = seismic(&s);
+            let rows = data.response(dir).unwrap().unwrap();
+            let r = &rows[level - 1];
+            assert_eq!(r.record.top.index(), level);
+            let q_n = if level == 1 {
+                200_000.
+            } else {
+                data.table.rows[1].pi
+            };
+            assert!((r.shear_n - q_n).abs() < 1e-4, "{} / {}", r.shear_n, q_n);
+            let d = r.record.drift.as_ref().unwrap().as_ref().unwrap();
+            let Some((_, PreparedTarget::Member(id))) = drift_target(r) else {
+                panic!()
+            };
+            let m = s.project.model();
+            let col = &m.elements[id.index()];
+            let diff = |x, y, z| {
+                let node = m.nodes.iter().find(|n| n.coord == [x, y, z]).unwrap();
+                disp[node.id.index()][axis]
+            };
+            let delta = |x, y| {
+                let z = level as f64 * 3500.;
+                (diff(x, y, z) - diff(x, y, z - 3500.)).abs()
+            };
+            let expected = [
+                delta(0., 0.),
+                delta(9000., 0.),
+                delta(0., 6000.),
+                delta(9000., 6000.),
+            ]
+            .into_iter()
+            .fold(0., f64::max);
+            assert!((d.member.drift - expected).abs() < 1e-8 && expected > 0.);
+            assert!((d.angle - expected / 3500.).abs() < 1e-10);
+            let [x, y] = d.member.pos;
+            assert!(
+                col.nodes
+                    .iter()
+                    .any(|n| m.nodes[n.index()].coord == [x, y, level as f64 * 3500.])
+            );
+            let mut sheet = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+            sheet.highlight(&s);
+            let base = sheet.lines.len();
+            sheet.story_response(&s, dir);
+            assert!(sheet.lines.len() > base);
+            assert!(
+                sheet
+                    .notes
+                    .iter()
+                    .any(|n| n.name.starts_with(&format!("E{dir:?}　Δ")))
+            );
+            sheet.highlight(&s);
+            assert_eq!(sheet.lines.len(), base);
+            assert!(!sheet.notes.iter().any(|n| n.name.contains('Δ')));
+        }
+    }
+    s.project.history(false).unwrap();
+    assert!(s.project.review.is_none());
+}
+
+#[test]
 fn 剛床なしの階では層せん断力と上端床の水平外力を区別し四節点の負担を示す() {
     let mut s = State::default();
     s.load(frame("9000 / 6000 / 3500,3500", 0).unwrap());

@@ -12,6 +12,7 @@ pub(in crate::ui) enum Page {
     Layers,
     Destinations,
     Compare,
+    Response,
 }
 
 pub(super) struct Before {
@@ -191,6 +192,10 @@ impl Controls<'_, '_> {
                     page == Page::Compare,
                 ))
             });
+        top = top.child(button("層応答", Cmd::Response, page == Page::Response));
+        if page == Page::Response {
+            return self.response_rows(area.child(top), data, dir, current, h);
+        }
         let before = panel.before.as_ref().filter(|_| page == Page::Compare);
         if let Some(old) = before {
             top = top.child("Qi・Pi は kN　K は地下の水平震度");

@@ -293,7 +293,7 @@ fn preview(
 }
 
 mod seismic;
-pub use seismic::{PreparedSeismic, SeismicFloor};
+pub use seismic::{LayerResponse, PreparedSeismic, SeismicFloor};
 
 pub use sepika_load::story_gen::{StoryWeightBreakdown, WeightPair, WeightReceiver, WeightSource};
 
@@ -362,18 +362,34 @@ pub fn check_segments(
     inspection: &FrameInspection<'_>,
     settings: &AnalysisSettings,
 ) -> JobResult<CheckedSegments> {
+    review_segments(inspection, settings, false)
+}
+
+/// 標準 EX・EY を準備後に線形解析する。方向別の求解失敗は地震力の記録に残す。
+pub fn analyze_story_response(
+    inspection: &FrameInspection<'_>,
+    settings: &AnalysisSettings,
+) -> JobResult<CheckedSegments> {
+    review_segments(inspection, settings, true)
+}
+
+fn review_segments(
+    inspection: &FrameInspection<'_>,
+    settings: &AnalysisSettings,
+    solve: bool,
+) -> JobResult<CheckedSegments> {
     let input = inspection.linear_input().map_err(JobError::InvalidInput)?;
     input
         .validate_reference_ids()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     let (work, report) = prepare_checked_segments(input, settings, true)?;
-    let solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
+    let mut solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
+    let seismic = report
+        .generated_seismic
+        .and_then(|data| seismic::collect(&work, settings, data, solve.then_some(&mut solver)));
     let frame = solver
         .into_prepared_frame()
         .map_err(JobError::InvalidInput)?;
-    let seismic = report
-        .generated_seismic
-        .and_then(|data| seismic::collect(&work, settings, data));
     Ok(CheckedSegments {
         weights: report
             .story_weights
@@ -1150,6 +1166,55 @@ mod tests {
                 .find(|(x, _)| (x - x_mm).abs() < 1e-8)
                 .unwrap();
             six(*actual, *f, 1e-5);
+        }
+    }
+
+    #[test]
+    fn 層応答は分割前後で柱脚せん断力と柱頭変位を保ち変形角には階高を使う() {
+        use sepika_core::{ids::StoryId, model::Story};
+        use sepika_solver::statics::analysis::SeismicDir;
+        let mut m = cantilever();
+        m.nodes[0].coord = [0.; 3];
+        m.nodes[1].coord = [0., 0., 6000.];
+        m.elements[0].local_axis.ref_vector = [1., 0., 0.];
+        m.sections[m.elements[0].section.unwrap().index()].frame_use =
+            Some(sepika_core::model::FrameSectionUse::Column);
+        m.load_cases.clear();
+        m.stories = vec![
+            Story::new(StoryId(0), "1F".into(), Some(0.), Some(0.)),
+            Story::new(StoryId(1), "RF".into(), Some(6500.), Some(-500.)),
+        ];
+        m.stories[1].weight_override = Some(5000.);
+        let settings = AnalysisSettings::default();
+        let prep = check_segments(&m.inspect_frame(), &settings)
+            .unwrap()
+            .seismic
+            .unwrap();
+        assert!(prep.response(SeismicDir::X).is_none());
+        for split in [false, true] {
+            if split {
+                let id = cut(&mut m, 2000.);
+                m.nodes[id.index()].coord = [0., 0., 2000.];
+            }
+            let data = analyze_story_response(&m.inspect_frame(), &settings)
+                .unwrap()
+                .seismic
+                .unwrap();
+            for dir in [SeismicDir::X, SeismicDir::Y] {
+                let rows = data.response(dir).unwrap().unwrap();
+                assert_eq!(rows.len(), 1);
+                let r = &rows[0];
+                close(r.shear_n, 1000., 1e-6);
+                let d = r.record.drift.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(d.height_mm, 6500.);
+                // H-400×400×13×21 の曲げとせん断の合計。As は強軸 5200、弱軸 16800 mm²。
+                let (delta_mm, angle) = match dir {
+                    SeismicDir::X => (0.551954154, 0.000084916024),
+                    SeismicDir::Y => (1.572006390, 0.000241847137),
+                };
+                close(d.member.drift, delta_mm, 1e-8);
+                close(d.angle, angle, 1e-10);
+            }
         }
     }
 

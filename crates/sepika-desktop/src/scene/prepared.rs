@@ -114,6 +114,41 @@ impl Sheet {
         }
     }
 
+    pub(crate) fn story_response(&mut self, s: &State, dir: sepika_app::analysis::SeismicDir) {
+        if self.key.view != View::Plan || s.prepared().is_none() {
+            return;
+        }
+        let Some(Ok(data)) = s.project.review.as_ref().and_then(|r| r.seismic.as_ref()) else {
+            return;
+        };
+        let Some(Ok(rows)) = data.response(dir) else {
+            return;
+        };
+        let Some(d) = rows
+            .iter()
+            .find(|r| r.record.top.index() == self.key.level)
+            .and_then(|r| r.record.drift.as_ref().ok()?.as_ref())
+        else {
+            return;
+        };
+        let [x, y] = d.member.pos;
+        let p = [x, y, 0.];
+        self.marker(p, 11., WALL);
+        let [x, y] = self.map(p);
+        let delta_mm = d.member.drift;
+        let reading = if delta_mm > 0. && delta_mm < 0.00005 {
+            format!("{delta_mm:.3e}")
+        } else {
+            format!("{delta_mm:.4}")
+        };
+        self.note(
+            [x + 14., y + 10.],
+            format!("E{dir:?}　Δ {reading} mm"),
+            false,
+            None,
+        );
+    }
+
     pub(crate) fn seismic_loads(&mut self, s: &State, dir: sepika_app::analysis::SeismicDir) {
         use sepika_app::{analysis::SeismicDir, units::to_display::force_kn};
         let Some(frame) = s.prepared() else {

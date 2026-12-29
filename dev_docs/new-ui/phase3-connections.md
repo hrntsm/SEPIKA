@@ -173,6 +173,14 @@ X形の交差部では力の伝達が有効な場合に面内変位を解く。�
 - [条件入力](../../crates/sepika-desktop/src/ui/review/conditions.rs)は従来画面に合わせた入力範囲で仮編集し、適用時に[物件の解析設定](../../crates/sepika-app/src/app/references.rs)の対象 4 項目を変更する。建物モデルの編集履歴とは独立。変更時には準備結果・線形応答・検定比の表示を破棄する。
 - [再計算](../../crates/sepika-desktop/src/ui/review.rs)は通常の準備計算と同じ経路を使う。変更前の標準地震力を確認済みで、再計算後も同じ上端床が同順に並ぶ場合に[変更前後の表](../../crates/sepika-desktop/src/ui/review/seismic.rs)を開く。旧値は比較用の表示に限り、図への載荷と解析には再利用しない。
 
+## 層応答と最大位置
+
+[操作と対象](../../docs/guide/preparation/02_地震力_Ai分布.md#新画面で層応答を確認する)・[検証](../v_and_v/階別重量と設計地震力.md#新画面の層応答)
+
+- 「解析」の「層応答」から標準 EX・EY を求解する。通常の準備計算は従来どおり未求解。[準備結果の管理](../../crates/sepika-app/src/app/frame_review.rs)で入力の変更時に両方向の結果を失効させる。
+- [区間モデルの単独ケース](../../crates/sepika-solver/src/statics/linear/segments.rs)から層せん断力と節点変位を取得する。[既存の層間変形角の算定](../../crates/sepika-design-jp/src/secondary/story_metrics.rs)には元の柱と耐震壁端の対応を保ったモデルを渡す。[層別結果の組立](../../crates/sepika-job/src/segment_analysis/seismic.rs)で標準地震力と上下階を照合する。
+- [層別の表と棒グラフ](../../crates/sepika-desktop/src/ui/review/response.rs)から最大位置の柱または壁を選び、[上端床の伏図](../../crates/sepika-desktop/src/scene/prepared.rs)に変位を示す。単独ケースの確認用で、確定結果や検定の合否は更新しない。
+
 ## 実装参照
 
 - [接続候補の検出](../../crates/sepika-core/src/model/connection_review.rs)・[診断と準備計算](../../crates/sepika-app/src/app/frame_review.rs)・[一覧と修正操作](../../crates/sepika-desktop/src/ui/review.rs)

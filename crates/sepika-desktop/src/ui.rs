@@ -1302,7 +1302,11 @@ impl Render for Shell {
                     sheet.highlight(&self.state);
                     if self.state.dock == Dock::Review {
                         if let Some(dir) = self.review.seismic {
-                            sheet.seismic_loads(&self.state, dir);
+                            if self.review.show_response() {
+                                sheet.story_response(&self.state, dir);
+                            } else {
+                                sheet.seismic_loads(&self.state, dir);
+                            }
                         } else if let Some(point) = self.review.marker(&self.state, view) {
                             sheet.marker(point, 9., ORANGE);
                         }
