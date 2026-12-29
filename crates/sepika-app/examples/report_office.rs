@@ -404,6 +404,7 @@ fn add_floor_beams(
             display_local_axis: None,
             end_offsets_mm: [[0., 0., dz_mm]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
         });
     }

@@ -305,6 +305,7 @@ pub(super) fn handle_click_with_view(
                                 };
                                 let applied = inside
                                     && app.apply_model_edit(Box::new(PlaceSecondaryMember {
+                                        post_distances: None,
                                         parent,
                                         kind,
                                         ends: SecondaryMemberEnds::Supported([first, anchor]),

@@ -1122,6 +1122,8 @@ impl Model {
     /// 片持ち自由端を [`validate_secondary_members`] で、主架構アンカーの実在を
     /// 要素参照で検証する。
     fn validate_secondary_member_anchor_ends(&self) -> Result<(), crate::error::CoreError> {
+        self.validate_post_distances()
+            .map_err(crate::error::CoreError::InvalidInput)?;
         let members: Vec<&SecondaryMember> = self.beams().chain(self.posts()).collect();
         crate::model::validate_secondary_members(&members)?;
         for sm in &members {

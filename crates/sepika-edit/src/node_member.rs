@@ -246,6 +246,9 @@ impl EditCommand for SetNodeCoord {
         if inverse.is_noop() || inverse.rejection().is_some() {
             return inverse;
         }
+        if let Err(reason) = model.validate_frame_connections() {
+            return Box::new(RejectedEdit(reason));
+        }
         if let Err(reason) = validate_coordinate_loads(before, model) {
             return Box::new(RejectedEdit(reason));
         }
@@ -280,9 +283,6 @@ impl EditCommand for SetNodeCoord {
             Ok(v) => v,
             Err(reason) => return Box::new(RejectedEdit(reason)),
         };
-        if let Err(reason) = model.validate_frame_connections() {
-            return Box::new(RejectedEdit(reason));
-        }
         let loads = refresh_full_length_loads(model, |n| {
             n == self.node || following.iter().any(|(id, _)| *id == n)
         });

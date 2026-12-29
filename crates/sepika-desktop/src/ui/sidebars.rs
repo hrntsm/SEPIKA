@@ -1125,13 +1125,16 @@ impl Controls<'_, '_> {
                 ("入力 ID", m.key.clone()),
                 (
                     "検定範囲",
-                    if segments.len() > 1 {
-                        "元の一本（未検定）"
+                    if m.element.is_none() {
+                        "主架構外"
+                    } else if segments.len() > 1 {
+                        "元の一本"
                     } else {
-                        "未検定"
+                        "部材全体"
                     }
                     .into(),
                 ),
+                (s.check_period(), s.check_summary(i)),
             ],
         };
         if s.tab == 0

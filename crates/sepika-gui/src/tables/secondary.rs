@@ -410,6 +410,7 @@ pub(crate) fn secondary_member_placement_form(
             }
         };
         let applied = app.apply_model_edit(Box::new(PlaceSecondaryMember {
+            post_distances: None,
             parent,
             kind,
             ends,
