@@ -180,6 +180,7 @@ pub(crate) struct SavedSelection {
 }
 
 pub struct State {
+    pub cad: crate::cad::Settings,
     pub(crate) before_pick: Option<SavedSelection>,
     pub project: Project,
     pub axis: usize,
@@ -235,6 +236,7 @@ impl Default for State {
             axis: 6,
             project,
             before_pick: None,
+            cad: Default::default(),
             selection: Default::default(),
             hover: None,
             through: false,
@@ -498,6 +500,7 @@ impl State {
             })
     }
     pub fn load(&mut self, p: Project) {
+        self.cad = Default::default();
         self.commit_pick();
         self.sources_open = false;
         self.stage = 0;

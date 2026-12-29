@@ -207,6 +207,8 @@ impl Controls<'_, '_> {
                     "prepare で準備計算 → mesh で準備後のモデル。mpc 1 で多点拘束。Ctrl＋Shift＋クリックで要素と両端節点を確認。building で建物に戻る。",
                     "解析 → 応力解析 で DL を計算。解析結果の「荷重」で単独・長期・短期を切替。solve LL や solve DL + LL + EX も使用可能。",
                     "右ドラッグ　平面は移動、立体は回転　／　Shift＋右　移動　／　Ctrl＋右・ホイール　ズーム",
+                    "作図編集　move 部材移動、movei・movej 端部移動、movenode 節点移動、rotate 中心→角度（度）",
+                    "copy 連続複写、array 配列（count 3,2 は元を含め3×2）、copystory 階複製。Enter で一括確定",
                     "左ドラッグ　右へ完全包含、左へ交差　／　Shift 追加・Ctrl 除外・Ctrl＋Shift 個別区間　／　貫通で奥も選択",
                     "open ・ plan ・ 3d ・ front ・ triple ・ fit ・ 階名 ・ 通り名 ・ 部材番号 ・ table ・ theme　　Enter 確定、Esc 取消",
                 ];

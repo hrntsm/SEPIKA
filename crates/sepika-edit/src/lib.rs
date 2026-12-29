@@ -504,6 +504,8 @@ pub use beam_placement::*;
 mod column_base;
 pub use column_base::*;
 mod foundation;
+mod frame_edit;
+pub use frame_edit::EditFrameMembers;
 mod levels;
 mod section_material;
 mod steel_design;

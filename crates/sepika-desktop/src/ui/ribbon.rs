@@ -148,8 +148,8 @@ impl Controls<'_, '_> {
                 ("基礎・支点", "stack"),
                 ("柱脚", "joint"),
                 ("継手", "joint"),
-                ("移動", "node"),
-                ("複製", "stack"),
+                ("作図編集", "node"),
+                ("階複製", "stack"),
                 ("削除", "minus"),
             ],
             &[
@@ -347,8 +347,10 @@ impl Controls<'_, '_> {
                 "床板" => Action::Build(Build::Begin(Tool::Slab)),
                 "ブレース" => Action::Build(Build::Begin(Tool::Brace)),
                 "壁" => Action::Build(Build::Begin(Tool::Wall)),
-                "移動" => Action::Build(Build::Begin(Tool::Move)),
-                "複製" => Action::Build(Build::Begin(Tool::Copy)),
+                "作図編集" => {
+                    Action::Build(Build::Begin(Tool::Transform(Transform::Translate)))
+                }
+                "階複製" => Action::Build(Build::Begin(Tool::Copy)),
                 "削除" => Action::Build(Build::Begin(Tool::Delete)),
                 "断面" => Action::Tab(1),
                 "検定範囲" => Action::Tab(2),

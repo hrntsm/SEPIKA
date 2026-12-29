@@ -23,6 +23,7 @@ pub mod loads;
 pub mod materials;
 pub mod profile;
 pub mod splice;
+pub mod transform;
 pub mod wall;
 pub mod weights;
 use attributes::Property;
@@ -58,6 +59,7 @@ pub enum Tool {
     Delete,
     New,
     Move,
+    Transform(transform::Kind),
     Copy,
     Grid,
 }
@@ -99,6 +101,7 @@ impl Tool {
             Self::Delete => "削除",
             Self::New => "架構作成",
             Self::Move => "節点移動",
+            Self::Transform(k) => k.name(),
             Self::Copy => "階複製",
             Self::Grid => "表入力",
         }
@@ -117,7 +120,10 @@ impl Tool {
         })
     }
     pub fn line(self) -> bool {
-        matches!(self, Self::Column | Self::Girder | Self::Brace | Self::Move)
+        matches!(
+            self,
+            Self::Column | Self::Girder | Self::Brace | Self::Move | Self::Transform(_)
+        )
     }
     pub fn area(self) -> bool {
         matches!(self, Self::Beam | Self::Post | Self::Slab | Self::Wall)

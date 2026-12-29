@@ -48,6 +48,7 @@ fn project_point([x, y]: Point, [a, b]: Point, [c, d]: Point) -> Option<(f32, f3
 
 mod prepared;
 pub(crate) mod results;
+mod snapping;
 
 pub struct Note {
     pub splice: bool,
@@ -103,6 +104,7 @@ impl Key {
     }
 }
 pub struct Sheet {
+    targets: snapping::Targets,
     pub key: Key,
     pub rect: Rect,
     pub lines: Vec<Line>,
@@ -259,6 +261,7 @@ impl Sheet {
         let view = key.view;
         let proj = Projection::new(s, &key);
         let mut sheet = Self {
+            targets: Default::default(),
             key,
             rect,
             lines: vec![],
@@ -713,41 +716,6 @@ impl Sheet {
     pub fn map(&self, p: Coord) -> Point {
         self.projection.map(p)
     }
-    pub fn member_snap(
-        &self,
-        s: &State,
-        p: Point,
-        t: crate::editing::Tool,
-    ) -> Option<crate::editing::Snap> {
-        use crate::editing::Tool;
-        if !matches!(t, Tool::Girder | Tool::Brace) {
-            return None;
-        }
-        self.shapes
-            .iter()
-            .rev()
-            .filter_map(|shape| {
-                let m = &s.project.members[shape.id];
-                let e = &s.project.model().elements[m.element?];
-                if e.kind != sepika_app::model::ElementKind::Beam {
-                    return None;
-                }
-                let [a, b] = m.reference[..] else { return None };
-                let (distance, mut t) = project_point(p, self.map(a), self.map(b))?;
-                if distance > 8. || t <= 0. || t >= 1. {
-                    return None;
-                }
-                let [x, y] = self.map(a);
-                let [u, v] = self.map(b);
-                if (t - 0.5).abs() * (x - u).hypot(y - v) < 6. {
-                    t = 0.5
-                }
-                let mm = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * f64::from(t));
-                Some((distance, mm))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .and_then(|(_, mm)| crate::editing::point_at(s.project.model(), mm).ok())
-    }
     pub fn nearest_part(&self, s: &State, index: usize, p: Point) -> usize {
         let m = &s.project.members[index];
         (0..s.segment_count(m))
@@ -767,10 +735,15 @@ impl Sheet {
         p: Point,
         accept: impl Fn(&crate::editing::Snap) -> bool,
     ) -> Option<crate::editing::Snap> {
-        self.sites
-            .iter()
-            .filter(|s| accept(s))
-            .filter_map(|&s| {
+        self.snap_among(p, self.sites.iter().copied().filter(accept))
+    }
+    fn snap_among(
+        &self,
+        p: Point,
+        sites: impl Iterator<Item = crate::editing::Snap>,
+    ) -> Option<crate::editing::Snap> {
+        sites
+            .filter_map(|s| {
                 let [x, y] = self.map(s.mm);
                 let len = (x - p[0]).hypot(y - p[1]);
                 (len <= 10.).then_some((s, len))

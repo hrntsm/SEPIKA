@@ -87,6 +87,7 @@ fn check_use(tree: &UseTree, prefix: &str) -> anyhow::Result<()> {
 // 公開する関数とモジュールは構文だけでは区別できないため、別名を付ける前のパスで照合する。
 fn allowed_export(module: &str, name: &str) -> bool {
     match module {
+        "sepika_core::face_distance" => name == "girder_column_faces",
         "sepika_core::frame" => name == "build_frame",
         "sepika_core::frame_gen" => matches!(name, "frame_model" | "space_grid"),
         "sepika_core::geom::polygon" => matches!(
@@ -95,7 +96,16 @@ fn allowed_export(module: &str, name: &str) -> bool {
         ),
         "sepika_core::geom::vec3" => matches!(
             name,
-            "add" | "cross" | "dist" | "dot" | "midpoint" | "scale" | "sub" | "unit_from"
+            "add"
+                | "cross"
+                | "dist"
+                | "dot"
+                | "lerp"
+                | "midpoint"
+                | "scale"
+                | "sub"
+                | "unit"
+                | "unit_from"
         ),
         "sepika_core::panel_zone" => {
             matches!(name, "panel_beam_half_extent" | "panel_face_distances_at")
@@ -225,6 +235,7 @@ mod tests {
             "use sepika_solver::*;
              pub(crate) use sepika_core::model::*;
              pub use sepika_core::{ids::NodeId, model::Model as InputModel};
+             pub use sepika_core::{face_distance::girder_column_faces, geom::vec3::{lerp, unit}};
              pub use sepika_design_jp::secondary::story_metrics::opening_piers;
              pub use sepika_solver::dynamic::timehistory::member_axis_endpoints as endpoints;
              pub use api::{geometry, model};",
@@ -243,6 +254,10 @@ mod tests {
             assert!(error.to_string().contains("sepika_solver::statics::linear"));
         }
         assert!(check_source("pub use sepika_solver::statics::area;").is_err());
+        assert!(
+            check_source("pub use sepika_core::face_distance::vertical_panel_girder_faces;")
+                .is_err()
+        );
         assert!(check_source(
             "pub use sepika_design_jp::secondary::story_metrics::compute_story_metrics;"
         )

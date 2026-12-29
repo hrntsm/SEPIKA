@@ -2,6 +2,9 @@
 
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
+mod cad;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod editing;
 #[cfg(windows)]
 mod gpu;

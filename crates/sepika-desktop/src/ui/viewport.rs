@@ -140,6 +140,34 @@ impl Controls<'_, '_> {
                     cx.notify();
                 }),
             );
+        if self.editor.tool.is_some_and(Tool::line) {
+            let name = crate::cad::active(s, view).map_or_else(|_| "未設定".into(), |v| v.0);
+            canvas = canvas.child(
+                at(7., r.h - 27., r.w.min(260.) - 8., 22.)
+                    .text_size(px(12.))
+                    .text_color(rgb(c.bar))
+                    .child(format!("作業平面　{name}")),
+            );
+            if let (Some(q), Some(mode)) = (self.editor.hover, self.editor.hover_mode) {
+                let [x, y] = sheet.map(q.mm);
+                if r.contains([x, y]) {
+                    canvas = canvas.child(
+                        at(
+                            (x - r.x + 12.).min(r.w - 112.).max(0.),
+                            (y - r.y - 29.).max(0.),
+                            108.,
+                            22.,
+                        )
+                        .rounded(px(5.))
+                        .bg(rgb(c.bar))
+                        .text_color(rgb(WHITE))
+                        .text_size(px(12.))
+                        .px(px(5.))
+                        .child(mode.label()),
+                    )
+                }
+            }
+        }
         for note in &sheet.notes {
             let selected = note.member.is_some_and(|id| s.selection.contains(&id));
             let w = if note.axis {
@@ -249,13 +277,16 @@ impl Controls<'_, '_> {
                     .child("表示対象がありません"),
             );
         }
-        canvas = canvas.child(at(10., r.h - 21., 165., 20.).text_size(px(11.)).child(
-            if s.through {
-                "貫通選択"
-            } else {
-                "通常選択"
-            },
-        ));
+        canvas = self.handles(view, sheet, canvas);
+        if !self.editor.drawing() {
+            canvas = canvas.child(at(10., r.h - 21., 165., 20.).text_size(px(11.)).child(
+                if s.through {
+                    "貫通選択"
+                } else {
+                    "通常選択"
+                },
+            ));
+        }
         at(r.x, HEADER, r.w, r.h + SHEET_HEADER)
             .child(bar)
             .child(canvas)
