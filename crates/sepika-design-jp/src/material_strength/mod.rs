@@ -15,8 +15,8 @@ pub use rebar::{
     rebar_allowable_tension, rebar_sigma_y_of, shear_rebar_grade,
 };
 pub(crate) use rebar::{
-    approved_rebar_warning, main_rebar_allowable_issue, main_rebar_allowable_tension,
-    registered_main_rebar_fy,
+    approved_main_rebar_fy_missing, approved_rebar_warning, main_rebar_allowable_issue,
+    main_rebar_allowable_tension, registered_main_rebar_fy,
 };
 pub(crate) use rebar::{main_rebar_category_issue, shear_rebar_category_issue};
 pub use steel::{

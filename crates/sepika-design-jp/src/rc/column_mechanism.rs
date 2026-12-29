@@ -437,10 +437,7 @@ fn sum_beam_my_at_node<'a>(
         let Some(GirderAxisRelation::StrongBending { top_positive, side }) = axis_relation else {
             continue;
         };
-        if material.is_some_and(|m| {
-            m.supports_approved_rebar_input()
-                && crate::material_strength::registered_main_rebar_fy(m).is_none()
-        }) {
+        if material.is_some_and(crate::material_strength::approved_main_rebar_fy_missing) {
             issues.missing_fy.push(other.id);
             sum = None;
             continue;

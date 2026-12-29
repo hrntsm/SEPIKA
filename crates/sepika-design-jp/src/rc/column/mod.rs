@@ -177,6 +177,18 @@ fn seismic_column_design_shear(
             (QdMethod::Qd2, _) => 0.0,
             (_, Some(Err(_))) => return None,
             (_, Some(Ok(Some(sum_my)))) => *sum_my,
+            _ if ctx
+                .rebar_material
+                .as_ref()
+                .is_some_and(crate::material_strength::approved_main_rebar_fy_missing) =>
+            {
+                let axis = ["Qy", "Qz"][q_index - 1];
+                *incomplete = combine_incomplete_reasons(
+                    incomplete.take(),
+                    Some(&format!("RC柱の{axis}方向のQD1は未算定です。検定位置の主筋の降伏強度 Fy を正の有限値として確認できません")),
+                );
+                return None;
+            }
             _ => match fallback {
                 Some(value) => value,
                 None => {

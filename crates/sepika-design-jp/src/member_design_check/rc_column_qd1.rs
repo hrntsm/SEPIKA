@@ -165,9 +165,7 @@ pub(super) fn input(
         else {
             continue;
         };
-        if main.supports_approved_rebar_input()
-            && crate::material_strength::registered_main_rebar_fy(main).is_none()
-        {
+        if crate::material_strength::approved_main_rebar_fy_missing(main) {
             end_issue = combine_incomplete_reasons(
                 end_issue,
                 Some(&format!(

@@ -91,6 +91,10 @@ pub(crate) fn registered_main_rebar_fy(material: &Material) -> Option<f64> {
     material.fy.filter(|v| v.is_finite() && *v > 0.0)
 }
 
+pub(crate) fn approved_main_rebar_fy_missing(material: &Material) -> bool {
+    material.supports_approved_rebar_input() && registered_main_rebar_fy(material).is_none()
+}
+
 pub(crate) fn approved_rebar_warning(
     material: Option<&Material>,
     section: &str,

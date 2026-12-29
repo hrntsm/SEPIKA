@@ -631,6 +631,85 @@ fn test_rc_column_circle_check_checked() {
 }
 
 #[test]
+fn single_column_uses_approved_fy_only_for_directions_requiring_a_qd1_fallback() {
+    use crate::{CheckKind, QdMethod, SectionComparison, SeismicQd};
+
+    let mat = make_material(24., "Fc24");
+    let forces = MemberForcesAt {
+        pos: 0.,
+        n: Some(-100_000.),
+        qy: Some(1_000_000.),
+        qz: Some(800_000.),
+        mx: Some(0.),
+        my: Some(0.),
+        mz: Some(1e9),
+    };
+    let shear = |result: &crate::CheckResult| {
+        result
+            .components
+            .iter()
+            .find_map(|c| match &c.section.as_ref()?.comparison {
+                SectionComparison::RcShear { demand_n, .. } => Some(*demand_n),
+                _ => None,
+            })
+    };
+    for shape in [rc_column_rect_shape(), rc_column_circle_shape()] {
+        let sec = make_section(shape);
+        let mut ctx = ctx_column(LoadTerm::Short);
+        ctx.rc_damage_control = false;
+        ctx.seismic_qd = Some(SeismicQd {
+            long_at: vec![(0., [Some(0.); 6])],
+            n_factor: 1.5,
+            n_mechanism: 1.,
+            q_simple: None,
+            clear_length: 3000.,
+            method: QdMethod::Min,
+        });
+        let mut main = make_rebar_material("USD685B", 685.);
+        main.approved_rebar.short_term_n_mm2 = Some(685.);
+        main.fy = None;
+        ctx.rebar_material = Some(main);
+        for method in [QdMethod::Qd1, QdMethod::Min] {
+            ctx.seismic_qd.as_mut().unwrap().method = method;
+            let row = RcDesign.check(&forces, &sec, &mat, &ctx);
+            assert!(
+                matches!(&row, CheckOutcome::Skipped { reason }
+                if reason.contains("Qy方向") && reason.contains("Qz方向") && reason.contains("降伏強度 Fy")),
+                "{row:?}"
+            );
+            let rows: Vec<_> = RcDesign.check_outcomes(&forces, &sec, &mat, &ctx).collect();
+            assert!(rows.iter().any(|row| matches!(row, CheckOutcome::Skipped { reason } if reason.contains("降伏強度 Fy"))), "{rows:?}");
+            assert!(rows.iter().any(|row| matches!(row, CheckOutcome::Checked(r)
+                if shear(r).is_none() && r.components.iter().any(|c| c.kind == CheckKind::AxialBending && c.ratio > 1.))), "{rows:?}");
+        }
+
+        ctx.seismic_qd.as_mut().unwrap().method = QdMethod::Qd2;
+        let qd2 = RcDesign.check(&forces, &sec, &mat, &ctx).unwrap_checked();
+        assert_eq!(shear(&qd2), Some([Some(1_500_000.), Some(1_200_000.)]));
+
+        ctx.seismic_qd.as_mut().unwrap().method = QdMethod::Min;
+        ctx.column_sum_my = Some(ColumnMechanism {
+            qy: Ok(Some(3e9)),
+            qz: Ok(None),
+            girder_yield_holds: [None, None],
+            excluded_girder_axes: [false; 2],
+        });
+        let rows: Vec<_> = RcDesign.check_outcomes(&forces, &sec, &mat, &ctx).collect();
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row, CheckOutcome::Skipped { reason }
+            if reason.contains("Qz方向") && !reason.contains("Qy方向"))),
+            "{rows:?}"
+        );
+        assert!(rows.iter().any(|row| matches!(row, CheckOutcome::Checked(r) if shear(r) == Some([Some(1_000_000.), None]))), "{rows:?}");
+
+        ctx.column_sum_my.as_mut().unwrap().qz = Ok(Some(180e6));
+        let explicit = RcDesign.check(&forces, &sec, &mat, &ctx).unwrap_checked();
+        assert_eq!(shear(&explicit), Some([Some(1_000_000.), Some(60_000.)]));
+    }
+}
+
+#[test]
 fn test_rc_column_circle_hoop_pw_provision_ok() {
     use crate::ultimate::rc_props::RcDirection;
 
