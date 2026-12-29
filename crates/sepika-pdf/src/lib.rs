@@ -37,8 +37,8 @@ pub struct Chapter<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind")]
 pub enum Block<'a> {
-    Equation {
-        terms: &'a [String],
+    List {
+        items: &'a [String],
     },
     Note {
         text: &'a str,
@@ -76,6 +76,7 @@ pub struct Reference<'a> {
 #[derive(Default, Serialize)]
 pub struct Row<'a> {
     pub cells: &'a [String],
+    pub list_column: Option<usize>,
     pub attention: bool,
     pub target: Option<&'a str>,
     pub jumps: &'a [(usize, String)],

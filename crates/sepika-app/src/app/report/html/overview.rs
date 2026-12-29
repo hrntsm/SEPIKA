@@ -23,7 +23,9 @@ pub(in super::super) fn cover(model: &Model, info: &ReportInfo) -> String {
         ("specifications", "主な仕様"),
     ] {
         if let Some(value) = info.outline.get(key).filter(|v| !v.trim().is_empty()) {
-            write!(out, "<dt>{label}</dt><dd>{}</dd>", escape(value)).unwrap();
+            write!(out, "<dt>{label}</dt><dd>").unwrap();
+            super::list(&mut out, value.lines());
+            out.push_str("</dd>");
         }
     }
     out.push_str("</dl></div><figure>");
