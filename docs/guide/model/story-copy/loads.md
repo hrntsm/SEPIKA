@@ -40,6 +40,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-gui/src/story_copy_view.rs`、`crates/sepika-edit/src/story_copy.rs`。
+**実装参照**：`crates/sepika-edit/src/story_copy.rs`、`crates/sepika-desktop/src/editing/batch.rs`。
 
 </div>

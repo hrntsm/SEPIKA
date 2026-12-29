@@ -57,4 +57,4 @@
 
 転倒モーメントでは上層と下層で力の向きが逆なら相殺します。各層の最大層せん断力に階高を掛けて足すと同時性と符号が失われます。減衰力や曲げせん断型の回転慣性によるモーメントは含みません。基礎の転倒安全性を判定する総反力モーメントとしては使用できません。
 
-**実装参照**　応答量と時刻は `crates/sepika-solver/src/dynamic/lumped_mass/response.rs` の `StickResponse::record_frame`、表示は `crates/sepika-gui/src/app/panels/results.rs` の `lumped_response_tables` と `lumped_response_plot` です。
+**実装参照**：応答量と時刻は `crates/sepika-solver/src/dynamic/lumped_mass/response.rs` の `StickResponse::record_frame`。

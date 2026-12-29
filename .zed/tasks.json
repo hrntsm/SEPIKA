@@ -2,7 +2,7 @@
   {
     "label": "アプリ実行",
     "command": "cargo",
-    "args": ["run", "-p", "sepika-gui"],
+    "args": ["run", "-p", "sepika-desktop"],
     "save": "all",
     "use_new_terminal": true
   },

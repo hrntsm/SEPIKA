@@ -30,7 +30,7 @@
 | [adr/](adr/README.md#規約) | 設計判断・承認の記録と有効範囲 |
 | [v_and_v/](v_and_v/README.md#更新手順) | 検証結果・再現条件・未確認範囲 |
 | [architecture.md](architecture.md) | クレート構成・依存方向等のアーキテクチャ |
-| [theme.rs](../crates/sepika-gui/src/theme.rs)・[table_util.rs](../crates/sepika-gui/src/table_util.rs) | UI のテーマ・frame helper・表の規約と実装 |
+| [画面とテーマ](../crates/sepika-desktop/src/ui.rs)・[表入力](../crates/sepika-desktop/src/ui/table.rs) | Windows 版の共通表示と入力操作 |
 | [full_model.rs](../crates/sepika-app/tests/full_model.rs)・[wall_model.rs](../crates/sepika-app/tests/wall_model.rs) | 実モデル統合テスト固有の情報・実行方法 |
 | [トップ](../docs/index.html)・[使い方](../docs/guide/book.toml)・[解析理論](../docs/theory/book.toml)・[設計](../docs/design/book.toml)・[theme/](../docs/theme/)・[docs workflow](../.github/workflows/docs.yml) | 製品ドキュメントの入口、mdBook 設定、共通ナビゲーション、公開と API リファレンス生成 |
 
@@ -38,14 +38,12 @@
 
 ## GUIの共通表示
 
-画面ごとに独自の装飾を追加せず、既存のテーマと `grid` を使う。
+画面ごとに独自の装飾を追加せず、既存のテーマと表入力を使う。
 UI用パレットと、モデル・結果の意味を表す配色を分け、UI調整で結果系列やモデル選択色を変えない。
 
 主要グループは淡色の見出しと白い内容面を使い、外周と見出し境界だけに枠の質感を加える。
 内部の小分類は小見出し・余白・細い区切り線とし、表の行・セルを装飾枠で囲まない。
 濃い文字と淡い面を組み合わせ、選択印・フォーカス線・状態名を保つ。
-枠は安定したグループIDと辺に沿う位置に依存させ、時刻・ホバー・枠全長で模様を入れ替えない。
-共有テクスチャはContextに保持し、メッシュの外縁は表示倍率に応じて透明へ落とす。
 装飾は描画だけを追加し、入力IDや当たり判定を増やさない。
 
 ## 資料と比較の記載ルール（正本）

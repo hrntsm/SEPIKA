@@ -46,34 +46,34 @@ jobs:
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: cargo test --workspace --locked --no-run
       # Parquet は非デフォルト feature のため --workspace では検証されない。
-      - name: featureテストビルド（GUI・Parquet）
+      - name: featureテストビルド（アプリ・Parquet）
         if: steps.rust-cache.outputs.cache-hit != 'true'
-        run: cargo test -p sepika-gui -p sepika-app -p sepika-io --features sepika-io/parquet --locked --no-run
-      - name: ビルド確認（GUI 単体・Parquet なし）
-        if: steps.rust-cache.outputs.cache-hit != 'true'
-        run: cargo check -p sepika-gui --locked
+        run: cargo test -p sepika-app -p sepika-io --features sepika-io/parquet --locked --no-run
       - name: ディスク使用量（ビルド後）
         if: always()
         run: |
           df -h .
           if [ -d target ]; then du -sh target; fi
 
-  # PR のUbuntu 3 構成は独立ジョブで並列実行する。各ジョブは main の同一キャッシュを復元するだけで、
+  # PR の Ubuntu 2 構成は独立ジョブで並列実行する。各ジョブは main の同一キャッシュを復元するだけで、
   # 保存はしない（同一キーへの競合保存を避ける）。
   test:
     name: テスト（${{ matrix.name }}）
     if: &pr_check github.event_name == 'pull_request' && github.event.action != 'closed'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: workspace
+            os: ubuntu-latest
             command: cargo test --workspace --locked
-          - name: GUI・Parquet
-            command: cargo test -p sepika-gui -p sepika-app -p sepika-io --features sepika-io/parquet --locked
-          - name: GUI 単体 check
-            command: cargo check -p sepika-gui --locked
+          - name: アプリ・Parquet
+            os: ubuntu-latest
+            command: cargo test -p sepika-app -p sepika-io --features sepika-io/parquet --locked
+          - name: Windowsデスクトップ
+            os: windows-latest
+            command: cargo test -p sepika-desktop --locked
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -82,20 +82,14 @@ jobs:
           shared-key: test
           save-if: ${{ github.event_name == 'push' }}
       - name: ディスク使用量（ビルド前）
+        shell: bash
         run: |
           df -h .
           if [ -d target ]; then du -sh target; fi
       - name: ${{ matrix.name }}
         run: ${{ matrix.command }}
-      - name: Linux で GUI の起動と支援技術との通信を確認
-        if: matrix.name == 'GUI・Parquet'
-        env:
-          GSETTINGS_BACKEND: memory
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-daemon libxkbcommon-x11-0 mesa-vulkan-drivers python3-dbus xauth xvfb
-          timeout 60s xvfb-run -a dbus-run-session -- /usr/bin/python3 crates/sepika-gui/tests/support/atspi.py
       - name: ディスク使用量（ビルド後）
+        shell: bash
         if: always()
         run: |
           df -h .
@@ -136,7 +130,7 @@ jobs:
           cargo run -p xtask --locked -- check-deps
       - name: GUI がアプリケーションのテスト専用 API を有効にしていないことを確認
         run: |
-          dependencies=$(cargo tree -p sepika-gui --all-features --target all --edges normal --format '{f} {p}' --prefix none --locked --color never)
+          dependencies=$(cargo tree -p sepika-desktop --all-features --target all --edges normal --format '{f} {p}' --prefix none --locked --color never)
           if grep -E '^([^ ]*,)?test-support(,[^ ]*)? sepika-app ' <<< "$dependencies"; then
             echo "sepika-app の test-support はテスト専用です"
             exit 1
@@ -144,15 +138,15 @@ jobs:
       - name: GUI なしのアプリケーション依存関係を確認
         run: |
           dependencies=$(cargo tree -p sepika-app --no-default-features --edges normal --prefix none --locked --color never)
-          if grep -E '^(sepika-gui|egui|egui_extras|egui_plot|eframe|rfd) ' <<< "$dependencies"; then
+          if grep -E '^(sepika-desktop|gpui|gpui_platform|wgpu) ' <<< "$dependencies"; then
             echo "sepika-app の依存関係に画面用ライブラリが含まれています"
             exit 1
           fi
       - name: Clippy実行
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Parquet は非デフォルト feature のため --workspace の Clippy では検証されない。
-      - name: Clippy実行（GUI・Parquet）
-        run: cargo clippy -p sepika-gui -p sepika-app -p sepika-io --all-targets --features sepika-io/parquet --locked -- -D warnings
+      - name: Clippy実行（アプリ・Parquet）
+        run: cargo clippy -p sepika-app -p sepika-io --all-targets --features sepika-io/parquet --locked -- -D warnings
       - name: ディスク使用量（ビルド後）
         if: always()
         run: |
@@ -187,7 +181,7 @@ jobs:
           tool: cargo-audit
       - name: cargo audit
         run: |
-          # quick-xml の DoS（推移的依存の wayland-scanner / zbus_xml が ^0.39 を要求）は
+          # quick-xml の DoS（PDF 組版の citationberg 0.7 が 0.38 を要求）は
           # 上流の更新待ちのため無視する。
           cargo audit \
             --ignore RUSTSEC-2026-0194 \

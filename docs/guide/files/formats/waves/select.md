@@ -1,5 +1,7 @@
 # 波形を選んで実行
 
+> 工程タブ、ドック、ナビゲータに関する記述は旧画面のものです。Windows 版の操作は[画面と基本操作](../../../model/workspace/index.md)を参照してください。
+
 [波形ライブラリ](../04_波形ライブラリ.md)の項目一覧
 
 工程タブ「解析」を開き、右のアイコン列から「時刻歴応答」パネルを出すと、「波形ライブラリ」のドロップダウンがあります。登録済みの波形ファイル名を一覧表示します（他のプロジェクトで登録したものも同じ一覧に表示されます）。選んで「▶ 選択した波形で実行」を押すと、時刻歴応答解析をジョブ実行します。方向（X/Y/X+Y）・dt の解釈は「📂 波形CSVを開いて実行…」（一回限りのファイル選択）と同じです。
@@ -8,11 +10,11 @@
 
 <div class="impl-ref">
 
-**実装参照**：ドロップダウンは `sepika_app` の解析パネル（`crates/sepika-gui/src/app/panels/analysis.rs`）が表示し、実行は `sepika_app::app::App::run_time_history_from_library` と `App::start_lumped_mass_library_th_job`（`crates/sepika-app/src/app/actions/`）が担います。
+**実装参照**：実行は `sepika_app::app::App::run_time_history_from_library` と `App::start_lumped_mass_library_th_job`（`crates/sepika-app/src/app/actions/`）が担います。
 
 </div>
 
 実行結果のケースは、選択中の名前ではなく、実際に解析した波形と計算条件に対応します。
 実行開始後にライブラリの表示選択を変えても、完了結果の所属先は変わりません。
 同名のファイルを上書きして波形の加速度列や時間刻みが変わった場合は、再実行で別ケースになります。
-ケースの再実行と表示は[ナビゲータの解析結果ツリー](../../../results/result-tree/cases.md#ケース名)を参照してください。
+ケースの再実行と表示は[解析結果の切り替え](../../../results/result-tree/cases.md#ケース名)を参照してください。

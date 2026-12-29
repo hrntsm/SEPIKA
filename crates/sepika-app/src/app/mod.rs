@@ -946,6 +946,16 @@ mod wall_material_tests;
 
 #[cfg(test)]
 mod assignment_identity_tests;
+#[cfg(test)]
+mod beam_placement_tests;
+#[cfg(test)]
+mod girder_weight_tests;
+#[cfg(test)]
+mod rc_wall_direction_tests;
+#[cfg(test)]
+mod slab_placement_tests;
+#[cfg(test)]
+mod stale_auto_load_save_tests;
 
 #[cfg(test)]
 pub(crate) mod design_input_tests;

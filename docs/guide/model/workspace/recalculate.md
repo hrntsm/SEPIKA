@@ -1,4 +1,11 @@
-# 要再計算の表示
+# 編集後の再計算
+
+モデル、荷重、断面などの変更で以前の結果を使えなくなる場合があります。必要な結果は入力の確定後に改めて計算してください。通り芯の名称だけを変更した場合と、節点を追従させて部材を移動した場合は区別します。
+
+[画面と基本操作に戻る](index.md)
+
+<details>
+<summary>旧画面の記録（Windows 版の操作には適用しません）</summary>
 
 モデル・荷重・断面などを編集すると、依存する結果や設計が古くなり（stale）、
 利用者へ再計算が必要であることを示します。重い解析を勝手に走らせない方針のため、
@@ -11,6 +18,8 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-gui/src/app/workspace.rs`、`crates/sepika-app/src/app/references.rs`。
+**実装参照**：`crates/sepika-app/src/app/references.rs`。
 
 </div>
+
+</details>

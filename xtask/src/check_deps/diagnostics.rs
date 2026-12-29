@@ -65,7 +65,7 @@ impl Ledger {
         for band in &self.bands {
             ensure!(
                 bands.insert(band)
-                    && !matches!(band.as_str(), "gui" | "desktop" | "xtask")
+                    && !matches!(band.as_str(), "desktop" | "xtask")
                     && super::allowed(band).is_ok(),
                 "発番元の重複または不正なクレート {band}"
             );

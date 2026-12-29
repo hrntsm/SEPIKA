@@ -93,15 +93,16 @@
 
 ## 小梁・床板
 
-[第5段階の入力機能](beam-slab-input.md)を実装した。次は旧UIを削除し、第6段階の架構編集へ進む。
+[第5段階の入力機能](beam-slab-input.md)を実装した。旧UIを削除し、次は第6段階の架構編集へ進む。
 
 ## 旧UIの削除
 
-旧UIの利用は終了している。二重更新を解消するため、第5段階の直後に独立した変更として削除する。旧UI専用の画面・操作・テストは移植しない。機能の同等性を削除の条件にしない。第6〜10段階は新UIの計画に沿って進める。
+旧UIの利用終了に伴い、第5段階の直後に旧クレートと専用の画面・操作・テストを削除した。新UIへの機能の移植は行わない。以後は第6〜10段階を Windows 版で進める。
 
-1. 新UIのアイコンと文書・README のロゴが使う `squid.svg`・`squid.png` を旧クレートの外に置き、参照先を更新する。
-2. `sepika-gui` と旧起動コマンド、専用依存、旧UI用の CI・配布設定・操作案内を削除する。共通の編集・解析・検定・保存 API は残す。旧クレート内でのみ検証している壁の判定結果・CSV・保存再読込などの共通処理は、画面を介さないテストで確認する。
-3. Windows 版の起動・検証手順を `sepika-desktop` に揃え、依存検査と開発手順を更新する。旧クレートなしで新UIのビルド、物件の読込・編集・保存・再読込、画面に依存しない計算テスト、文書生成を確認する。
+- 起動先は `sepika-desktop`。イカの SVG と PNG はリポジトリ直下の `assets` から画面と文書で利用する。
+- Linux では共通処理のテストを継続し、画面の検証は Windows で行う。旧画面の起動と AT-SPI 通信の検査は終了した。
+- 壁の判定・CSV・保存再読込と RC 柱の内法に関する検証は、[壁の検定](../../crates/sepika-app/tests/wall_check_status.rs)と[内法と採否](../../crates/sepika-app/tests/rc_rank_clear_span.rs)で共通 API から行う。
+- 旧画面のテストから、[梁の偏心](../../crates/sepika-app/src/app/beam_placement_tests.rs)、[床板の偏心](../../crates/sepika-app/src/app/slab_placement_tests.rs)、[自重の重複控除](../../crates/sepika-app/src/app/girder_weight_tests.rs)、[壁の配筋方向](../../crates/sepika-app/src/app/rc_wall_direction_tests.rs)、[再計算前の保存](../../crates/sepika-app/src/app/stale_auto_load_save_tests.rs)をアプリ層に移した。
 
 ## ブラウザ版への移行計画
 

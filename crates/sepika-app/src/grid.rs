@@ -1,4 +1,4 @@
-//! グリッド操作の純ロジック層（egui 非依存）。
+//! グリッド操作の純ロジック層（画面に依存しない）。
 //!
 //! 座標系（`CellRef.col`）は**データ列のみ**を数える。行ヘッダ列（ID）はグリッドの関知外で、
 //! テーブル側が描画し、クリックを `select_row` 呼び出しに変換する。ペースト検証の不正は
@@ -376,7 +376,7 @@ pub enum CommitOutcome {
 }
 
 /// 編集確定（1 セル）の純ロジック。検証・空確定の扱い・プレースホルダの
-/// 行追加判定を egui 非依存で行い、適用はアダプタへ委譲する。
+/// 行追加判定を画面に依存せずに行い、適用はアダプタへ委譲する。
 pub fn commit_cell_text(adapter: &mut dyn GridAdapter, cell: CellRef, raw: &str) -> CommitOutcome {
     let t = raw.trim();
     if t.is_empty() {

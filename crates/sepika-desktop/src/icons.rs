@@ -4,7 +4,7 @@ pub fn squid() -> &'static [u8] {
     // GPUI は SVG の不透明部分を単色で描くため、元アイコンの背景を除く。
     static MARK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     MARK.get_or_init(|| {
-        include_str!("../../sepika-gui/assets/squid.svg").replace("<rect", "<rect display=\"none\"")
+        include_str!("../../../assets/squid.svg").replace("<rect", "<rect display=\"none\"")
     })
     .as_bytes()
 }

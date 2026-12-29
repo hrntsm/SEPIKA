@@ -1,5 +1,7 @@
 # 準備計算が生成する荷重との区別
 
+> 工程タブ、ドック、ナビゲータに関する記述は旧画面のものです。Windows 版の操作は[画面と基本操作](../workspace/index.md)を参照してください。
+
 荷重ケースの中身には、利用者が入力した荷重と、準備計算が生成した荷重の 2 つがあります。
 準備計算が生成するのは、スラブの床荷重の分配・躯体の自重・地震力（Ai 分布）の水平力で、
 標準荷重ケース DL・LL(架構用)・LL(地震用)・EX・EY へ書き込まれます。
@@ -51,6 +53,6 @@ DL などの重力荷重ケースに入力した荷重は、準備計算の入�
 
 **実装参照**：`crates/sepika-load/src/gravity_trace.rs` と `crates/sepika-load/src/self_weight.rs` が伝達先と自重を記録し、`crates/sepika-job/src/segment_analysis.rs` が区間応答を求めます。表示は `crates/sepika-desktop/src/ui/sidebars/gravity.rs` と `crates/sepika-desktop/src/scene.rs` です。
 
-**実装参照**：`sepika_core::model::LoadSource` が荷重の生成元（利用者入力／準備計算）を区別し、`LoadCase::replace_auto_loads`（`crates/sepika-core/src/model/load.rs`）が自動生成分だけを入れ替えます。表示は荷重タブ（`crates/sepika-gui/src/tables/loads.rs`）が `AUTO_LOAD_LABEL` で読み取り専用として区別します。
+**実装参照**：`sepika_core::model::LoadSource` が荷重の生成元（利用者入力／準備計算）を区別し、`LoadCase::replace_auto_loads`（`crates/sepika-core/src/model/load.rs`）が自動生成分だけを入れ替えます。画面は `crates/sepika-desktop/src/editing/loads.rs` を参照してください。
 
 </div>

@@ -1,6 +1,8 @@
 # 振動荷重ケース
 
-[ナビゲータの解析結果ツリー](../14_ナビゲータの解析結果ツリー.md)の項目一覧
+> 旧画面の記録です。Windows 版の[結果の切り替え](../14_ナビゲータの解析結果ツリー.md)を参照してください。
+
+[解析結果の切り替え](../14_ナビゲータの解析結果ツリー.md)の項目一覧
 
 荷重ケース（静的）の直後、部材一覧の前に **振動荷重ケース** セクションがあります。
 静的な荷重ケースとは別系統です。
@@ -49,6 +51,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_gui::app::nav_results`（`crates/sepika-gui/src/app/nav_results.rs`）、`sepika_gui::app::nav_vibration`（`crates/sepika-gui/src/app/nav_vibration.rs`）。
+**実装参照**：`crates/sepika-desktop/src/ui/ribbon.rs`。
 
 </div>

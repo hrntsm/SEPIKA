@@ -14,6 +14,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`design_table`（`crates/sepika-gui/src/design_view.rs`）と `App::holding_review`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
+**実装参照**：`crates/sepika-app/src/app/actions/design/holding.rs`。
 
 </div>

@@ -4,14 +4,10 @@
 「機器荷重」「外壁の仕上げ荷重」のように書いておくと、あとからその荷重が何であったかを
 たどれるようになります。
 
-名称は未入力でもかまいません。
-未入力の場合は、節点荷重なら零でない成分（`Fz=-10.0` など）、部材荷重なら種別と諸元
-（`分布 [0,6000] w1=2.50 w2=2.50` など）から作った自動ラベルを一覧に表示します。
-準備計算が生成した荷重は名称を持たないため、下ドックの「荷重」タブでは「（自動計算）」と
-表示します。
+名称は未入力でもかまいません。「機器荷重」などの表示名とは別に、手入力か準備計算による生成かを荷重の生成元で区別します。
 
 <div class="impl-ref">
 
-**実装参照**：名称が未入力のときの自動ラベルは `sepika_gui::tables::loads::{member_load_display_name, nodal_load_display_name}`（`crates/sepika-gui/src/tables/loads.rs`）が作り、自動生成分は `AUTO_LOAD_LABEL`（「（自動計算）」）と表示します。
+**実装参照**：`crates/sepika-core/src/model/load.rs`、`crates/sepika-desktop/src/editing/loads.rs`。
 
 </div>

@@ -19,7 +19,7 @@ gui → app ┬→ edit → core
 | クレート | 担当する処理 |
 | --- | --- |
 | `sepika-app` | 解析の実行と確認待ち、保存結果と入力の照合、結果の採用・破棄、保存と出力、検定表や図の表示データの作成 |
-| [`sepika-gui`](../crates/sepika-gui/src/app/mod.rs) | 入力、画面選択、描画、ダイアログ |
+| [`sepika-desktop`](../crates/sepika-desktop/src/ui.rs) | 入力、画面選択、描画、ダイアログ |
 | `sepika-io` | プロジェクトと画面配置の読み書き、波形 CSV の列と単位の解釈 |
 | `sepika-job` | 解析条件の適用、入力波の方向と時間刻みの設定、準備計算の集計、解析対象の選別、求解と検定の組み立て |
 | `sepika-design-jp` | 検定比の合否と未評価の判定、床の支持条件と検定、層指標・主軸角、部材種別、検定位置の判定 |
@@ -62,20 +62,20 @@ GUI がファイルを選び、`sepika-app` が[波形の取り込み](../crates
 [CMQ の部材応答](../crates/sepika-job/src/cmq.rs)は画面を介さず取得できます。
 
 準備計算の地震力一覧は、[標準地震力の算定](../crates/sepika-solver/src/statics/analysis/seismic.rs)で使った層と係数をそのまま表示します。
-`sepika-app` と `sepika-gui` から `sepika-load` への直接依存はテストに限ります。
+`sepika-app` から `sepika-load` への直接依存はテストに限ります。
 [梁の変形補間](../crates/sepika-element/src/frame/deflection.rs)は要素側が行います。
 CMQ 図では、`sepika-job` が選択された大梁について同じ断面の曲げとせん断を一度に取得し、
 [自動荷重の同期先](../crates/sepika-job/src/auto_loads.rs)に応じた案内を GUI が表示します。倍率と構面への投影は GUI が決めます。
 [荷重の同期条件](../crates/sepika-job/src/prepare.rs)は生成処理と同じクレートで特定します。
 [外周スラブの線荷重](../crates/sepika-load/src/slab_load.rs)と[単純梁の反力](../crates/sepika-load/src/simple_beam.rs)は `sepika-load` が求めます。
 
-[公開 API の結合テスト](../crates/sepika-app/tests/application.rs)は画面なしで実行します。画面状態の復元や描画は `sepika-gui` で検証します。
+[公開 API の結合テスト](../crates/sepika-app/tests/application.rs)は画面なしで実行します。画面状態の復元や描画は `sepika-desktop` で検証します。
 依存方向とテスト範囲は [ADR 0257](adr/0257-crate-dependencies.md) を参照してください。
 
 ```bash
 cargo test -p sepika-app --no-default-features --locked --test application
-cargo test -p sepika-gui --locked
-cargo run -p sepika-gui --locked
+cargo test -p sepika-desktop --locked
+cargo run -p sepika-desktop --locked
 ```
 
 荷重組合せを単体で実行するときは [CombinationJob](../crates/sepika-job/src/static_analysis.rs) が
@@ -129,7 +129,7 @@ cargo run -p xtask --locked -- check-deps
 
 [診断の共通型](../crates/sepika-core/src/diagnostic.rs)はコード・重要度・本文と、該当する場合は対象・位置・ステップを持ちます。発番元は判定の責務で決めます。判定を持つ層で診断を作るか、その層が記録した判定結果から診断に変換します。重要度から計算の停止や設計への採用可否を決める処理は置きません。発番・移管の扱いは [ADR 0301](adr/0301-diagnostic-codes.md) に従います。
 
-[App::diagnostic_report](../crates/sepika-app/src/app/diagnostics.rs) は画面の選択に依存せず、保持結果を入力と照合して工程順に返します。[ADR 0302](adr/0302-diagnostic-report.md) に従い、計算書などで利用するときは各区分の状態を先に確認します。今回失敗と前回結果は別の区分で返すため、前回値を今回の成功として扱わないでください。[保存時の記録](../crates/sepika-app/src/app/diagnostics/archive.rs)と現在の診断を区別し、入力と設定が一致するときだけ実行失敗を復元します。終局検定と保有水平耐力は実行した判定を方向別に保持します。増分解析では対象と位置ごとの回数、発生ステップ、最大比のステップを返します。[診断CSVと計算書の診断章](../crates/sepika-app/src/app/diagnostics/output.rs)は同じ区分と集約結果を使用します。[診断タブ](../crates/sepika-gui/src/app/diagnostic_panel.rs) はこの結果を表示します。
+[App::diagnostic_report](../crates/sepika-app/src/app/diagnostics.rs) は画面の選択に依存せず、保持結果を入力と照合して工程順に返します。[ADR 0302](adr/0302-diagnostic-report.md) に従い、計算書などで利用するときは各区分の状態を先に確認します。今回失敗と前回結果は別の区分で返すため、前回値を今回の成功として扱わないでください。[保存時の記録](../crates/sepika-app/src/app/diagnostics/archive.rs)と現在の診断を区別し、入力と設定が一致するときだけ実行失敗を復元します。終局検定と保有水平耐力は実行した判定を方向別に保持します。増分解析では対象と位置ごとの回数、発生ステップ、最大比のステップを返します。[診断CSVと計算書の診断章](../crates/sepika-app/src/app/diagnostics/output.rs)は同じ区分と集約結果を使用します。
 
 ## クレート一覧
 
@@ -147,7 +147,7 @@ cargo run -p xtask --locked -- check-deps
 | `sepika-edit` | 編集トランザクション |
 | `sepika-job` | 解析の前処理、解析条件の適用、求解と検定の実行順序 |
 | `sepika-app` | 操作の実行、編集履歴、解析結果の採用と保存 |
-| `sepika-gui` | 画面状態と描画、実行ファイル `sepika` |
+| `sepika-desktop` | 画面状態と描画、実行ファイル `sepika-desktop` |
 
 ## 関連情報
 

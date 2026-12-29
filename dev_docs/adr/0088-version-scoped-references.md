@@ -2,7 +2,7 @@
 
 Status: partially superseded by ADR-0141（交換用の識別） / ADR-0187（固定数量根拠） / ADR-0260（設計案比較）
 
-[共通参照](../../docs/guide/model/workspace/references.md)はプロジェクト・入力版・対象の存続識別を照合する（[#974](https://github.com/hrntsm/SEPIKA/issues/974)）。必要なのは古い参照の拒否であり、全対象に永続 GUID を付けて削除や復元の履歴まで追跡しない。画面の現在選択を再配置しても、固定対象を同じ番号や名前の別対象に読み替えない。
+[共通参照](https://github.com/hrntsm/SEPIKA/blob/f433be4260fdf3d19e0120d566f0082f56a8b3f4/docs/guide/model/workspace/references.md)はプロジェクト・入力版・対象の存続識別を照合する（[#974](https://github.com/hrntsm/SEPIKA/issues/974)）。必要なのは古い参照の拒否であり、全対象に永続 GUID を付けて削除や復元の履歴まで追跡しない。画面の現在選択を再配置しても、固定対象を同じ番号や名前の別対象に読み替えない。
 
 ## 編集世代と入力の識別
 

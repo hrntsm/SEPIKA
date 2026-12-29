@@ -46,7 +46,7 @@ fn allowed(package: &str) -> anyhow::Result<&'static [&'static str]> {
             "section",
             "solver",
         ],
-        "gui" | "desktop" => &["app"],
+        "desktop" => &["app"],
         _ => anyhow::bail!("依存先が未定義のクレート: {package}"),
     })
 }
@@ -75,24 +75,14 @@ fn check(packages: &[Package]) -> anyhow::Result<usize> {
                     dep.name
                 );
                 anyhow::ensure!(
-                    matches!(from, "gui" | "desktop")
-                        || !matches!(
-                            dep.name.as_str(),
-                            "egui"
-                                | "egui_extras"
-                                | "egui_plot"
-                                | "eframe"
-                                | "rfd"
-                                | "gpui"
-                                | "gpui_platform"
-                                | "wgpu"
-                        ),
-                    "画面ライブラリは sepika-gui と sepika-desktop のみが使用できます: {} → {}",
+                    from == "desktop"
+                        || !matches!(dep.name.as_str(), "gpui" | "gpui_platform" | "wgpu"),
+                    "画面ライブラリは sepika-desktop のみが使用できます: {} → {}",
                     package.name,
                     dep.name
                 );
                 anyhow::ensure!(
-                    !matches!(from, "gui" | "desktop")
+                    from != "desktop"
                         || !matches!(
                             dep.name.as_str(),
                             "rmp-serde" | "bincode" | "zip" | "parquet"
@@ -107,22 +97,9 @@ fn check(packages: &[Package]) -> anyhow::Result<usize> {
             let to = dep.name.strip_prefix("sepika-").unwrap_or(&dep.name);
             let permitted = match dep.kind.as_deref() {
                 None => normal.contains(&to),
-                Some("dev") if from == "gui" => matches!(
-                    to,
-                    "app"
-                        | "core"
-                        | "design-jp"
-                        | "edit"
-                        | "element"
-                        | "io"
-                        | "job"
-                        | "load"
-                        | "section"
-                        | "solver"
-                ),
                 Some("dev") => matches!(
                     (from, to),
-                    ("edit" | "app", "load") | ("app", "app") | ("io", "element")
+                    ("edit" | "app", "load") | ("app" | "desktop", "app") | ("io", "element")
                 ),
                 _ => false,
             };
@@ -172,36 +149,15 @@ mod tests {
     }
 
     #[test]
-    fn load_calculations_are_test_only_for_frontends() {
-        for from in ["app", "gui"] {
-            assert_eq!(edge(from, "load", Some("dev")).unwrap(), 1);
-            assert!(edge(from, "load", None).is_err());
-        }
-    }
-
-    #[test]
-    fn gui_uses_only_app_in_production() {
-        assert_eq!(edge("gui", "app", None).unwrap(), 1);
-        for name in [
-            "core",
-            "design-jp",
-            "edit",
-            "element",
-            "io",
-            "job",
-            "section",
-            "solver",
-        ] {
-            assert_eq!(edge("gui", name, Some("dev")).unwrap(), 1);
-            assert!(edge("gui", name, None).is_err());
-            assert!(edge("gui", name, Some("build")).is_err());
-        }
+    fn app_uses_load_only_in_tests() {
+        assert_eq!(edge("app", "load", Some("dev")).unwrap(), 1);
+        assert!(edge("app", "load", None).is_err());
     }
 
     #[test]
     fn pdf_receives_documents_from_app_without_domain_dependencies() {
         assert_eq!(edge("app", "pdf", None).unwrap(), 1);
-        for name in ["app", "io", "core", "job", "solver", "design-jp", "gui"] {
+        for name in ["app", "io", "core", "job", "solver", "design-jp", "desktop"] {
             assert!(edge("pdf", name, None).is_err());
         }
     }
@@ -213,18 +169,31 @@ mod tests {
     }
 
     #[test]
-    fn desktop_uses_the_same_application_boundary_as_gui() {
+    fn desktop_uses_only_app() {
         assert_eq!(edge("desktop", "app", None).unwrap(), 1);
-        assert!(edge("desktop", "solver", None).is_err());
-        assert!(edge("desktop", "io", None).is_err());
+        for name in [
+            "core",
+            "design-jp",
+            "edit",
+            "element",
+            "io",
+            "job",
+            "load",
+            "section",
+            "solver",
+        ] {
+            for kind in [None, Some("dev"), Some("build")] {
+                assert!(edge("desktop", name, kind).is_err());
+            }
+        }
     }
 
     #[test]
-    fn gui_cannot_hide_solver_behind_a_conditional_alias() {
+    fn desktop_cannot_hide_solver_behind_a_conditional_alias() {
         let metadata: Metadata = serde_json::from_str(
             r#"{
             "workspace_root": ".",
-            "packages": [{"name":"sepika-gui","dependencies":[{
+            "packages": [{"name":"sepika-desktop","dependencies":[{
                 "name":"sepika-solver","rename":"analysis","kind":null,
                 "optional":true,"target":"cfg(windows)"
             }]}]
@@ -232,15 +201,15 @@ mod tests {
         )
         .unwrap();
         let error = check(&metadata.packages).unwrap_err();
-        assert!(error.to_string().contains("sepika-gui → sepika-solver"));
+        assert!(error.to_string().contains("sepika-desktop → sepika-solver"));
     }
 
     #[test]
-    fn gui_test_support_is_dev_only_even_for_other_targets() {
+    fn desktop_test_support_is_dev_only_even_for_other_targets() {
         let mut metadata: Metadata = serde_json::from_str(
             r#"{
             "workspace_root": ".",
-            "packages": [{"name":"sepika-gui","dependencies":[{
+            "packages": [{"name":"sepika-desktop","dependencies":[{
                 "name":"sepika-app","rename":"api","kind":null,
                 "features":["test-support"],"target":"cfg(windows)"
             }]}]
@@ -267,11 +236,11 @@ mod tests {
         };
         assert!(external("app", "typst", None).is_err());
         assert!(external("pdf", "typst-pdf", None).is_ok());
-        assert!(external("gui", "eframe", None).is_ok());
-        assert!(external("app", "eframe", None).is_err());
-        assert!(external("solver", "egui", None).is_err());
-        assert!(external("gui", "rmp-serde", Some("dev")).is_ok());
-        assert!(external("gui", "rmp-serde", None).is_err());
+        assert!(external("desktop", "gpui", None).is_ok());
+        assert!(external("app", "gpui", None).is_err());
+        assert!(external("solver", "wgpu", None).is_err());
+        assert!(external("desktop", "rmp-serde", Some("dev")).is_ok());
+        assert!(external("desktop", "rmp-serde", None).is_err());
         assert!(external("io", "rmp-serde", None).is_ok());
     }
 

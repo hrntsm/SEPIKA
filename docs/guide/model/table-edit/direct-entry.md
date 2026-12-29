@@ -38,6 +38,6 @@ E [N/mm²]・ν [-]・ρ [t/mm³] が必須です。Fc・Fy [N/mm²] は空欄�
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-app/src/grid/`、`crates/sepika-gui/src/tables/nodes.rs`、`crates/sepika-gui/src/tables/materials.rs`。
+**実装参照**：`crates/sepika-app/src/grid/`、`crates/sepika-desktop/src/ui/table.rs`。
 
 </div>

@@ -75,6 +75,6 @@
 
 長期用Fと短期用Fを個別に指定した矩形・円形柱の検定比は独立計算と絶対差0.0000000001以内で一致した。梁端の最小引張鉄筋量の検定比も上記の許容差内で一致し、端部材料の不足時は中央の値を代用しなかった。標準径D19では長期・短期とも指定強度がなくても曲げ付着・平均付着の超過を確認し、数値径ではどちらも未算定となった。
 
-[材料表](../../crates/sepika-gui/src/tables/direct_input_tests.rs)と[デスクトップ版の材料編集](../../crates/sepika-desktop/src/editing/materials.rs)で、指定値の個別入力、許容値と警告の表示、無効値の拒否を確認した。[保存・再検定の試験](../../crates/sepika-gui/src/viewer/check_ratio.rs)ではUSD685AのFy、長期用F、短期用Fを順に685、292.5、590 N/mm²とし、保存・読込・再検定を2回繰り返した。各回で三つの値、梁の曲げ検定、長期許容値195 N/mm²と指定書の確認を示す警告D07048が保持され、長期用Fを消すと既存の検定結果は無効になった。
+[材料表](https://github.com/hrntsm/SEPIKA/blob/f433be4260fdf3d19e0120d566f0082f56a8b3f4/crates/sepika-gui/src/tables/direct_input_tests.rs)と[デスクトップ版の材料編集](../../crates/sepika-desktop/src/editing/materials.rs)で、指定値の個別入力、許容値と警告の表示、無効値の拒否を確認した。[保存・再検定の試験](https://github.com/hrntsm/SEPIKA/blob/f433be4260fdf3d19e0120d566f0082f56a8b3f4/crates/sepika-gui/src/viewer/check_ratio.rs)ではUSD685AのFy、長期用F、短期用Fを順に685、292.5、590 N/mm²とし、保存・読込・再検定を2回繰り返した。各回で三つの値、梁の曲げ検定、長期許容値195 N/mm²と指定書の確認を示す警告D07048が保持され、長期用Fを消すと既存の検定結果は無効になった。
 
 通常検定の照合は部材断面力と実材端の応答を与えた検証である。時刻歴簡易検定は[ADR 0180](../adr/0180-remove-time-history-section-checks.md)で廃止され、実行対象に含まない。認定の有効性・継手・定着、壁筋・スラブ筋・せん断補強筋への適用、増分解析での割増、実験との比較は確認していない。

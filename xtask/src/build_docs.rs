@@ -51,7 +51,7 @@ pub fn run(output: Option<PathBuf>, with_api: bool) -> anyhow::Result<()> {
     if with_api {
         collect_files(&output.join("api"), "html", &mut pages)?;
     }
-    let logo = image::open(root.join("crates/sepika-gui/assets/squid.png"))?.into_rgba8();
+    let logo = image::open(root.join("assets/squid.png"))?.into_rgba8();
     social_preview(&logo).save(output.join(PREVIEW))?;
     imageops::resize(&logo, ICON_PX, ICON_PX, imageops::FilterType::Lanczos3)
         .save(output.join(FAVICON))?;
@@ -236,10 +236,9 @@ mod tests {
 
     #[test]
     fn preview_centers_readme_logo_on_its_background() {
-        let logo =
-            image::load_from_memory(include_bytes!("../../crates/sepika-gui/assets/squid.png"))
-                .unwrap()
-                .into_rgba8();
+        let logo = image::load_from_memory(include_bytes!("../../assets/squid.png"))
+            .unwrap()
+            .into_rgba8();
         let preview = social_preview(&logo);
         assert_eq!(preview.dimensions(), (1280, 640));
         assert_eq!(preview[(0, 0)], logo[(100, 100)]);

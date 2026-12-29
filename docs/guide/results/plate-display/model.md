@@ -9,6 +9,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_gui::viewer::scene`（`crates/sepika-gui/src/viewer/scene.rs`）、`sepika_gui::viewer::pick`（`crates/sepika-gui/src/viewer/pick.rs`）。
+**実装参照**：`crates/sepika-desktop/src/scene.rs`。
 
 </div>

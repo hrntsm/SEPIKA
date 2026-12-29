@@ -14,7 +14,6 @@ pub(super) fn check(crates: &Path, ledger: &Ledger) -> anyhow::Result<()> {
             .and_then(|n| n.to_str())
             .and_then(|n| n.strip_prefix("sepika-"))
         {
-            let layer = if layer == "desktop" { "gui" } else { layer };
             scan(layer, &dir.join("src"), ledger)?;
         }
     }
@@ -83,7 +82,7 @@ impl Audit<'_> {
         self.review_key = self.layer == "app" && sig.ident == "review_settings";
         self.visit_block(block);
         self.review_key = outer_key;
-        if self.layer == "gui" {
+        if self.layer == "desktop" {
             return;
         }
         let mut facts = Facts::default();
@@ -217,7 +216,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
     }
 
     fn visit_expr_binary(&mut self, b: &'ast syn::ExprBinary) {
-        if matches!(self.layer, "job" | "app" | "gui")
+        if matches!(self.layer, "job" | "app" | "desktop")
             && matches!(
                 b.op,
                 syn::BinOp::Lt(_) | syn::BinOp::Gt(_) | syn::BinOp::Ge(_) | syn::BinOp::Le(_)
@@ -315,11 +314,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
     }
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
-        if self.layer == "gui" && m.method == "add" && m.args.iter().any(clamps_saved_input) {
-            self.errors
-                .push("評価点と倍率の保存値を描画時に範囲補正しないでください".into());
-        }
-        if self.layer == "gui"
+        if self.layer == "desktop"
             && !self.clicked
             && matches!(
                 m.method.to_string().as_str(),
@@ -338,7 +333,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
                 m.method
             ));
         }
-        if self.layer == "gui"
+        if self.layer == "desktop"
             && ["design_", "ultimate_", "wall_structure"]
                 .iter()
                 .any(|p| m.method.to_string().starts_with(p))
@@ -351,26 +346,6 @@ impl<'ast> Visit<'ast> for Audit<'_> {
         }
         visit::visit_expr_method_call(self, m);
     }
-}
-
-fn clamps_saved_input(mut expr: &Expr) -> bool {
-    let mut range = false;
-    while let Expr::MethodCall(call) = expr {
-        range |= call.method == "range";
-        if call.method == "clamp_existing_to_range"
-            && matches!(call.args.first(),Some(Expr::Lit(syn::ExprLit{lit:syn::Lit::Bool(v),..})) if !v.value)
-        {
-            return false;
-        }
-        expr = &call.receiver;
-    }
-    let Expr::Call(call) = expr else { return false };
-    if !range
-        || !matches!(call.func.as_ref(), Expr::Path(p) if p.path.segments.iter().any(|s| s.ident=="DragValue"))
-    {
-        return false;
-    }
-    matches!(call.args.first(),Some(Expr::Reference(r)) if matches!(&*r.expr, Expr::Path(p) if p.path.is_ident("step") || p.path.is_ident("ultimate_upper_factor")))
 }
 
 fn mutable_output(ty: &Type) -> bool {
@@ -582,7 +557,7 @@ mod tests {
             "fn table() { let values = app.session.run_ultimate_review(); }",
             "fn show() { if !ui.button(label).clicked() { session.compute_holding_capacity(); } }",
         ] {
-            assert!(inspect("gui", code).is_err(), "{code}");
+            assert!(inspect("desktop", code).is_err(), "{code}");
         }
         for code in [
             "pub struct Draft<'a> {pub step: &'a mut u32}",
@@ -597,7 +572,7 @@ mod tests {
             "impl Draft { pub fn selection(&self) -> Option<(u32,&str)> {None} }",
         )
         .unwrap();
-        inspect("gui",r#"fn table(){ if ui.button("実行").clicked(){ app.run_holding_review() } else { app.holding_review() }; }"#).unwrap();
+        inspect("desktop",r#"fn table(){ if ui.button("実行").clicked(){ app.run_holding_review() } else { app.holding_review() }; }"#).unwrap();
     }
 
     #[test]
@@ -680,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    fn 共有条件を照合し範囲外の保存値を表示だけでは変更しない() {
+    fn 保有水平耐力と終局の共有条件を照合する() {
         for scope in ["Holding(d,s)", "Ultimate(d,s,_)"] {
             assert!(inspect(
                 "app",
@@ -689,15 +664,6 @@ mod tests {
             .is_err());
         }
         inspect("app","fn review_settings(){match scope {Scope::Holding(d,s)=>key((cfg,self.core.design_frame,self.has_bond_records(d,s).then(||self.bond_settings()), self.core.ultimate_include_bond)),Scope::Ultimate(d,s,_)=>key((self.has_beam_inputs(d,s),self.bond_settings()))}}").unwrap();
-        for input in ["step", "ultimate_upper_factor"] {
-            let value = format!("egui::DragValue::new(&mut {input}).range(bounds)");
-            assert!(inspect("gui", &format!("fn draw(){{ui.add({value});}}")).is_err());
-            inspect(
-                "gui",
-                &format!("fn draw(){{ui.add({value}.clamp_existing_to_range(false));}}"),
-            )
-            .unwrap();
-        }
     }
 
     #[test]
@@ -715,7 +681,7 @@ mod tests {
             ("job","fn reviewed(){ !check.pending(braced) && check.hinges.contains_key(id) }"),
             ("app","impl App {fn first(&self){matches!(self.core.design_frame, FrameType::RcFrame | FrameType::RcWall) && run.has_brittle_break()}}"),
             ("app","impl App {pub fn design_rank_mut(&mut self)-> &mut MemberRank { &mut self.core.design_rank } }"),
-            ("gui","fn show(){ ui.checkbox(app.ultimate_biaxial_shear_mut(), label); }")
+            ("desktop","fn show(){ ui.checkbox(app.ultimate_biaxial_shear_mut(), label); }")
         ] {
             let error=inspect(layer, code).unwrap_err();
             assert!(error.to_string().contains(":"),"{layer} {error}");
@@ -742,7 +708,7 @@ mod tests {
                 "app",
                 "impl App { pub fn rank(&self)-> &MemberRank { &self.core.design_rank } }",
             ),
-            ("gui", "fn show(){ app.set_design_frame(value); }"),
+            ("desktop", "fn show(){ app.set_design_frame(value); }"),
         ] {
             inspect(layer, code).unwrap();
         }
