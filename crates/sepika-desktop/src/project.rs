@@ -371,10 +371,13 @@ impl Project {
         }
         Some(mm)
     }
-    pub fn refresh(&mut self) {
+    pub fn clear_analysis_views(&mut self) {
         self.linear = None;
         self.review = None;
         self.ratios = None;
+    }
+    pub fn refresh(&mut self) {
+        self.clear_analysis_views();
         let model = self.model();
         let mut members = vec![];
         let mut warnings = vec![];

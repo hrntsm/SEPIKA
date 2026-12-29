@@ -162,6 +162,7 @@ impl Controls<'_, '_> {
             &[
                 ("全体チェック", "solver"),
                 ("準備計算", "solver"),
+                ("地震力条件", "edit"),
                 ("応力解析", "flow"),
                 ("解析条件", "edit"),
             ],
@@ -307,6 +308,7 @@ impl Controls<'_, '_> {
             let a = match name {
                 "全体チェック" => Action::Review(review::Cmd::All(1.)),
                 "準備計算" => Action::Review(review::Cmd::Prepare(1.)),
+                "地震力条件" => Action::Review(review::Cmd::Conditions),
                 "選択" => Action::Pick,
                 "解析条件" => Action::Build(Build::Begin(Tool::Frame(
                     crate::editing::frame::Page::Common,

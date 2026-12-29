@@ -275,6 +275,7 @@ impl Shell {
                             shell.log(format!("Warn　配置の保存に失敗しました　{e}"))
                         }
                         shell.editor = Editor::default();
+                        shell.review = Default::default();
                         shell.state.load(p);
                         crate::prefs::restore(&mut shell.state);
                         shell.table_scroll = Default::default();
@@ -451,6 +452,20 @@ impl Shell {
                 Action::Build(Build::Proceed | Build::Cancel) | Action::Cancel
             )
         {
+            return;
+        }
+        if self.review.editing_conditions() && self.editor.guard.is_none() {
+            let action = match a {
+                Action::Review(review::Cmd::Change(change)) => change,
+                Action::Cancel => review::Change::Cancel,
+                Action::Submit => review::Change::Apply,
+                _ => {
+                    self.log("地震力条件を適用または取消してから操作してください".into());
+                    cx.notify();
+                    return;
+                }
+            };
+            self.condition_change(action, cx);
             return;
         }
         if matches!(a, Action::Cancel)
@@ -954,6 +969,10 @@ impl Shell {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.review.editing_conditions() && self.editor.guard.is_none() {
+            self.conditions_key(e, cx);
+            return;
+        }
         let k = &e.keystroke;
         if self.editor.tool == Some(Tool::Grid)
             && self.editor.guard.is_none()

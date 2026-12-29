@@ -166,6 +166,13 @@ X形の交差部では力の伝達が有効な場合に面内変位を解く。�
 - [準備処理](../../crates/sepika-job/src/prepare.rs)では区間モデルの明示的な準備確認時だけ内訳を要求する。生成済みの重量が有効なら保存値を保ち、内訳を再取得する。[照合](../../crates/sepika-job/src/segment_analysis.rs)で不一致なら内訳の参照だけを停止する。
 - [重量内訳](../../crates/sepika-desktop/src/ui/review/weights.rs)と標準地震力は独立して開く。図との対応は元材・壁版の ID を使い、節点への伝達分から架空の負担部材を作らない。
 
+## 地震力条件の編集と再計算
+
+[操作と適用範囲](../../docs/guide/preparation/02_地震力_Ai分布.md#新画面で地震力条件を変更する)・[検証](../v_and_v/階別重量と設計地震力.md#新画面の地震力条件と再計算)
+
+- [条件入力](../../crates/sepika-desktop/src/ui/review/conditions.rs)は従来画面に合わせた入力範囲で仮編集し、適用時に[物件の解析設定](../../crates/sepika-app/src/app/references.rs)の対象 4 項目を変更する。建物モデルの編集履歴とは独立。変更時には準備結果・線形応答・検定比の表示を破棄する。
+- [再計算](../../crates/sepika-desktop/src/ui/review.rs)は通常の準備計算と同じ経路を使う。変更前の標準地震力を確認済みで、再計算後も同じ上端床が同順に並ぶ場合に[変更前後の表](../../crates/sepika-desktop/src/ui/review/seismic.rs)を開く。旧値は比較用の表示に限り、図への載荷と解析には再利用しない。
+
 ## 実装参照
 
 - [接続候補の検出](../../crates/sepika-core/src/model/connection_review.rs)・[診断と準備計算](../../crates/sepika-app/src/app/frame_review.rs)・[一覧と修正操作](../../crates/sepika-desktop/src/ui/review.rs)

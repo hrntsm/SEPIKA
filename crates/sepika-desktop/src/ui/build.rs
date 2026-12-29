@@ -524,6 +524,7 @@ impl Shell {
     }
     fn install_new(&mut self, p: Project) {
         let _ = crate::prefs::save(&self.state);
+        self.review = Default::default();
         self.state.load(p);
         self.state.stage = 0;
         self.editor = Editor::default();

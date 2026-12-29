@@ -1,6 +1,9 @@
 use super::*;
 use sepika_app::analysis::SeismicDir;
+mod conditions;
+pub(super) use conditions::Change;
 mod seismic;
+use seismic::Page;
 mod weights;
 use sepika_app::app::frame_review::{Correction, Finding, FrameReview, Stage};
 use std::collections::BTreeSet;
@@ -17,13 +20,18 @@ pub(super) enum Cmd {
     Fix(usize),
     Batch,
     Seismic(Option<SeismicDir>),
-    Destinations(bool),
+    Conditions,
+    Change(Change),
+    Page(Page),
     Weights(WeightView),
 }
 
 pub(super) fn parse_command(raw: &str) -> Option<Cmd> {
     let mut words = raw.split_whitespace();
     let op = words.next()?.to_lowercase();
+    if matches!(op.as_str(), "seismic" | "地震力条件") {
+        return words.next().is_none().then_some(Cmd::Conditions);
+    }
     let mm = words.next().unwrap_or("1").parse::<f64>().ok()?;
     if !mm.is_finite() || mm <= 0. || words.next().is_some() {
         return None;
@@ -44,12 +52,17 @@ pub(super) struct Panel {
     rows: Vec<usize>,
     summary: String,
     pub(super) seismic: Option<SeismicDir>,
-    destinations: bool,
+    conditions: Option<conditions::Form>,
+    before: Option<seismic::Before>,
+    page: Page,
     weights: Option<weights::Index>,
     scroll: gpui::UniformListScrollHandle,
 }
 
 impl Panel {
+    pub(super) fn editing_conditions(&self) -> bool {
+        self.conditions.is_some()
+    }
     fn filter(&mut self, r: &FrameReview) {
         self.active = None;
         self.scroll = Default::default();
@@ -92,7 +105,13 @@ fn targets(p: &Project, f: &Finding) -> Vec<usize> {
 }
 
 impl Shell {
-    fn start_review(&mut self, cmd: Cmd, mm: f64, cx: &mut Context<Self>) {
+    fn start_review(
+        &mut self,
+        cmd: Cmd,
+        mm: f64,
+        recheck: Option<(SeismicDir, Option<seismic::Before>)>,
+        cx: &mut Context<Self>,
+    ) {
         let s = &mut self.state;
         s.dock = Dock::Review;
         s.expanded = false;
@@ -150,6 +169,25 @@ impl Shell {
                     shell.state.mpc = None;
                     shell.state.project.review = Some(report);
                     shell.sheets.clear();
+                    if let Some((dir, before)) = recheck
+                        && let Some(result) = shell
+                            .state
+                            .project
+                            .review
+                            .as_ref()
+                            .and_then(|r| r.seismic.as_ref())
+                    {
+                        match result {
+                            Ok(current) => {
+                                shell.review.before = before.filter(|old| old.matches(current));
+                                if shell.review.before.is_some() {
+                                    shell.review.page = Page::Compare;
+                                }
+                            }
+                            Err(reason) => shell.log(format!("標準 EX・EY　未算定　{reason}")),
+                        }
+                        shell.review_action(Cmd::Seismic(Some(dir)), cx);
+                    }
                 }
                 shell.dirty = true;
                 cx.notify();
@@ -175,7 +213,11 @@ impl Shell {
         self.dirty = true;
         cx.notify();
         if let Cmd::All(mm) | Cmd::Selected(mm) | Cmd::Prepare(mm) = cmd {
-            self.start_review(cmd, mm, cx);
+            self.start_review(cmd, mm, None, cx);
+            return;
+        }
+        if cmd == Cmd::Conditions {
+            self.open_conditions();
             return;
         }
         let s = &mut self.state;
@@ -184,7 +226,7 @@ impl Shell {
         };
         if let Cmd::Weights(view) = cmd {
             self.review.seismic = None;
-            self.review.destinations = false;
+            self.review.page = Page::Layers;
             self.review.active = None;
             self.review
                 .weights
@@ -217,12 +259,12 @@ impl Shell {
                 }
             }
             if dir.is_none() {
-                self.review.destinations = false;
+                self.review.page = Page::Layers;
             }
             return;
         }
-        if let Cmd::Destinations(on) = cmd {
-            self.review.destinations = on;
+        if let Cmd::Page(page) = cmd {
+            self.review.page = page;
             return;
         }
         let mm = report.search_mm;
@@ -320,6 +362,9 @@ fn stage_label(s: Stage) -> &'static str {
 impl Controls<'_, '_> {
     pub(super) fn review_rows(&self, shell: &Shell, h: f32) -> Div {
         let panel = &shell.review;
+        if let Some(form) = &panel.conditions {
+            return self.condition_rows(form);
+        }
         let button = |label, cmd, on| self.button(label, Action::Review(cmd), on);
         let report = self.s.project.review.as_ref();
         let mm = report.map_or(1., |r| r.search_mm);
@@ -331,13 +376,14 @@ impl Controls<'_, '_> {
         if let Some(dir) = panel.seismic
             && let Some(data) = report.and_then(|r| r.seismic.as_ref())
         {
-            return self.seismic_rows(data, dir, panel.destinations, h);
+            return self.seismic_rows(data, dir, panel, h);
         }
         let top = row()
             .h(px(30.))
             .child(button("全体チェック", Cmd::All(mm), false))
             .child(button("選択材", Cmd::Selected(mm), false))
             .child(button("準備計算", Cmd::Prepare(mm), false))
+            .child(button("地震力条件", Cmd::Conditions, false))
             .when(self.s.project.prepared().is_some(), |d| {
                 let on = self.s.prepared().is_some();
                 d.child(self.button(
