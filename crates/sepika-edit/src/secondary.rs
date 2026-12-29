@@ -765,6 +765,7 @@ impl EditCommand for SetSecondaryMemberEndSupport {
             end_offsets_mm: sm.end_offsets_mm,
             gravity_end_shares: sm.gravity_end_shares,
             lateral_bracing_exclusions: sm.lateral_bracing_exclusions,
+            post_distances: None,
             kind,
             ends,
             section: sm.section,
@@ -864,6 +865,7 @@ fn secondary_ends_ok(model: &Model, candidate: &SecondaryMember) -> bool {
 /// 支持が決まらない端（[`SecondaryMemberEnds::Detached`]）、種別に合わない親、
 /// 支持端が親領域の内側・境界上にない場合は Noop とし、片持ちへの読み替えはしない。
 pub struct PlaceSecondaryMember {
+    pub post_distances: Option<[sepika_core::model::PostDistance; 2]>,
     pub parent: SecondaryParent,
     pub kind: SecondaryMemberKind,
     pub ends: SecondaryMemberEnds,
@@ -889,6 +891,7 @@ impl EditCommand for PlaceSecondaryMember {
             id: SecondaryMemberId(u32::MAX),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            post_distances: self.post_distances,
             lateral_bracing_exclusions: None,
             kind: self.kind,
             ends: self.ends,
@@ -907,11 +910,7 @@ impl EditCommand for PlaceSecondaryMember {
         let id = model.alloc_secondary_member_id();
         let action = SecondaryAction::Place {
             parent: self.parent,
-            id,
-            kind: self.kind,
-            ends: self.ends,
-            section: self.section,
-            name: self.name.clone(),
+            member: SecondaryMember { id, ..candidate },
         };
         if !apply_secondary_action(model, &action) {
             return Box::new(Noop);
@@ -984,6 +983,7 @@ impl EditCommand for SetSecondaryMemberEnds {
             end_offsets_mm: sm.end_offsets_mm,
             gravity_end_shares: sm.gravity_end_shares,
             lateral_bracing_exclusions: sm.lateral_bracing_exclusions,
+            post_distances: None,
             kind: sm.kind,
             ends: self.ends,
             section: sm.section,
@@ -1014,11 +1014,7 @@ impl EditCommand for SetSecondaryMemberEnds {
 enum SecondaryAction {
     Place {
         parent: SecondaryParent,
-        id: SecondaryMemberId,
-        kind: SecondaryMemberKind,
-        ends: SecondaryMemberEnds,
-        section: Option<SectionId>,
-        name: String,
+        member: SecondaryMember,
     },
     Delete(SecondaryMemberId),
     SetEnds(SecondaryMemberId, SecondaryMember),
@@ -1105,28 +1101,12 @@ fn remove_secondary(model: &mut Model, id: SecondaryMemberId) -> bool {
 
 fn apply_secondary_action(model: &mut Model, action: &SecondaryAction) -> bool {
     match action {
-        SecondaryAction::Place {
-            parent,
-            id,
-            kind,
-            ends,
-            section,
-            name,
-        } => {
-            if model.secondary_member(*id).is_some() {
+        SecondaryAction::Place { parent, member } => {
+            let id = member.id;
+            if model.secondary_member(id).is_some() {
                 return false;
             }
-            let member = SecondaryMember {
-                display_local_axis: None,
-                id: *id,
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                gravity_end_shares: None,
-                lateral_bracing_exclusions: None,
-                kind: *kind,
-                ends: *ends,
-                section: *section,
-                name: name.clone(),
-            };
+            let member = member.clone();
             let applied = match parent {
                 SecondaryParent::Floor(region) => {
                     let idx = region.index();
@@ -1167,6 +1147,7 @@ fn apply_secondary_action(model: &mut Model, action: &SecondaryAction) -> bool {
         SecondaryAction::SetEnds(id, member) => match find_secondary_mut(model, *id) {
             Some(sm) => {
                 sm.ends = member.ends;
+                sm.post_distances = member.post_distances;
                 sm.end_offsets_mm = member.end_offsets_mm;
                 sm.display_local_axis = member.display_local_axis;
                 sm.gravity_end_shares = member.gravity_end_shares;
@@ -1318,6 +1299,7 @@ mod tests {
         undo.run(
             model,
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent: SecondaryParent::Floor(FloorRegionId(0)),
                 kind: SecondaryMemberKind::Beam,
                 ends: SecondaryMemberEnds::Supported([anchor(0, 0.5), anchor(2, 0.5)]),
@@ -1370,6 +1352,7 @@ mod tests {
         let applied = undo.run(
             &mut model,
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent: SecondaryParent::Floor(FloorRegionId(0)),
                 kind: SecondaryMemberKind::Beam,
                 ends: SecondaryMemberEnds::Detached([[0.0, 0.0, 0.0], [4000.0, 4000.0, 0.0]]),
@@ -1388,6 +1371,7 @@ mod tests {
         let applied = undo.run(
             &mut model,
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent: SecondaryParent::Floor(FloorRegionId(0)),
                 kind: SecondaryMemberKind::Beam,
                 ends: SecondaryMemberEnds::Supported([anchor(99, 0.5), anchor(2, 0.5)]),
@@ -1474,6 +1458,7 @@ mod tests {
         let applied = undo.run(
             &mut model,
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent: SecondaryParent::Floor(FloorRegionId(0)),
                 kind: SecondaryMemberKind::Beam,
                 ends: SecondaryMemberEnds::Supported([anchor(4, 0.5), anchor(0, 0.5)]),
@@ -1495,6 +1480,7 @@ mod tests {
         let applied = undo.run(
             &mut model,
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent: SecondaryParent::Floor(FloorRegionId(0)),
                 kind: SecondaryMemberKind::Beam,
                 ends: SecondaryMemberEnds::Supported([
@@ -1546,6 +1532,7 @@ mod tests {
         let applied = undo.run(
             &mut model,
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent: SecondaryParent::Wall(WallRegionId(0)),
                 kind: SecondaryMemberKind::Post,
                 ends: SecondaryMemberEnds::Supported([anchor(base, 0.5), anchor(3, 0.5)]),
@@ -1564,6 +1551,7 @@ mod tests {
         let applied = undo.run(
             &mut model,
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent: SecondaryParent::Wall(WallRegionId(0)),
                 kind: SecondaryMemberKind::Post,
                 ends: SecondaryMemberEnds::Supported([anchor(3, 0.5), anchor(2, 0.5)]),
@@ -1584,6 +1572,7 @@ mod tests {
         let applied = undo.run(
             &mut model,
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent: SecondaryParent::Wall(WallRegionId(0)),
                 kind: SecondaryMemberKind::Post,
                 ends: SecondaryMemberEnds::Cantilever {

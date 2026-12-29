@@ -242,6 +242,16 @@ pub fn edit(
     ))
 }
 
+pub fn levels(depth_mm: f64, center_mm: f64, alignment: ProfileAlignment) -> [f64; 2] {
+    let top = match alignment {
+        ProfileAlignment::Top => 0.,
+        ProfileAlignment::Bottom => center_mm - depth_mm,
+        ProfileAlignment::Center => (center_mm - depth_mm) * 0.5,
+        ProfileAlignment::OffsetMm(mm) => (center_mm - depth_mm) * 0.5 - mm,
+    };
+    [top, top + depth_mm]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +273,60 @@ mod tests {
         let axis = 3 + p.axes.iter().position(|a| a.name == "X2").unwrap();
         s.select([i], Selection::Replace);
         (s, i, axis)
+    }
+
+    #[test]
+    fn 階複製は新しい階だけに通り側ハンチを作り取消と再読込で保持する() {
+        let (mut s, i, axis) = sample();
+        let source = s.project.members[i].story.unwrap();
+        let (draft, _) = edit(&s, axis, true, 0, "900 600 650,200,10,16,13").unwrap();
+        s.project.commit(draft.ops, "端部").unwrap();
+        let dst = StoryId(s.project.model().stories.len() as u32);
+        let add = levels::Form {
+            field: levels::Field::Add,
+            ..Default::default()
+        };
+        let draft = levels::edit(&s, &add, "新設階,60000,0").unwrap();
+        s.project.commit(draft.ops, "階追加").unwrap();
+        let op = StoryTransfer::new(
+            source,
+            vec![StoryId(1), dst],
+            CopyModes {
+                sections: CopyMode::Update,
+                ..Default::default()
+            },
+        )
+        .with_placement(true);
+        let report = op.preview(s.project.model());
+        assert!(report.rejection.is_none(), "{report:?}");
+        assert!(
+            report
+                .details
+                .iter()
+                .any(|r| r.story == dst && r.item == "大梁端部・ハンチ")
+        );
+        assert_eq!(s.project.model().girder_profiles.len(), 1);
+        s.project.commit(vec![Box::new(op)], "階複製").unwrap();
+        let rules = &s.project.model().girder_profiles;
+        assert_eq!(rules.len(), 2);
+        assert_eq!(
+            rules[1],
+            GirderEndProfile {
+                story: dst,
+                ..rules[0].clone()
+            }
+        );
+        assert_eq!(s.project.profiles.len(), 12);
+        s.project.history(false).unwrap();
+        assert_eq!(s.project.model().girder_profiles.len(), 1);
+        s.project.history(true).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("sepika-profile-copy-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let p = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(p.profiles, s.project.profiles);
+        assert_eq!(p.model().girder_profiles.len(), 2);
     }
 
     #[test]

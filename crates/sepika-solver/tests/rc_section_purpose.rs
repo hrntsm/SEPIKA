@@ -94,6 +94,7 @@ fn rc_purpose_rejects_inverse_primary_and_secondary_uses_before_public_analysis(
                     name: "逆用途".into(),
                     end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                     gravity_end_shares: None,
+                    post_distances: None,
                     lateral_bracing_exclusions: None,
                 };
                 match wrong_kind {

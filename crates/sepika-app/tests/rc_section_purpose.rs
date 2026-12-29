@@ -221,6 +221,7 @@ fn normal_model(kind: RcKind) -> (Model, SectionId) {
         stack.run(
             &mut model,
             Box::new(PlaceSecondaryMember {
+                post_distances: None,
                 parent,
                 kind: kind.secondary_kind(),
                 ends: SecondaryMemberEnds::Supported([

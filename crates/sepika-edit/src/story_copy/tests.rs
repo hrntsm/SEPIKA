@@ -107,6 +107,34 @@ fn 交差部の力伝達と座屈拘束を一組で複製し片方だけなら�
         matches!(m.frame_connections.last(),Some(FrameConnection::Crossing{members,transfer:true,buckling_restraint:false}) if *members!=ids)
     );
     assert_eq!(m.nodes.len(), 24);
+    let mut partial = placement().only_members([ids[1]]);
+    partial.modes.loads = CopyMode::Link;
+    let report = partial.preview(&m);
+    assert_eq!(report.links_changed, 0, "{report:?}");
+    assert!(!report.changed());
+    let before = m.clone();
+    assert!(!stack.run(&mut m, Box::new(partial)));
+    assert!(m.eq_ignoring_dofmap(&before));
+    let FrameConnection::Crossing {
+        members: targets, ..
+    } = m.frame_connections.last().unwrap()
+    else {
+        unreachable!()
+    };
+    let target = targets[1];
+    let load = MemberLoad::manual(
+        target,
+        [0., 0., -1.],
+        MemberLoadKind::Point { a: 1000., p: 120. },
+    );
+    m.load_cases[0].member.push(load);
+    let mut mirror = placement().only_members([ids[1]]);
+    mirror.modes.loads = CopyMode::Mirror;
+    let held = mirror.preview(&m);
+    assert_eq!(held.rejection, None);
+    assert!(!held.changed(), "{held:?}");
+    let existing = mirror.with_placement(false).preview(&m);
+    assert_eq!(existing.loads_removed, 1, "{existing:?}");
 }
 
 fn beam(m: &Model, story: u32) -> ElemId {
@@ -115,6 +143,59 @@ fn beam(m: &Model, story: u32) -> ElemId {
         .find(|e| e.nodes.as_slice() == [NodeId(story), NodeId(story + 8)])
         .unwrap()
         .id
+}
+
+#[test]
+fn 逆向きの梁へ端部条件を新設し登録済みの階別定義は維持する() {
+    use sepika_core::model::{
+        GirderEnd, GirderEndProfile, ProfileAlignment, ProfileLength, Section,
+    };
+    let mut m = frame_model(&FrameSpec {
+        with_slabs: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let [a, b, c] = [1, 2, 3].map(|story| beam(&m, story));
+    let mut section = Section::zero(SectionId(0), "G1".into());
+    section.frame_use = Some(FrameSectionUse::Girder);
+    section.floor = Some(m.stories[1].name.clone());
+    m.sections.push(section.clone());
+    section.id = SectionId(1);
+    section.floor = Some(m.stories[3].name.clone());
+    m.sections.push(section);
+    m.elements[a.index()].section = Some(SectionId(0));
+    m.elements[b.index()].nodes.reverse();
+    m.girder_profiles.push(GirderEndProfile {
+        story: StoryId(1),
+        symbol: "G1".into(),
+        end: GirderEnd::I,
+        from_face: false,
+        constant: ProfileLength::Mm(800.),
+        haunch: ProfileLength::Ratio(0.1),
+        alignment: ProfileAlignment::OffsetMm(50.),
+        shape: None,
+        splice: None,
+    });
+    let op = StoryTransfer::new(
+        StoryId(1),
+        vec![StoryId(2), StoryId(3)],
+        CopyModes {
+            sections: CopyMode::Update,
+            ..Default::default()
+        },
+    )
+    .only_members([a]);
+    let (after, report) = op.copied_model(&m).unwrap();
+    assert_eq!(report.sections_created, 1);
+    assert_eq!(after.elements[c.index()].section, Some(SectionId(1)));
+    assert_eq!(after.girder_profiles.len(), 2);
+    let profile = &after.girder_profiles[1];
+    assert_eq!(profile.story, StoryId(2));
+    assert_eq!(profile.end, GirderEnd::J);
+    let resolved = after.resolve_girder_profiles().unwrap();
+    assert!(resolved[&b][0].is_none());
+    assert_eq!(resolved[&b][1].unwrap().extent_mm(), 1400.);
+    assert!(!resolved.contains_key(&c));
 }
 
 fn link(id: ElemId) -> StoryTransfer {
@@ -231,6 +312,7 @@ fn 大梁中央の小梁を対応する支持材に載せて分割後の床を�
         display_local_axis: None,
         end_offsets_mm: [[0.; 3]; 2],
         gravity_end_shares: None,
+        post_distances: None,
         lateral_bracing_exclusions: None,
     });
     m.rebuild_assignment_regions().unwrap();

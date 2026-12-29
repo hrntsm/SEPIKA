@@ -8,6 +8,7 @@ mod fixture;
 fn place(wall: bool) -> PlaceSecondaryMember {
     let sm = fixture::divider(wall);
     PlaceSecondaryMember {
+        post_distances: None,
         parent: if wall {
             SecondaryParent::Wall(WallRegionId(0))
         } else {

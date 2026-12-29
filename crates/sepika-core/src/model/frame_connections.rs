@@ -253,6 +253,7 @@ impl Model {
                 return Err("取付位置の参照が循環しています".into());
             }
         }
+        self.follow_post_distances()?;
         Ok(changed)
     }
 
@@ -590,6 +591,7 @@ impl Model {
     }
 
     pub fn validate_frame_connections(&self) -> Result<(), String> {
+        self.validate_post_distances()?;
         self.resolve_girder_profiles()?;
         if self.frame_connections.is_empty() {
             return Ok(());

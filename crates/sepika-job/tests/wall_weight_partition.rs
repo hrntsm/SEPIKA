@@ -1194,6 +1194,7 @@ fn enclosed_secondary_beam_receives_all_dl_before_reaction_cascade() {
             name: "支持小梁".into(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            post_distances: None,
             lateral_bracing_exclusions: None,
         });
         model.wall_assignment_regions.regions[0].boundary[0].support =
@@ -1363,6 +1364,7 @@ fn enclosed_partial_beam_spans_and_midspan_posts_support_all_dl_modes() {
             name: "梁中間の間柱".into(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: Some([1.0, 0.0]),
+            post_distances: None,
             lateral_bracing_exclusions: None,
         });
     }

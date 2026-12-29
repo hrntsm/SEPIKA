@@ -14,6 +14,7 @@ pub(super) fn build(
     m: &mut Model,
     cmd: &StoryTransfer,
     r: &mut CopyStoryReport,
+    held: &mut HashMap<StoryId, HashSet<ElemId>>,
 ) -> Result<(), String> {
     let ctx = Ctx::build(m);
     if ctx.spans.len() != m.stories.len() {
@@ -91,6 +92,7 @@ pub(super) fn build(
                     pass.place(m, ids, r)
                 };
                 if let Err(reason) = result {
+                    held.entry(to).or_default().extend(ids.iter().copied());
                     hold(
                         r,
                         to,
@@ -583,14 +585,18 @@ impl Supports {
         }
         Self { pairs }
     }
-    pub(super) fn ends(&self, mut ends: SecondaryMemberEnds) -> Option<SecondaryMemberEnds> {
+    pub(super) fn ends(
+        &self,
+        mut ends: SecondaryMemberEnds,
+        distances: &mut Option<[sepika_core::model::PostDistance; 2]>,
+    ) -> Option<SecondaryMemberEnds> {
         use sepika_core::model::SupportMemberId;
         let refs = match &mut ends {
             SecondaryMemberEnds::Supported(pair) => pair.as_mut_slice(),
             SecondaryMemberEnds::Cantilever { support, .. } => std::slice::from_mut(support),
             SecondaryMemberEnds::Detached(_) => return None,
         };
-        for anchor in refs {
+        for (side, anchor) in refs.iter_mut().enumerate() {
             let SupportMemberId::Primary(host) = anchor.support else {
                 return None;
             };
@@ -598,6 +604,9 @@ impl Supports {
             anchor.support = SupportMemberId::Primary(dst);
             if reverse {
                 anchor.position = 1. - anchor.position;
+                if let Some(pair) = distances {
+                    pair[side].from_j = !pair[side].from_j;
+                }
             }
         }
         Some(ends)

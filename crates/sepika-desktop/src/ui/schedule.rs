@@ -58,16 +58,7 @@ impl Cut {
     }
 }
 
-fn levels(depth_mm: f64, center_mm: f64, alignment: ProfileAlignment) -> [f64; 2] {
-    let top = match alignment {
-        ProfileAlignment::Top => 0.,
-        ProfileAlignment::Bottom => center_mm - depth_mm,
-        ProfileAlignment::Center => (center_mm - depth_mm) * 0.5,
-        ProfileAlignment::OffsetMm(mm) => (center_mm - depth_mm) * 0.5 - mm,
-    };
-    [top, top + depth_mm]
-}
-
+use crate::editing::profile::levels;
 fn diagram(
     cuts: [Option<Cut>; 3],
     ends: Ends,

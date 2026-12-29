@@ -2,6 +2,7 @@
 
 pub mod geometry {
     pub use sepika_core::adjacency::NodeAdjacency;
+    pub use sepika_core::face_distance::girder_column_faces;
     pub use sepika_core::frame::{build_frame, Frame, FrameTarget};
     pub use sepika_core::frame_gen::{
         frame_model, space_grid, BaseSupport, FrameSpec, GridLine, SpaceGrid,
@@ -12,7 +13,9 @@ pub mod geometry {
         };
     }
     pub mod vec3 {
-        pub use sepika_core::geom::vec3::{add, cross, dist, dot, midpoint, scale, sub, unit_from};
+        pub use sepika_core::geom::vec3::{
+            add, cross, dist, dot, lerp, midpoint, scale, sub, unit, unit_from,
+        };
     }
     pub use sepika_core::panel_zone::{panel_beam_half_extent, panel_face_distances_at};
     pub use sepika_core::structure_kind::member_structure_kind;
@@ -41,19 +44,19 @@ pub mod model {
         MaterialLink, MaterialPlan, MaterialRule, MaterialScope, MemberBase, MemberLoad,
         MemberLoadExtent, MemberLoadKind, MemberPosition, MiscWallBending, Model, MultiOpeningMode,
         NodalLoad, OneWayDir, OpeningBar, OpeningLayout, OpeningReinforcement, PanelZoneMode,
-        PerimeterMode, PerimeterSlab, PlateAssignment, PostDesignInput, PostLateralLoad,
-        PropertyBasis, RcBeamReference, RcBrittleMember, RcBrittleSelection, RcColumnRankMethod,
-        RcColumnShearMethod, RcCutoffLengths, RcFrameShearArea, RcFrameStiffness,
-        RcWallShearMethod, RcWingShearMethod, SecondaryBeamBoltConnection, SecondaryLineWeight,
-        SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds, SecondaryMemberKind,
-        SecondaryParent, Section, SectionBase, Slab, SlabAttachment, SlabPlate, SlabStraightBar,
-        SlabTopReinforcement, SlabUsage, SlitStiffness, StandardFloorLoad, SteelDesignAttr,
-        SteelShearCombination, Story, StoryLevelKind, StoryPlan, StoryStructure, SupportMemberId,
-        SupportSpec, VibrationThDir, WallAlignment, WallDiagram, WallDlSupport, WallLayout,
-        WallOpening, WallPlate, WallShearAreaMethod, WallSideColumnIndex, WallSlit,
-        WallStiffnessBasis, WeightAssignment, WeightComponent, WeightScope, WeightSettings,
-        WeightValue, ZoneSource, EX_CASE_NAME, EY_CASE_NAME, RC_COLUMN_SPRING_LABEL,
-        STEEL_NM_END_SPRING_LABEL,
+        PerimeterMode, PerimeterSlab, PlateAssignment, PostDesignInput, PostDistance,
+        PostLateralLoad, PropertyBasis, RcBeamReference, RcBrittleMember, RcBrittleSelection,
+        RcColumnRankMethod, RcColumnShearMethod, RcCutoffLengths, RcFrameShearArea,
+        RcFrameStiffness, RcWallShearMethod, RcWingShearMethod, SecondaryBeamBoltConnection,
+        SecondaryLineWeight, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
+        SecondaryMemberKind, SecondaryParent, Section, SectionBase, Slab, SlabAttachment,
+        SlabPlate, SlabStraightBar, SlabTopReinforcement, SlabUsage, SlitStiffness,
+        StandardFloorLoad, SteelDesignAttr, SteelShearCombination, Story, StoryLevelKind,
+        StoryPlan, StoryStructure, SupportMemberId, SupportSpec, VibrationThDir, WallAlignment,
+        WallDiagram, WallDlSupport, WallLayout, WallOpening, WallPlate, WallShearAreaMethod,
+        WallSideColumnIndex, WallSlit, WallStiffnessBasis, WeightAssignment, WeightComponent,
+        WeightScope, WeightSettings, WeightValue, ZoneSource, EX_CASE_NAME, EY_CASE_NAME,
+        RC_COLUMN_SPRING_LABEL, STEEL_NM_END_SPRING_LABEL,
     };
     pub use sepika_core::model::{
         GirderEnd, GirderEndProfile, MemberSplices, ProfileAlignment, ProfileLength,
@@ -120,6 +123,7 @@ pub mod design {
 }
 pub mod edit {
     pub use sepika_edit::grid_member::{beam_command, SnapPoint};
+    pub use sepika_edit::EditFrameMembers;
     pub use sepika_edit::SetEdgeSlabs;
     pub use sepika_edit::{
         AddCatalogSection, AddDamper, AddDamperDef, AddMaterial, AddMember, AddNode,

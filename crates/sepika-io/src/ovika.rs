@@ -1126,6 +1126,7 @@ mod tests {
                         name: "逆用途".into(),
                         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                         gravity_end_shares: None,
+                        post_distances: None,
                         lateral_bracing_exclusions: None,
                     };
                     match (wrong_kind, mode <= 2) {
@@ -1217,6 +1218,7 @@ mod tests {
                         name: "逆用途".into(),
                         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                         gravity_end_shares: None,
+                        post_distances: None,
                         lateral_bracing_exclusions: None,
                     };
                     match (wrong_kind, assigned) {
@@ -1622,6 +1624,7 @@ mod tests {
                 id: sepika_core::ids::SecondaryMemberId(0),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 gravity_end_shares: Some([0.75, 0.25]),
+                post_distances: None,
                 lateral_bracing_exclusions: None,
                 kind: sepika_core::model::SecondaryMemberKind::Post,
                 ends: sepika_core::model::SecondaryMemberEnds::Detached([
