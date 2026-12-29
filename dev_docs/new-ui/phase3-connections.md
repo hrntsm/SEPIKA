@@ -150,6 +150,14 @@ X形の交差部では力の伝達が有効な場合に面内変位を解く。�
 - 壁版を選んだ場合はその版から間柱が受ける分だけを中継する。「荷重のみ伝達」の間柱を選んだ場合は通常の固定荷重でその間柱に集まった分を取り出す。「柱として解析」の間柱では元材の自重だけを取り出し、材上と節点への配分を保つ。
 - [自重支持の入力](../../crates/sepika-desktop/src/editing/wall.rs)は、四隅に節点がない四辺の壁版では割当領域の支持部材を境界順に示す。荷重を伝達するために主架構に節点を追加する必要はない。
 
+## 階別の地震用重量と標準地震力
+
+[操作と算定範囲](../../docs/guide/preparation/02_地震力_Ai分布.md#新画面で階重量と載荷節点を確認する)・[検証](../v_and_v/階別重量と設計地震力.md#新画面の階重量と載荷節点)
+
+- [標準地震力の生成](../../crates/sepika-solver/src/statics/analysis/seismic.rs)に使った層別分布と、[自動荷重の生成時](../../crates/sepika-job/src/auto_loads.rs)に確認した EX・EY の層ごとの合力位置を保持する。従来画面と[表の組み立て](../../crates/sepika-job/src/preparation_result.rs)を共用する。
+- [準備後の照合](../../crates/sepika-job/src/segment_analysis/seismic.rs)では反映後の標準 EX・EY の載荷階・節点・配分を照合する。上端床の ID は節点荷重に記録されたものを使う。層名は下端階の名前なので、同名の床を選ぶと一つ下の床を表示してしまう。
+- [準備結果の管理](../../crates/sepika-app/src/app/frame_review.rs)では架構の準備停止と地震力だけの未算定を区別する。[各層と載荷節点の表](../../crates/sepika-desktop/src/ui/review/seismic.rs)から選択した上端床に移動し、[準備後の伏図](../../crates/sepika-desktop/src/scene/prepared.rs)に方向と節点の負担を示す。矢印は部材選択やスナップの対象にしない。
+
 ## 実装参照
 
 - [接続候補の検出](../../crates/sepika-core/src/model/connection_review.rs)・[診断と準備計算](../../crates/sepika-app/src/app/frame_review.rs)・[一覧と修正操作](../../crates/sepika-desktop/src/ui/review.rs)

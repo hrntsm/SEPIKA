@@ -339,6 +339,13 @@ impl Project {
         p.refresh();
         p
     }
+    pub fn seismic_floor(
+        &self,
+        level: usize,
+    ) -> Option<&sepika_app::app::frame_review::SeismicFloor> {
+        let data = self.review.as_ref()?.seismic.as_ref()?.as_ref().ok()?;
+        data.floors.iter().find(|f| f.top.index() == level)
+    }
     pub fn prepared(&self) -> Option<&sepika_app::app::frame_review::PreparedFrame> {
         self.review.as_ref()?.prepared.as_ref()?.as_ref().ok()
     }

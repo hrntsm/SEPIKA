@@ -1,4 +1,6 @@
 use super::*;
+use sepika_app::analysis::SeismicDir;
+mod seismic;
 use sepika_app::app::frame_review::{Correction, Finding, FrameReview, Stage};
 use std::collections::BTreeSet;
 
@@ -12,6 +14,8 @@ pub(super) enum Cmd {
     Locate(usize),
     Fix(usize),
     Batch,
+    Seismic(Option<SeismicDir>),
+    Destinations(bool),
 }
 
 pub(super) fn parse_command(raw: &str) -> Option<Cmd> {
@@ -36,6 +40,8 @@ pub(super) struct Panel {
     active: Option<usize>,
     rows: Vec<usize>,
     summary: String,
+    pub(super) seismic: Option<SeismicDir>,
+    destinations: bool,
     scroll: gpui::UniformListScrollHandle,
 }
 
@@ -148,6 +154,11 @@ impl Shell {
         .detach();
     }
 
+    fn view_seismic_floor(&mut self, level: usize, cx: &mut Context<Self>) {
+        self.run(Action::Layer(Layer::Prepared), cx);
+        self.run(Action::Level(level), cx);
+    }
+
     pub(super) fn review_action(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
         if self.editor.in_progress() {
             self.log("編集中の操作を確定または取消してから確認してください".into());
@@ -167,6 +178,34 @@ impl Shell {
         let Some(report) = &s.project.review else {
             return;
         };
+        if let Cmd::Seismic(dir) = cmd {
+            self.review.seismic = dir;
+            self.review.active = None;
+            if let Some(dir) = dir
+                && let Some(Ok(data)) = &report.seismic
+            {
+                let current = data
+                    .floors
+                    .iter()
+                    .find(|f| f.top.index() == s.level)
+                    .or_else(|| data.floors.first());
+                if let Some(floor) = current {
+                    let level = floor.top.index();
+                    self.view_seismic_floor(level, cx);
+                    self.log(format!(
+                        "標準 E{dir:?}　層を選ぶと上端床の載荷先を伏図に表示します"
+                    ));
+                }
+            }
+            if dir.is_none() {
+                self.review.destinations = false;
+            }
+            return;
+        }
+        if let Cmd::Destinations(on) = cmd {
+            self.review.destinations = on;
+            return;
+        }
         let mm = report.search_mm;
         let mut ends = BTreeSet::new();
         if cmd == Cmd::Batch {
@@ -265,6 +304,11 @@ impl Controls<'_, '_> {
         let button = |label, cmd, on| self.button(label, Action::Review(cmd), on);
         let report = self.s.project.review.as_ref();
         let mm = report.map_or(1., |r| r.search_mm);
+        if let Some(dir) = panel.seismic
+            && let Some(data) = report.and_then(|r| r.seismic.as_ref())
+        {
+            return self.seismic_rows(data, dir, panel.destinations, h);
+        }
         let top = row()
             .h(px(30.))
             .child(button("全体チェック", Cmd::All(mm), false))
@@ -276,6 +320,11 @@ impl Controls<'_, '_> {
                     "準備後のモデル",
                     Action::Layer(if on { Layer::Input } else { Layer::Prepared }),
                     on,
+                ))
+                .child(button(
+                    "階重量・地震力",
+                    Cmd::Seismic(Some(SeismicDir::X)),
+                    false,
                 ))
             })
             .child(div().flex_1().truncate().text_color(rgb(self.c.bar)).child(

@@ -220,6 +220,7 @@ fn prepared_frame_analysis(
 
 /// 解析前処理（剛域・仕口パネル・荷重自動同期）の報告。
 pub struct PrepareReport {
+    pub(crate) generated_seismic: Result<crate::auto_loads::GeneratedSeismic, String>,
     pub(crate) member_weights: sepika_load::self_weight::MemberWeights,
     /// 生成した仕口パネル（GUI の準備計算表が表示する）。
     pub panels: Vec<sepika_element::springs::panel_gen::GeneratedPanel>,
@@ -510,7 +511,7 @@ fn prepare_model_for_load_sync(
     assigned: Option<Model>,
     scope: ValidationScope,
 ) -> (Result<PrepareReport, JobError>, Vec<(LoadCaseId, String)>) {
-    let record_weights = matches!(scope, ValidationScope::Segments);
+    let record_loads = matches!(scope, ValidationScope::Segments);
     if let Err(error) = validate_inputs(model, scope).map_err(JobError::InvalidInput) {
         return (Err(error), Vec::new());
     }
@@ -531,7 +532,7 @@ fn prepare_model_for_load_sync(
             settings,
             design_period,
             initialize_stories,
-            record_weights,
+            record_loads,
         ) {
             Ok(report) => {
                 *model = work;
@@ -556,7 +557,7 @@ fn prepare_work_model(
     settings: &AnalysisSettings,
     design_period: Option<f64>,
     initialize_stories: bool,
-    record_weights: bool,
+    record_loads: bool,
 ) -> Result<PrepareReport, JobError> {
     if let Some(reason) = model
         .elements
@@ -610,7 +611,7 @@ fn prepare_work_model(
     let column_notices = sepika_design_jp::rc::check_rc_column_clear_heights(model)
         .map_err(JobError::InvalidInput)?;
     let mut member_weights = Default::default();
-    let gravity = gravity_with_weights(model, record_weights.then_some(&mut member_weights))?;
+    let gravity = gravity_with_weights(model, record_loads.then_some(&mut member_weights))?;
     apply_auto_load_cases(model, &gravity.cases);
     let mut notices = gravity.notices;
     notices.extend(panel_notices);
@@ -665,8 +666,13 @@ fn prepare_work_model(
             }
         }
     }
+    let mut generated_seismic = None;
     let mut seismic = if weight_preparation_failure.is_none() {
-        compute_seismic_auto_load_cases(model, settings, design_period)
+        crate::auto_loads::seismic_cases_with_record(model, settings, design_period, |data| {
+            if record_loads {
+                generated_seismic = Some(data);
+            }
+        })
     } else {
         crate::auto_loads::AutoLoadComputeResult {
             cases: Vec::new(),
@@ -675,6 +681,12 @@ fn prepare_work_model(
     };
     clear_failed_seismic_cases(model, &mut seismic);
     apply_auto_load_cases(model, &seismic.cases);
+    let generated_seismic = generated_seismic.ok_or_else(|| {
+        weight_preparation_failure
+            .clone()
+            .or_else(|| seismic.notices.first().map(|n| n.message.clone()))
+            .unwrap_or_else(|| "標準 EX・EY の生成記録がありません".into())
+    });
     notices.extend(seismic.notices);
     if let Some(warning) = model.unset_plate_assignment_warning() {
         notices.push(Diagnostic::warning("D00012", warning));
@@ -748,6 +760,7 @@ fn prepare_work_model(
             .map_err(JobError::InvalidInput)?,
     );
     Ok(PrepareReport {
+        generated_seismic,
         member_weights,
         panels,
         notices,

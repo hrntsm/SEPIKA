@@ -292,23 +292,37 @@ fn preview(
     })
 }
 
+mod seismic;
+pub use seismic::{PreparedSeismic, SeismicFloor};
+
+pub struct CheckedSegments {
+    pub frame: PreparedFrame,
+    pub seismic: Result<PreparedSeismic, String>,
+    pub notices: Vec<Diagnostic>,
+}
+
 /// 区間対応の準備と解析前検査を実行する。変位・応力の求解は行わない。
 pub fn check_segments(
     inspection: &FrameInspection<'_>,
     settings: &AnalysisSettings,
-) -> JobResult<(PreparedFrame, Vec<Diagnostic>)> {
+) -> JobResult<CheckedSegments> {
     let input = inspection.linear_input().map_err(JobError::InvalidInput)?;
     input
         .validate_reference_ids()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     let (work, report) = prepare_checked_segments(input, settings)?;
     let solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
-    Ok((
-        solver
-            .into_prepared_frame()
-            .map_err(JobError::InvalidInput)?,
-        report.notices,
-    ))
+    let frame = solver
+        .into_prepared_frame()
+        .map_err(JobError::InvalidInput)?;
+    let seismic = report
+        .generated_seismic
+        .and_then(|data| seismic::collect(&work, settings, data));
+    Ok(CheckedSegments {
+        frame,
+        seismic,
+        notices: report.notices,
+    })
 }
 
 pub(crate) fn prepare_segments(
@@ -410,7 +424,9 @@ mod tests {
         let settings = AnalysisSettings::default();
         cut(&mut m, 1000.);
         let inspection = m.inspect_frame();
-        let (frame, _) = check_segments(&inspection, &settings).unwrap();
+        let checked = check_segments(&inspection, &settings).unwrap();
+        assert!(checked.seismic.is_err());
+        let frame = checked.frame;
         assert_eq!(frame.mesh_counts(), (3, 2));
         let parts = frame.segments(HOST).unwrap();
         assert_eq!(parts[0].segment.nodes, [NodeId(0), NodeId(2)]);

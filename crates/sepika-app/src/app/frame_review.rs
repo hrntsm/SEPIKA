@@ -6,7 +6,9 @@ use sepika_core::{
     ids::{ElemId, NodeId, WallPlateId},
     model::{FrameConnection, FrameInspection, Model},
 };
-pub use sepika_job::segment_analysis::{MpcSource, PreparedFrame, PreparedMpc, PreparedSegment};
+pub use sepika_job::segment_analysis::{
+    MpcSource, PreparedFrame, PreparedMpc, PreparedSegment, PreparedSeismic, SeismicFloor,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +162,7 @@ pub struct FrameReview {
     pub nodes: usize,
     pub segments: usize,
     pub prepared: Option<Result<PreparedFrame, String>>,
+    pub seismic: Option<Result<PreparedSeismic, String>>,
     constraints: ConstraintIndex,
 }
 impl FrameReview {
@@ -370,6 +373,7 @@ impl App {
                 nodes: 0,
                 segments: 0,
                 prepared: None,
+                seismic: None,
                 constraints: ConstraintIndex::default(),
             };
             let valid = m
@@ -405,7 +409,10 @@ impl App {
             if scope.is_none() && prepare {
                 result.prepared = Some(
                     match sepika_job::segment_analysis::check_segments(&inspection, &cfg) {
-                        Ok((frame, notices)) => {
+                        Ok(checked) => {
+                            let frame = checked.frame;
+                            let notices = checked.notices;
+                            result.seismic = Some(checked.seismic);
                             result.findings.extend(
                                 notices
                                     .into_iter()

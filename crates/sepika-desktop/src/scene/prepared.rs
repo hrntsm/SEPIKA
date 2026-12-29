@@ -114,6 +114,49 @@ impl Sheet {
         }
     }
 
+    pub(crate) fn seismic_loads(&mut self, s: &State, dir: sepika_app::analysis::SeismicDir) {
+        use sepika_app::{analysis::SeismicDir, units::to_display::force_kn};
+        let Some(frame) = s.prepared() else {
+            return;
+        };
+        if self.key.view != View::Plan {
+            return;
+        }
+        let Some(floor) = s.project.seismic_floor(self.key.level) else {
+            return;
+        };
+        let [dx, dy] = match dir {
+            SeismicDir::X => [1., 0.],
+            SeismicDir::Y => [0., -1.],
+        };
+        for &(node, load_n) in &floor.loads_n {
+            let p = frame.nodes_mm[node.index()];
+            let [x, y] = self.map(p);
+            self.marker(p, 8., ORANGE);
+            if load_n > 0. {
+                let tip = [x + dx * 32., y + dy * 32.];
+                self.line([x, y], tip, 2.8, ORANGE, 1.);
+                for side in [-5., 5.] {
+                    self.line(
+                        tip,
+                        [x + dx * 24. + dy * side, y + dy * 24. - dx * side],
+                        2.6,
+                        ORANGE,
+                        1.,
+                    );
+                }
+            }
+            if s.labels {
+                self.note(
+                    [x + dx * 38. + 6., y + dy * 38. - 8.],
+                    format!("E{dir:?} #{}  {:.3} kN", node.0, force_kn(load_n)),
+                    false,
+                    None,
+                );
+            }
+        }
+    }
+
     fn draw_supports(
         &mut self,
         s: &State,

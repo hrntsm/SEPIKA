@@ -1281,10 +1281,12 @@ impl Render for Shell {
                         Sheet::new(&self.state, key, c.beam)
                     };
                     sheet.highlight(&self.state);
-                    if self.state.dock == Dock::Review
-                        && let Some(point) = self.review.marker(&self.state, view)
-                    {
-                        sheet.marker(point, 9., ORANGE);
+                    if self.state.dock == Dock::Review {
+                        if let Some(dir) = self.review.seismic {
+                            sheet.seismic_loads(&self.state, dir);
+                        } else if let Some(point) = self.review.marker(&self.state, view) {
+                            sheet.marker(point, 9., ORANGE);
+                        }
                     }
                     self.editor.overlay(&self.state, view, &mut sheet);
                     sheet

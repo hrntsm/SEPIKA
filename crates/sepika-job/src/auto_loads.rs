@@ -397,6 +397,21 @@ pub fn compute_seismic_auto_load_cases(
     settings: &AnalysisSettings,
     design_period: Option<f64>,
 ) -> AutoLoadComputeResult {
+    seismic_cases_with_record(model, settings, design_period, |_| {})
+}
+
+pub(crate) struct GeneratedSeismic {
+    pub period_s: f64,
+    pub distribution: analysis::SeismicDistribution,
+    pub resultants: [Vec<analysis::SeismicLayerResultant>; 2],
+}
+
+pub(crate) fn seismic_cases_with_record(
+    model: &Model,
+    settings: &AnalysisSettings,
+    design_period: Option<f64>,
+    record: impl FnOnce(GeneratedSeismic),
+) -> AutoLoadComputeResult {
     use sepika_core::diagnostic::Diagnostic;
     let mut notices = Vec::new();
     let mut cases = Vec::new();
@@ -434,12 +449,18 @@ pub fn compute_seismic_auto_load_cases(
     };
 
     let cfg = settings.seismic_cfg(SeismicDir::X);
-    match analysis::build_standard_seismic_cases(model, cfg, t) {
-        Ok(pair) => {
-            for ((_, name), lc) in STANDARD_SEISMIC_AUTO_CASES.into_iter().zip(pair) {
-                let resultants = analysis::seismic_layer_resultants(model, &lc);
-                notices.extend(resultants.into_iter().filter_map(|row| {
-                    row.resultant.err().map(|reason| {
+    match analysis::standard_cases_with_distribution(model, cfg, t) {
+        Ok((pair, distribution)) => {
+            let resultants = pair
+                .each_ref()
+                .map(|lc| analysis::seismic_layer_resultants(model, lc));
+            for (((_, name), lc), rows) in STANDARD_SEISMIC_AUTO_CASES
+                .into_iter()
+                .zip(pair)
+                .zip(&resultants)
+            {
+                notices.extend(rows.iter().filter_map(|row| {
+                    row.resultant.as_ref().err().map(|reason| {
                         Diagnostic::warning(
                             "D06037",
                             format!(
@@ -457,6 +478,11 @@ pub fn compute_seismic_auto_load_cases(
                     member: lc.member,
                 });
             }
+            record(GeneratedSeismic {
+                period_s: t,
+                distribution,
+                resultants,
+            });
         }
         Err(error) => {
             for (_, name) in STANDARD_SEISMIC_AUTO_CASES {
