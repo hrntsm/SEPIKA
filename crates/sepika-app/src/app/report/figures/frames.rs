@@ -252,14 +252,22 @@ fn section_label(section: Option<&Section>, fallback: impl FnOnce() -> String) -
 
 impl Frame<'_> {
     pub(super) fn overview(model: &Model, horizontal: Point, name: &str) -> Self {
+        Self::projected_view(model, horizontal, name, |[x, y, z]| {
+            [horizontal[0] * x + horizontal[1] * y, z]
+        })
+    }
+
+    pub(super) fn projected_view(
+        model: &Model,
+        horizontal: Point,
+        name: &str,
+        project: impl Fn([f64; 3]) -> Point,
+    ) -> Self {
         let nodes: BTreeMap<_, _> = model
             .nodes
             .iter()
             .filter(|n| n.coord.iter().all(|v| v.is_finite()))
-            .map(|n| {
-                let [x, y, z] = n.coord;
-                (n.id, [horizontal[0] * x + horizontal[1] * y, z])
-            })
+            .map(|n| (n.id, project(n.coord)))
             .collect();
         let members = model
             .elements

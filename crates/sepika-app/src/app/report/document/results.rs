@@ -661,6 +661,8 @@ impl Report<'_> {
 
     pub(super) fn floor(&self, c: &mut Chapter) {
         c.note("床板・小梁・間柱の検定時の記録。床板IDは所属領域の代表または分配代表です。端部反力は下向き荷重に対して正です。");
+        c.note("伏図の曲は曲げ、たはたわみ、Q はウェブせん断の検定比です。部材中央の注記は最大値の発生位置を示しません。");
+        self.floor_drawings(c);
         self.floor_evidence(c);
         let t = c.table(
             "床板",
@@ -714,7 +716,7 @@ impl Report<'_> {
             let available =
                 s.forces_available() && (s.post.is_some() || s.deflection_limit_denom.is_some());
             t.row(cells![
-                format!("{target:?}"),
+                display::secondary(*target),
                 s.span,
                 value(available.then(|| display::moment(s.m_max))),
                 value(available.then(|| display::force(s.q_max))),
@@ -729,7 +731,7 @@ impl Report<'_> {
             ])
             .at(
                 format!("secondary-{i}"),
-                format!("{target:?}"),
+                display::secondary(*target),
                 format!("/secondary_members/{i}"),
             )
             .source(self.checks.source_id.as_ref())
@@ -751,7 +753,7 @@ impl Report<'_> {
         for (i, (_, target, s)) in self.checks.secondary_members.iter().enumerate() {
             if s.post.is_none() && s.deflection_limit_denom.is_some() {
                 t.row(cells![
-                    format!("{target:?}"),
+                    display::secondary(*target),
                     display::fixed(s.w, 3),
                     display::fixed(s.sigma, 2),
                     display::fixed(s.sigma_allow, 2),
@@ -781,7 +783,7 @@ impl Report<'_> {
             let d = c.listing(
                 "C33",
                 None,
-                format!("{target:?}"),
+                display::secondary(*target),
                 "二次部材",
                 if s.unchecked || !s.forces_available() {
                     "未検定"
@@ -798,7 +800,7 @@ impl Report<'_> {
                 c.listing(
                     "C34",
                     None,
-                    format!("{target:?}"),
+                    display::secondary(*target),
                     "たわみ・検定比",
                     "記録あり",
                     "適用条件・増大係数を別途確認",
@@ -982,10 +984,29 @@ impl Report<'_> {
         }
     }
 
+    pub(super) fn method_equation(&self, c: &mut Chapter, id: &str) {
+        let method = &self.methods["methods"][id];
+        let expression = method["expression"].as_str().unwrap();
+        if id == "story-drift" {
+            let (selection, note) = method["selection"]
+                .as_str()
+                .unwrap()
+                .split_once('。')
+                .unwrap();
+            c.equation(&format!(
+                "{expression} = {}",
+                selection.trim_start_matches("θ = ")
+            ));
+            c.note(note);
+        } else {
+            c.equation(expression);
+        }
+    }
+
     pub(super) fn drifts(&self, c: &mut Chapter) {
         let method = &self.methods["methods"]["story-drift"];
         c.note(method["condition"].as_str().unwrap_or_default());
-        c.note(method["selection"].as_str().unwrap_or_default());
+        self.method_equation(c, "story-drift");
         c.note("層間変形角の分母は整数に丸めています。1/200 rad との比較は解析時の記録です。別途照査の有無は理由欄で確認してください。");
         let t = c.table(
             "層間変形角（柱・耐震壁端の最大値）",
@@ -1082,6 +1103,7 @@ impl Report<'_> {
                 .as_str()
                 .unwrap_or_default(),
         );
+        self.method_equation(c, "story-metrics");
         c.note("Rs・Re の判定は計算時の比較結果です。参考値は判定に使いません。");
         self.eccentricity_warning(c);
         let t = c.table(
@@ -1354,6 +1376,7 @@ impl Report<'_> {
     }
 
     pub(super) fn capacity(&self, c: &mut Chapter) {
+        self.method_equation(c, "holding");
         self.verified_summary(c);
         c.note(
             self.methods["methods"]["holding"]["drift"]

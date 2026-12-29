@@ -18,19 +18,45 @@ fn profile<'a>(
     listing: (&'static str, SeismicDir, &'static str),
     mut level: impl FnMut(&sepika_core::model::Story, &sepika_core::model::Story) -> Option<Level<'a>>,
 ) {
-    f.axes(axis, "上端階 FL (mm)");
+    let drift = matches!(axis, HorizontalAxis::StoryDrift(_));
+    f.axes(
+        axis,
+        if drift {
+            "層間（下階 - 上階）"
+        } else {
+            "上端階 FL (mm)"
+        },
+    );
     let mut previous = None;
-    for pair in model.stories.windows(2) {
+    for (index, pair) in model.stories.windows(2).enumerate() {
         let (lower, upper) = (&pair[0], &pair[1]);
-        if let Some(y) = upper.fl_mm() {
+        let name = if drift {
+            format!("{}-{}", lower.name, upper.name)
+        } else {
+            lower.name.clone()
+        };
+        let y = if drift {
+            Some((index + 1) as f64)
+        } else {
+            upper.fl_mm()
+        };
+        if let Some(y) = y {
             f.level(y);
         }
         let Some(row) = level(lower, upper) else {
-            f.gaps.push(format!("{}　層の記録なし", lower.name));
+            f.gaps.push(format!("{name}　層の記録なし"));
+            if drift {
+                f.plot.as_mut().unwrap().samples.push(Sample {
+                    xy: None,
+                    join: false,
+                    marked: false,
+                });
+                f.item(None, Ink::Unknown, name, "記録なし".into(), None);
+            }
             previous = None;
             continue;
         };
-        let xy = row.value.zip(upper.fl_mm()).map(|(x, y)| [x, y]);
+        let xy = row.value.zip(y).map(|(x, y)| [x, y]);
         let (ink, state) = match (row.above, row.ok) {
             (Some(false), _) => (Ink::Reference, "地下・参考"),
             (_, Some(false)) => (Ink::Fail, "× 基準外"),
@@ -46,14 +72,7 @@ fn profile<'a>(
         }
         let detail = format!("{state}　{}　{number}　{}", axis.label(), row.note);
         let join = previous.is_some() && previous == row.above && xy.is_some();
-        f.sample(
-            xy,
-            join,
-            row.ok == Some(false),
-            ink,
-            (lower.name.clone(), detail),
-            row.id,
-        );
+        f.sample(xy, join, row.ok == Some(false), ink, (name, detail), row.id);
         previous = xy.and(row.above);
     }
     if !f.items.is_empty() {
@@ -80,16 +99,16 @@ impl Report<'_> {
                 "drift",
                 n + 1,
                 c,
-                format!("層間変形角の高さ方向分布　{dir:?}方向"),
+                format!("層間変形角の層別分布　{dir:?}方向"),
                 &s.snapshot_id,
-                "○ 基準内　× 基準外　灰 地下参考　欠測と地上・地下の境界では線を切る",
+                "○ 基準内　× 基準外　灰 地下参考　右矢印は範囲外　欠測・範囲外・地上地下の境界は接続しない",
             );
             f.sources.push(s.id.clone());
             profile(
                 f,
                 c,
                 model,
-                HorizontalAxis::Drift("層間変形角 (rad)"),
+                HorizontalAxis::StoryDrift("層間変形角 (rad)"),
                 ("D04", dir, "層間変形角分布図"),
                 |lower, upper| {
                     let d = self.drift.iter().find(|d| {

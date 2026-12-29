@@ -97,5 +97,6 @@ td,th,td:not(.refs)>a,.number,.refs {min-width:0;max-width:none;white-space:norm
 .figure {margin:.6rem 0;padding:.9rem 1rem;border:1px solid var(--line);border-radius:.5rem;background:white}
 .figure summary {font-weight:600}
 .figure[open] summary {margin-bottom:.6rem}
+math[display="block"] {font-size:1.35rem;margin:1em 0;color:#17364d}
 .figure svg {display:block;width:100%;height:auto;min-width:850px}
 .figure .scroll {margin-top:.7rem}

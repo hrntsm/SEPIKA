@@ -147,9 +147,9 @@ impl Projection {
                 )
             }
             View::Orbit => {
-                let (a, b) = (0.56 + c.turn as f64).sin_cos();
-                let (d, e) = (0.48 + c.tilt as f64).sin_cos();
-                ([b, a, 0.], [a * d, -b * d, -e], [a * e, -b * e, d])
+                let [right, down, depth] =
+                    sepika_app::diagram_view::orbit_axes(c.turn.into(), c.tilt.into());
+                (right, down, depth)
             }
         };
         let mut min = [f64::INFINITY; 2];

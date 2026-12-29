@@ -83,6 +83,9 @@ pub(super) fn page(
                     let open = if f.expanded { " open" } else { "" };
                     writeln!(out,r#"<details class="figure" id="{}"{open}><summary>{}　{}</summary><a href="../{}">SVGを開く</a>　<a href="../data/figures.json">図面索引</a><div class="scroll">{}</div></details>"#,f.id,f.id,escape(&f.title),f.file,super::svg::render(f,index,"../")).unwrap();
                 }
+                Block::Equation(terms) => {
+                    writeln!(out, "{}\n", super::markup::equation(terms, true)).unwrap()
+                }
                 Block::Note(s) => writeln!(out, "<p>{}</p>", escape(s)).unwrap(),
                 Block::Table(t) => table(&mut out, t, index, header.pages),
             }

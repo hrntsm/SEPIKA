@@ -45,6 +45,7 @@ struct Entry<'a> {
     status: CheckState,
     note: &'a str,
     incomplete: bool,
+    components: Vec<String>,
 }
 
 impl Entry<'_> {
@@ -84,6 +85,7 @@ impl Entry<'_> {
 pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_>) {
     let checks = &report.checks;
     let (views, _) = frames::frames(model, checks.axes);
+    let perspective = overview::perspective(model);
     let mut number = 0;
     for load in checks.loads.iter().map(Some).chain([None]) {
         let target = load.map(|l| &l.key);
@@ -112,6 +114,23 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
                 ratio: p.ratio,
                 status: CheckState::Verdict(p.ok),
                 note: p.reason.unwrap_or(""),
+                components: p
+                    .components
+                    .iter()
+                    .filter_map(|c| {
+                        let kind = match c.kind {
+                            sepika_design_jp::CheckKind::Bending => "M",
+                            sepika_design_jp::CheckKind::AxialBending => "NM",
+                            sepika_design_jp::CheckKind::Shear => "Q",
+                            sepika_design_jp::CheckKind::Axial => "N",
+                            _ => return None,
+                        };
+                        Some(format!(
+                            "{kind} {}",
+                            c.ratio.map_or_else(|| "—".into(), display::ratio)
+                        ))
+                    })
+                    .collect(),
                 incomplete: p.reason.is_some() || p.duration_peak.is_some_and(|v| v.incomplete),
             });
         }
@@ -148,6 +167,7 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
                 ratio: a.ratio,
                 status,
                 note,
+                components: vec![],
                 incomplete: matches!(a.assessment, Some(CheckAssessment::KnownNg(_))),
             });
         }
@@ -165,6 +185,7 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
                     ratio: Some(v.ratio),
                     status: CheckState::Reference,
                     note: "総合判定には使用しません",
+                    components: vec![],
                     incomplete: false,
                 });
             }
@@ -192,6 +213,48 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
             f.sources.extend(load.and_then(|l| l.source_id.clone()));
             f
         };
+        if !entries.is_empty() {
+            let mut f = new_figure(c, &perspective.name);
+            f.expanded = true;
+            f.legend = "線 部材・点 位置　緑 0.8以下　黄 0.8超～1　赤 超過　灰 未検定・参考等　重複は詳細図を参照";
+            overview::skeleton(&mut f, &perspective);
+            let mut markers = Vec::new();
+            let mut bands = std::collections::BTreeMap::new();
+            for e in &entries {
+                let Some(p) = e.target.point(&perspective) else {
+                    f.gaps.push(format!("{}　パース配置外", e.name));
+                    continue;
+                };
+                use crate::check_view::RatioBand;
+                let (priority, ink) = match (e.status, e.ratio) {
+                    (CheckState::Verdict(Some(false)), _) => (4, Ink::Excess),
+                    (CheckState::Verdict(Some(true)), Some(r)) if !e.incomplete => {
+                        match RatioBand::for_ratio(r) {
+                            RatioBand::Good => (1, Ink::Good),
+                            RatioBand::Caution => (2, Ink::Caution),
+                            RatioBand::Exceeded => (4, Ink::Excess),
+                        }
+                    }
+                    (CheckState::Reference | CheckState::Excluded, _) => (0, Ink::Reference),
+                    _ => (3, Ink::Unrated),
+                };
+                if let Target::Position(id, _) = e.target {
+                    let band = bands.entry(id).or_insert((priority, ink));
+                    if priority > band.0 {
+                        *band = (priority, ink);
+                    }
+                }
+                markers.push((priority, p, ink));
+            }
+            for (id, (_, ink)) in bands {
+                f.path(perspective.members[&id].clone(), ink);
+            }
+            markers.sort_by_key(|m| m.0);
+            for (_, p, ink) in markers {
+                f.shapes.push(Shape::Circle(p, 0., ink));
+            }
+            c.add_figure(f);
+        }
         let mut placed = vec![false; entries.len()];
         let excluded = load.is_some_and(|l| l.status == "excluded");
         let mut states = Vec::new();
@@ -201,11 +264,26 @@ pub(super) fn draw(c: &mut Chapter, key: &str, model: &Model, report: &Report<'_
             for (i, entry) in entries.iter().enumerate() {
                 if let Some(p) = entry.target.point(v) {
                     entry.add(&mut f, Some(p));
+                    if let Target::Position(id, xi) = entry.target {
+                        let pts = &v.members[&id];
+                        let item = f.items.last_mut().unwrap();
+                        let mut lines = vec![format!("#{} {}", id.0, item.label)];
+                        lines.extend(entry.components.iter().cloned());
+                        if !entry.components.is_empty() {
+                            item.detail
+                                .push_str(&format!("　{}", entry.components.join("　")));
+                        }
+                        f.caption(member_offset([pts[0], pts[1]], xi), lines);
+                    } else {
+                        let label = f.items.last().unwrap().label.clone();
+                        f.caption([0., 18.], vec![label]);
+                    }
                     states.push(entry.status);
                     placed[i] = true;
                 }
             }
             if !states.is_empty() {
+                f.legend = "○ 基準内　× 超過　？ 未検定　参 参考　#部材・位置別判定　M 曲げ　Q せん断　N 軸　NM 軸＋曲げ";
                 v.draw(&mut f, model, false);
                 c.list_checks(direction, &f, excluded, &states);
                 c.add_figure(f);

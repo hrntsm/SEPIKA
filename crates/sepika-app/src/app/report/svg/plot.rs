@@ -188,7 +188,8 @@ pub(super) fn draw(
             hi[i] = hi[i].max(p[i]);
         }
     }
-    if plot.samples.iter().all(|s| s.xy.is_none()) {
+    let drift = matches!(plot.x, HorizontalAxis::StoryDrift(_));
+    if !drift && plot.samples.iter().all(|s| s.xy.is_none()) {
         out.push_str(r#"<text x="520" y="300" text-anchor="middle">図示できる記録なし　下の明細を参照</text>"#);
         return;
     }
@@ -210,7 +211,11 @@ pub(super) fn draw(
         }
     }
     let forces = matches!(plot.x, HorizontalAxis::Force(_));
-    if forces {
+    if drift {
+        lo[0] = 0.;
+        hi[0] = 1. / 200.;
+    }
+    if forces || drift {
         hi[1] += 0.5;
         lo[1] = 0.5;
     }
@@ -226,9 +231,11 @@ pub(super) fn draw(
         (0..=intervals[axis])
             .map(move |i| lo[axis] + (hi[axis] - lo[axis]) * (i as f64 / intervals[axis] as f64))
     };
-    for value in ticks(0) {
+    for (i, value) in ticks(0).enumerate() {
         let [x, _] = project([value, 0.]);
-        let label = if forces {
+        let label = if drift {
+            ["0", "1/1000", "1/500", "3/1000", "1/250", "1/200"][i].to_owned()
+        } else if forces {
             super::super::display::fixed(value, 2)
         } else {
             plot.x.format(value, tick)
@@ -241,7 +248,7 @@ pub(super) fn draw(
         plot.levels.clone()
     };
     let mut previous = f64::INFINITY;
-    for value in levels {
+    for (i, value) in levels.into_iter().enumerate() {
         let [_, y] = project([0., value]);
         writeln!(out, r##"<path d="M145 {y}H935" stroke="#d1e1e7"/>"##).unwrap();
         if (y - previous).abs() >= 19. {
@@ -249,7 +256,11 @@ pub(super) fn draw(
                 out,
                 r#"<text x="130" y="{}" text-anchor="end">{}</text>"#,
                 y + 5.,
-                tick(value)
+                if drift {
+                    escape(&items[i].label)
+                } else {
+                    tick(value)
+                }
             )
             .unwrap();
             previous = y;
@@ -281,7 +292,7 @@ pub(super) fn draw(
     }
     let mut prev: Option<Point> = None;
     for s in &plot.samples {
-        let point = s.xy.map(project);
+        let point = s.xy.filter(|p| !drift || p[0] <= hi[0]).map(project);
         if let (true, Some([a, b]), Some([x, y])) = (s.join, prev, point) {
             writeln!(
                 out,
@@ -295,7 +306,8 @@ pub(super) fn draw(
         let Some(xy) = s.xy else {
             continue;
         };
-        let [x, y] = project(xy);
+        let outside = drift && xy[0] > hi[0];
+        let [x, y] = project(if outside { [hi[0], xy[1]] } else { xy });
         if let Some((id, (index, base))) = item.target.as_ref().zip(links) {
             link(out, id, index, base);
         }
@@ -330,10 +342,26 @@ pub(super) fn draw(
                 .unwrap();
             }
         }
-        if s.marked {
+        if drift {
+            if outside {
+                writeln!(out, r#"<path d="M935 {y}h23m-10 -8l10 8 -10 8" fill="none" stroke="{color}" stroke-width="3"/>"#).unwrap();
+            }
+            let (offset, anchor) = if x > 740. {
+                (-17., "end")
+            } else {
+                (17., "start")
+            };
+            let value = if outside {
+                format!("範囲外 {} rad", xy[0])
+            } else {
+                super::super::display::drift(xy[0])
+            };
+            writeln!(out, r#"<text x="{}" y="{}" text-anchor="{anchor}" fill="{color}" font-weight="bold">{value}</text>"#, x+offset, y+5.).unwrap();
+        }
+        if s.marked && !outside {
             writeln!(out,r#"<circle cx="{x}" cy="{y}" r="10" fill="none" stroke="{color}" stroke-width="2"/>"#).unwrap();
         }
-        if !forces || xy[0] == 0. {
+        if !outside && (!forces || xy[0] == 0.) {
             writeln!(out,r#"<circle cx="{x}" cy="{y}" r="5" fill="{color}" stroke="white"><title>{}　{}</title></circle>"#,escape(&item.label),escape(&item.detail)).unwrap();
         }
         if links.is_some() && item.target.is_some() {
