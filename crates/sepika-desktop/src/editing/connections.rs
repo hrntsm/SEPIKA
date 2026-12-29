@@ -19,7 +19,7 @@ pub fn reference(model: &Model, raw: &str) -> Result<(Snap, Binding)> {
     Ok((snap, (host, pos)))
 }
 
-fn parse_position(value: &str) -> Result<AttachmentPosition> {
+pub(super) fn parse_position(value: &str) -> Result<AttachmentPosition> {
     use AttachmentPosition::*;
     let value = value.trim();
     Ok(if let Some(name) = value.strip_prefix('@') {

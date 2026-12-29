@@ -2,6 +2,8 @@ use super::*;
 use crate::cad::{self, Mode};
 use crate::project::Coord;
 mod drawing;
+mod geometry;
+use crate::editing::layout;
 mod transform;
 use crate::editing::attributes::{self, Fields, Property};
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
@@ -26,6 +28,8 @@ use sepika_app::{
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
+    Geometry(layout::Pick),
+    KeepEnd(usize, Option<bool>),
     Cad(&'static str),
     SnapMode(Mode),
     CopyLoads(bool),
@@ -101,6 +105,8 @@ pub(super) struct Editor {
     pub hover: Option<Snap>,
     pub hover_mode: Option<Mode>,
     transform: editing::transform::Form,
+    geometry: layout::Form,
+    keep_end: [Option<bool>; 2],
     pub handle_drag: Option<(View, [f32; 2])>,
     plane_points: Option<Vec<Coord>>,
     pub face_side: Option<&'static str>,
@@ -161,6 +167,7 @@ impl Editor {
         true
     }
     pub(super) fn reset_draft(&mut self) {
+        self.geometry.failure.clear();
         self.transform.clear_points();
         self.handle_drag = None;
         self.transfer.details.clear();
@@ -179,6 +186,7 @@ impl Editor {
         self.draft = Draft::default();
     }
     pub(super) fn input_changed(&mut self) {
+        self.geometry.failure.clear();
         if self.frame.choice == Some(frame_edit::Pick::Reset) {
             self.frame.choice = None;
         }
@@ -203,6 +211,9 @@ impl Editor {
             || !self.draft.ops.is_empty()
     }
     pub(super) fn selection_changed(&mut self, s: &State) {
+        if self.tool == Some(Tool::Geometry) {
+            self.reset_draft();
+        }
         if matches!(self.tool, Some(Tool::Transform(_))) {
             self.reset_draft();
             self.transform = Default::default();
@@ -267,6 +278,9 @@ impl Editor {
         }
     }
     pub(super) fn drawing(&self) -> bool {
+        if self.tool == Some(Tool::Geometry) {
+            return true;
+        }
         if matches!(self.tool, Some(Tool::Transform(_))) {
             return self.transform.ready;
         }
@@ -280,6 +294,9 @@ impl Editor {
         })
     }
     pub(super) fn overlay(&self, s: &State, view: View, sheet: &mut Sheet) {
+        if self.tool == Some(Tool::Geometry) {
+            self.geometry_overlay(s, sheet);
+        }
         let Some(t) = self.tool else { return };
         if t == Tool::Loads(loads::Kind::Member)
             && let Ok(e) = loads::primary(s)
@@ -620,6 +637,18 @@ impl Shell {
         use Command::*;
         ensure!(!self.loading, "ファイル操作中です");
         match action {
+            Geometry(pick) => {
+                self.editor.reset_draft();
+                self.editor
+                    .geometry
+                    .pick(&self.state, pick, &mut self.command)?;
+                return Ok("対象と条件を指定して Enter でプレビュー".into());
+            }
+            KeepEnd(i, keep) => {
+                self.editor.keep_end[i] = keep;
+                self.editor.reset_draft();
+                return Ok("新設端の位置保持方法を変更しました。始点から指定してください".into());
+            }
             CopyLoads(copy) => {
                 self.editor.transform.loads = Some(copy);
                 self.editor.transform.clear_points();
@@ -882,6 +911,9 @@ impl Shell {
                     editor.transfer.from = s.level;
                     self.table_scroll = Default::default();
                 }
+                if t == Tool::Geometry {
+                    editor.geometry = layout::Form::begin(s, s.axis);
+                }
                 if t == Tool::Grid {
                     let selected = !s.selection.is_empty();
                     let page = if selected {
@@ -984,7 +1016,7 @@ impl Shell {
                     if !s.selection.is_empty() {
                         editor.first = editor.transform.arm(s, k)?;
                     }
-                } else if editor.drawing() {
+                } else if editor.drawing() && t != Tool::Geometry {
                     s.select([], Selection::Replace)
                 }
                 if t == Tool::Ends {
@@ -1124,9 +1156,29 @@ impl Shell {
                     self.editor.repairs.len()
                 ));
             }
+            if t == Tool::Geometry
+                && let ["shift", name, _] = self
+                    .command
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                && *name != self.state.project.axis(self.editor.geometry.axis)
+                && self.editor.geometry.revision == editing::batch::revision(&self.state)
+                && let Some(index) = self.state.project.axes.iter().position(|a| a.name == *name)
+            {
+                self.editor.geometry = layout::Form::begin(&self.state, index);
+            }
             let e = &self.editor;
             ensure!(!t.line() && !t.area(), "図面で配置位置を指定してください");
-            let draft = if t == Tool::Repair {
+            let draft = if t == Tool::Geometry {
+                match e.geometry.prepare(&self.state, &self.command) {
+                    Ok(d) => d,
+                    Err(err) => {
+                        self.editor.geometry.failure = err.to_string();
+                        return Err(err);
+                    }
+                }
+            } else if t == Tool::Repair {
                 connections::repair(&self.state.project, &e.repairs)?
             } else if t == Tool::Crossing {
                 connections::crossing(&self.state, e.targets[0], e.targets[1], e.mode == 1)?
@@ -1189,6 +1241,12 @@ impl Shell {
             let msg = format!("{}　確認後に Enter で確定", draft.text);
             self.editor.draft = draft;
             return Ok(msg);
+        }
+        if t == Tool::Geometry {
+            ensure!(
+                self.editor.geometry.revision == editing::batch::revision(&self.state),
+                "モデルが変わりました。作図拘束を開き直してください"
+            );
         }
         if let Tool::Transform(_) = t {
             ensure!(
@@ -1265,6 +1323,7 @@ impl Shell {
         if matches!(
             t,
             Tool::Move
+                | Tool::Geometry
                 | Tool::Transform(_)
                 | Tool::Girder
                 | Tool::Column
@@ -1350,6 +1409,7 @@ impl Shell {
             }
             .into());
         };
+        let explicit = [e.binding.is_some(), binding.is_some()];
         let mut draft = if t == Tool::Brace && e.mode == 1 {
             editing::brace::cross(
                 &self.state.project,
@@ -1380,6 +1440,9 @@ impl Shell {
                 [e.binding.clone(), binding],
             )?
         };
+        if matches!(t, Tool::Column | Tool::Girder | Tool::Brace) && e.mode == 0 {
+            layout::retain_ends(&self.state, &mut draft, [a, b], e.keep_end, explicit)?;
+        }
         if t == Tool::Brace
             && e.mode == 6
             && let Some(first) = e.first_brace
@@ -1403,6 +1466,22 @@ impl Shell {
             .find(|sh| sh.rect.contains(pos))
             .ok_or_else(|| anyhow!("図面上を指定してください"))?;
         let t = self.editor.tool.unwrap();
+        if t == Tool::Geometry {
+            let pick = geometry::pick_at(
+                &self.state,
+                &self.editor.geometry,
+                sheet,
+                pos,
+                &mut self.command,
+            )?;
+            self.editor.reset_draft();
+            if let Some(p) = pick {
+                self.editor
+                    .geometry
+                    .pick(&self.state, p, &mut self.command)?
+            }
+            return Ok("対象を指定しました。Enter で変更を確認してください".into());
+        }
         if t == Tool::Levels && self.editor.levels.field.picking() {
             let m = self.state.project.model();
             let id = m
@@ -1702,6 +1781,7 @@ impl Controls<'_, '_> {
             Tool::Copy => {
                 "「元に揃える」「連動」は解除・削除を含みます。確定前に変更一覧を確認してください。"
             }
+            Tool::Geometry => "移動量は mm。図上で追従点を切替。変更案を確認して Enter で確定。",
             Tool::Grid => "セルを選択し、F2 または直接入力。Shift で範囲選択。Enter で確認・確定。",
         };
         box_ = box_
@@ -2396,6 +2476,12 @@ impl Controls<'_, '_> {
         }
         if t == Tool::Grid {
             box_ = box_.child(self.grid_fields());
+        }
+        if t == Tool::Geometry {
+            box_ = box_.child(self.geometry_fields(input));
+        }
+        if matches!(t, Tool::Column | Tool::Girder | Tool::Brace) && e.mode == 0 {
+            box_ = box_.child(self.hold_fields());
         }
         if matches!(
             t,

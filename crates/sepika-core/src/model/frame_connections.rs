@@ -17,6 +17,17 @@ pub enum AttachmentPosition {
     Fixed,
 }
 
+impl AttachmentPosition {
+    pub(super) fn span_fraction(&self, length_mm: f64) -> Option<f64> {
+        match self {
+            Self::Ratio(t) => Some(*t),
+            Self::FromI(mm) => Some(mm / length_mm),
+            Self::FromJ(mm) => Some(1. - mm / length_mm),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum BraceShape {
     V,
@@ -167,9 +178,9 @@ impl Model {
             )
         };
         let t = match position {
-            AttachmentPosition::Ratio(t) => *t,
-            AttachmentPosition::FromI(mm) => mm / len,
-            AttachmentPosition::FromJ(mm) => 1. - mm / len,
+            AttachmentPosition::Ratio(_)
+            | AttachmentPosition::FromI(_)
+            | AttachmentPosition::FromJ(_) => position.span_fraction(len).ok_or_else(invalid)?,
             AttachmentPosition::Fixed => {
                 return fraction(a, b, fixed_mm)
                     .map(|_| fixed_mm)
@@ -210,51 +221,6 @@ impl Model {
             ));
         }
         Ok(q)
-    }
-
-    /// 取付きの依存順に座標を更新し、変更前の座標を返す。編集候補に対して使う。
-    pub fn follow_attachments(&mut self) -> Result<Vec<(NodeId, [f64; 3])>, String> {
-        let mut pending = BTreeMap::new();
-        for c in &self.frame_connections {
-            let FrameConnection::Attachment {
-                host,
-                node,
-                position,
-                ..
-            } = c
-            else {
-                continue;
-            };
-            if pending.insert(*node, (*host, position.clone())).is_some() {
-                return Err(format!("節点 #{} の取付基準が競合しています", node.0));
-            }
-        }
-        let mut changed = Vec::new();
-        while !pending.is_empty() {
-            let before = pending.len();
-            let keys = pending.keys().copied().collect::<Vec<_>>();
-            for n in keys {
-                let (host, pos) = &pending[&n];
-                if self
-                    .element(*host)
-                    .is_some_and(|e| e.nodes.iter().any(|id| pending.contains_key(id)))
-                {
-                    continue;
-                }
-                let old = self.node(n).ok_or("取付節点がありません")?.coord;
-                let next = self.attachment_point(*host, pos, old)?;
-                if dist(old, next) > EPS_MM {
-                    changed.push((n, old));
-                    self.nodes[n.index()].coord = next;
-                }
-                pending.remove(&n);
-            }
-            if before == pending.len() {
-                return Err("取付位置の参照が循環しています".into());
-            }
-        }
-        self.follow_post_distances()?;
-        Ok(changed)
     }
 
     pub fn post_restraints(&self, id: ElemId) -> Option<[[bool; 6]; 2]> {
@@ -591,6 +557,7 @@ impl Model {
     }
 
     pub fn validate_frame_connections(&self) -> Result<(), String> {
+        self.validate_layout()?;
         self.validate_post_distances()?;
         self.resolve_girder_profiles()?;
         if self.frame_connections.is_empty() {

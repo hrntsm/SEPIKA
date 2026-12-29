@@ -28,6 +28,7 @@ pub mod model {
     pub use sepika_core::material_grade::{
         material_presets, material_strength_factor_steel, steel_grade_base, MaterialPreset,
     };
+    pub use sepika_core::model::LayoutRule;
     pub use sepika_core::model::{
         default_story_name, perimeter_slabs, section_key_taken, standard_seismic_case_axis,
         AdditionalWall, AnalysisKind, AnchorBolts, AreaLoad, AttachmentPosition, AuxiliaryLevel,
@@ -157,6 +158,7 @@ pub mod edit {
         StorySectionEdit, StoryTransfer, UnsetFloorPlateRegion, UnsetWallPlateRegion,
         UpdateDamperDef,
     };
+    pub use sepika_edit::{AxisFollowers, LayoutEdit};
     pub use sepika_edit::{SetBraceJoints, SetGirderProfiles, SetMemberSplices, SetSectionSplices};
 }
 pub mod analysis {

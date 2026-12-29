@@ -318,6 +318,7 @@ impl Mesh {
         model.girder_profiles.clear();
         model.edge_slabs.clear();
         model.frame_connections.clear();
+        model.layout_rules.clear();
         for &coord in &topology.nodes_mm[input.nodes.len()..] {
             model.nodes.push(Node {
                 id: NodeId(model.nodes.len() as u32),
