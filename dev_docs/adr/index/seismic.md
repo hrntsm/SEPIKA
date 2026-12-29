@@ -2,6 +2,9 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0354](../0354-noncollapsed-steel-assumptions.md) | 非崩壊S造階の未指定条件の仮定と警告、設計用Dsの採用 | — |
+| [0353](../0353-steel-story-ds-range.md) | 非崩壊S造階の柱梁群・筋かい群とDsの成立範囲、初回値と選定値の区別 | — |
+| [0352](../0352-separate-story-ds.md) | 下階のRC壁のせん断終局点を延ばす試算と元架構の評価の分離 | — |
 | [0326](../0326-directional-eccentricity.md) | 並進解析の方向別剛性が求まる場合は設計用Reを算定し、方向間連成の影響を警告する | — |
 | [0292](../0292-pushover-gravity-bending.md) | 保有水平耐力の算定で柱・梁の長期曲げ省略を全材料で一括指定する | — |
 | [0291](../0291-rc-beam-hinge-sign.md) | 材端別基準以外の略算判定と引張側の符号 | [0293](../0293-rc-beam-directional-springs.md) |

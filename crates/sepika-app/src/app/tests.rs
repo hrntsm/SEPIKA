@@ -2106,6 +2106,16 @@ fn steel_ds_門形架構は柱だけの耐力で判定し保存点の確認を�
         .unwrap()
         .member_capacities_n
         .retain(|(id, _)| *id != ElemId(2));
+    app.set_holding_review_conditions(false, true);
+    app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+    assert!(app.holding_report_rows().group_warnings.iter().any(|d| {
+        d.code == "D08015"
+            && d.severity == sepika_core::diagnostic::DiagSeverity::Warning
+            && d.message.contains("柱梁仕口・継手")
+            && d.message.contains("筋かいの端部・接合部")
+            && d.message.contains("保有耐力接合の条件を満たすと仮定")
+    }));
+    app.set_holding_review_conditions(false, false);
     app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
     let ds = |app: &mut App| {
         app.compute_unconfirmed_holding_capacity()
@@ -2115,7 +2125,10 @@ fn steel_ds_門形架構は柱だけの耐力で判定し保存点の確認を�
             .ds
     };
     assert_eq!(ds(&mut app), 0.30);
-    assert!(app.holding_reasons(&[]).join("").contains("S非ヒンジ柱"));
+    assert!(app
+        .holding_reasons(&[], &[])
+        .join("")
+        .contains("S非ヒンジ柱"));
     app.edit_steel_ds_checks(|layer, scope, check| {
         assert_eq!(layer, 0);
         assert_eq!(scope.members.len(), 3);
@@ -2131,6 +2144,8 @@ fn steel_ds_門形架構は柱だけの耐力で判定し保存点の確認を�
         check.frame_connections = Some(true);
         check.lateral_bracing = Some(true);
         check.basis = "梁両端ヒンジの検証用仮定".into();
+        check.bounds.story_min_n = 1_900_000;
+        check.bounds.basis = "別途確認した値を保存".into();
     });
     assert_eq!(ds(&mut app), 0.25);
     let csv = crate::summary::build_report_csv(&app);
@@ -2162,7 +2177,7 @@ fn steel_ds_門形架構は柱だけの耐力で判定し保存点の確認を�
         assert_eq!(ds(&mut reopened), 0.25);
         std::mem::swap(&mut app, &mut reopened);
     }
-    let reasons = app.holding_reasons(&[]).join("");
+    let reasons = app.holding_reasons(&[], &[]).join("");
     assert!(!reasons.contains("S非ヒンジ柱"));
     assert!(!reasons.contains("柱脚の有無"));
     assert!(app.holding_report_rows().group_warnings.iter().any(|d| {
@@ -9504,7 +9519,7 @@ fn ds871_rc_conditions_exclude_orthogonal_beams_and_identify_joint_targets() {
     app.load_model(model);
     for direction in [SeismicDir::X, SeismicDir::Y] {
         app.core.scoped.pushover_view_dir = direction;
-        let reason = app.holding_reasons(&[]).join("\n");
+        let reason = app.holding_reasons(&[], &[]).join("\n");
         assert!(reason.contains("Ds算定階の崩壊時応力・破壊形式"));
         assert!(reason.contains("RC非ヒンジ柱種別"));
         assert!(reason.contains("対象だけの最低種別"));
@@ -9548,7 +9563,7 @@ fn ds871_s_frame_detects_rc_foundation_beam_outside_layers_without_conversion() 
     model.sections.push(section);
     model.elements.push(beam);
     app.load_model(model);
-    let reason = app.holding_reasons(&[]).join("\n");
+    let reason = app.holding_reasons(&[], &[]).join("\n");
     assert!(
         reason.contains(&format!("RC梁 ID {beam_id}（層外を含む）")),
         "{reason}"

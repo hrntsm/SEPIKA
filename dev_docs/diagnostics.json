@@ -1142,6 +1142,13 @@
       "retired": false
     },
     {
+      "code": "D08018",
+      "key": "非崩壊S造階の設計用Dsの判定に用いた未指定条件の仮定",
+      "issued_by": "job",
+      "owner": "job",
+      "retired": false
+    },
+    {
       "code": "D09000",
       "key": "組合せが水平力のないケースを参照",
       "issued_by": "app",

@@ -199,9 +199,18 @@ pub fn compute_pushover(
 
 /// 同じ全体軸の正負加力を独立したrunとして実行する。
 pub fn compute_pushover_signed(
+    model: sepika_core::model::Model,
+    cfg: AnalysisSettings,
+    sign: sepika_solver::nonlinear::pushover::PushoverSign,
+) -> JobResult<sepika_solver::nonlinear::pushover::PushoverResult> {
+    run_pushover(model, cfg, sign, None)
+}
+
+pub(crate) fn run_pushover(
     mut model: sepika_core::model::Model,
     cfg: AnalysisSettings,
     sign: sepika_solver::nonlinear::pushover::PushoverSign,
+    extension: Option<sepika_solver::nonlinear::pushover::WallShearExtension>,
 ) -> JobResult<sepika_solver::nonlinear::pushover::PushoverResult> {
     use sepika_solver::nonlinear::pushover::{pushover_with_brittle_check, PushoverError};
 
@@ -246,6 +255,7 @@ pub fn compute_pushover_signed(
         cfg.push_omit_gravity_bending,
         cfg.ductility_method,
         Some(sepika_design_jp::ultimate::brittle_shear_ratios),
+        extension,
     )
     .map_err(|error| match error {
         PushoverError::InvalidInput(reason) => JobError::InvalidInput(reason),

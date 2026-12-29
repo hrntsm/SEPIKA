@@ -34,6 +34,9 @@ pub(super) fn render(c: &Chapter, index: &Index<'_>) -> String {
                     writeln!(md, "  - {}", text(gap)).unwrap();
                 }
             }
+            Block::Equation(terms) => {
+                writeln!(md, "{}\n", super::markup::equation(terms, false)).unwrap()
+            }
             Block::Note(s) => writeln!(md, "{}\n", text(s)).unwrap(),
             Block::Table(t) => {
                 writeln!(md, "## {}\n", text(&t.title)).unwrap();

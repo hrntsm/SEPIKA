@@ -1845,6 +1845,30 @@ fn steel_ds_inputs(ui: &mut egui::Ui, app: &mut crate::app::App) {
             );
             ui.label("確認根拠（崩壊形、接合・補剛の照査、FD除去時の検討など）");
             ui.text_edit_multiline(&mut check.basis);
+            ui.collapsing("非崩壊S造階のDsの成立範囲（自動判定）", |ui| {
+                let b = &mut check.bounds;
+                ui.label("非崩壊S造階では未指定の柱脚・接合・横補剛・柱耐力低減・脆性破壊等の条件を仮定し、警告付きでDsを採用します。柱脚の割当がある階は柱脚とRC側の確認が必要です。確認した条件には根拠を記入してください。");
+                ui.checkbox(&mut b.base, "柱脚の強度・靱性を確認しDs割増し不要");
+                ui.checkbox(&mut b.transfer, "RC側への伝達・定着と接合部の安全性を確認");
+                ui.checkbox(&mut b.cold_formed, "冷間成形角形鋼管の柱耐力低減を検討済み（必要な低減を反映）");
+                ui.checkbox(&mut b.resistance, "脆性破壊・耐力低下を含めて耐力の成立範囲を確認");
+                if scope.braced {
+                    ui.label("別途検証した限界値 [N]。0は指定なし。初回崩壊時の層せん断力やQuをそのまま転記しないでください。");
+                    ui.checkbox(&mut b.no_reversal, "筋かいの引張・圧縮の向きが維持されることを確認");
+                    for (label, value) in [
+                        ("層耐力下限", &mut b.story_min_n),
+                        ("層耐力上限", &mut b.story_max_n),
+                        ("筋かい水平耐力下限", &mut b.brace_min_n),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            ui.add(egui::DragValue::new(value).suffix(" N"));
+                        });
+                    }
+                }
+                ui.label("確認根拠（対象外の理由、耐力の上下限と維持条件）");
+                ui.text_edit_multiline(&mut b.basis);
+            });
         });
     });
 }

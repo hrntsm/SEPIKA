@@ -26,6 +26,13 @@ use sepika_solver::nonlinear::pushover::{
 };
 use std::time::SystemTime;
 
+/// パースの初期視点からの旋回・俯仰角 [rad] に対する画面右・下・手前方向の単位ベクトル。
+pub fn orbit_axes(turn_rad: f64, tilt_rad: f64) -> [[f64; 3]; 3] {
+    let (a, b) = (0.56 + turn_rad).sin_cos();
+    let (d, e) = (0.48 + tilt_rad).sin_cos();
+    [[b, a, 0.], [a * d, -b * d, -e], [a * e, -b * e, d]]
+}
+
 /// 応力図で表示できる成分。
 ///
 /// 部材内力ベクトル `[N, Qy, Qz, Mx, My, Mz]` の 6 成分に 1 対 1 で対応し、
@@ -50,6 +57,17 @@ pub enum ForceComponent {
 pub use sepika_element::frame::moment_curve::DiagramPlane;
 
 impl ForceComponent {
+    /// 投影した材軸の単位方向と局所軸から、画面上（右・下正）の正値の張り出し方向を返す。
+    pub fn screen_normal(self, [x, y]: [f32; 2], out: [f32; 2]) -> [f32; 2] {
+        let normal = [y, -x];
+        let sense = if out[0] * normal[0] + out[1] * normal[1] < -1e-4 {
+            -1.
+        } else {
+            1.
+        };
+        normal.map(|v| v * sense * self.plot_sign() as f32)
+    }
+
     /// 表示順（凡例・チェックボックスの並び）。内力ベクトルの添字順と同じ。
     pub const ALL: [ForceComponent; 6] = [
         ForceComponent::N,
@@ -744,6 +762,21 @@ impl MnCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 初期パースは鉛直上向きで曲げの張り出しを局所軸に合わせる() {
+        let [right, down, _] = orbit_axes(0., 0.);
+        assert_eq!(right[2], 0.);
+        assert!(down[2] < 0. && right[0] > 0. && right[1] > 0.);
+        assert_eq!(
+            ForceComponent::Mz.screen_normal([1., 0.], [0., 1.]),
+            [0., 1.]
+        );
+        assert_eq!(
+            ForceComponent::My.screen_normal([1., 0.], [0., 1.]),
+            [0., -1.]
+        );
+    }
 
     #[test]
     fn 梁の曲げだけを補間し曲げ面に応じて張り出し符号を選ぶ() {

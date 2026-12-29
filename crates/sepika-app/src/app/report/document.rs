@@ -24,6 +24,7 @@ pub(super) struct Chapter {
 
 pub(super) enum Block {
     Note(String),
+    Equation(Vec<String>),
     Table(Table),
     Figure(Box<figures::Figure>),
 }
@@ -57,6 +58,32 @@ impl Chapter {
         self.blocks.push(Block::Note(text.into()));
     }
 
+    fn equation(&mut self, expression: &str) {
+        self.blocks.push(Block::Equation(
+            expression
+                .split(" = ")
+                .enumerate()
+                .flat_map(|(i, term)| {
+                    let mut terms = Vec::new();
+                    if i > 0 {
+                        terms.push("=".into());
+                    }
+                    if term.contains(" / ") {
+                        terms.push(
+                            term.replace(" / ", "/")
+                                .replace('|', " | ")
+                                .trim()
+                                .to_string(),
+                        );
+                    } else {
+                        terms.extend(term.split_whitespace().map(str::to_owned));
+                    }
+                    terms
+                })
+                .collect(),
+        ));
+    }
+
     fn table(&mut self, title: impl Into<String>, columns: &'static [&'static str]) -> &mut Table {
         self.blocks.push(Block::Table(Table {
             title: title.into(),
@@ -73,7 +100,7 @@ impl Chapter {
     pub(super) fn rows(&self) -> impl Iterator<Item = &Row> {
         self.blocks.iter().flat_map(|block| match block {
             Block::Table(table) => table.rows.as_slice(),
-            Block::Note(_) | Block::Figure(_) => &[],
+            Block::Note(_) | Block::Equation(_) | Block::Figure(_) => &[],
         })
     }
 }
@@ -224,6 +251,14 @@ impl Report<'_> {
         let mut methods = chapter!("算出方法", "算出方法と単位", "methods");
         let data = &self.methods;
         methods.note(data["limitations"].as_str().unwrap_or_default());
+        for (id, name) in [
+            ("story-drift", "層間変形角"),
+            ("story-metrics", "形状係数"),
+            ("holding", "必要保有水平耐力"),
+        ] {
+            methods.note(name);
+            self.method_equation(&mut methods, id);
+        }
         let table = methods.table("方法の定義", &["方法ID", "掲載節", "記録内容"]);
         for (id, method) in data["methods"]
             .as_object()
@@ -233,7 +268,10 @@ impl Report<'_> {
                 .as_object()
                 .ok_or("算出方法の定義が不正です")?
                 .iter()
-                .filter(|(key, _)| *key != "chapter")
+                .filter(|(key, _)| {
+                    !(matches!(key.as_str(), "chapter" | "expression")
+                        || id == "story-drift" && *key == "selection")
+                })
                 .map(|(key, v)| {
                     format!(
                         "{key}　{}",

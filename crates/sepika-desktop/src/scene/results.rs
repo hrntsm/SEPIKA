@@ -349,13 +349,7 @@ impl Sheet {
                             continue;
                         };
                         let out = self.vector(c.plane().axis(frame.rot));
-                        let normal = [axis[1], -axis[0]];
-                        let sense = if out[0] * normal[0] + out[1] * normal[1] < -1e-4 {
-                            -1.
-                        } else {
-                            1.
-                        };
-                        let dir = normal.map(|v| v * sense * c.plot_sign() as f32);
+                        let dir = c.screen_normal(axis, out);
                         let mut last: Option<(Point, f64)> = None;
                         let mut largest = (a, 0., 0.);
                         for &(xi, force) in samples {

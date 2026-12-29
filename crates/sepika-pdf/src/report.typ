@@ -88,10 +88,13 @@
 })])
 #let cite-row(id, body) = {
   let tag = "row-" + id
-  jump(tag, [#body #box(height: 10pt, baseline: 2pt, width: if doc.pages_per_volume == none { 86pt } else { 104pt }, context {
+  let width = if doc.pages_per_volume == none { 86pt } else { 104pt }
+  jump(tag, [#body #box(height: 10pt, baseline: 2pt, width: width, context {
     let dest = query(label(tag)).first()
     let page = dest.location().page()
-    text(size: 8pt, dest.value + " " + volume(page) + "p." + str(page))
+    let address = dest.value + " " + volume(page) + "p." + str(page)
+    let natural = measure(text(size: 8pt, address)).width
+    text(size: 8pt * calc.min(1, (width - 1pt) / natural), address)
   })])
 }
 #let ref-count(row) = row.related.len() + row.backlinks.len() + row.figures.len()
@@ -219,6 +222,22 @@
   }
   for gap in b.gaps { block(text(warning, wrap(gap))) }
 }
+#let equation(terms) = {
+  let part(s) = {
+    if s.len() > 1 and ("F", "Q", "D", "u").contains(s.first()) {
+      [#s.first()#sub(s.slice(1))]
+    } else { s }
+  }
+  let row = terms.map(s => {
+    let parts = s.split("/")
+    if parts.len() == 2 {
+      let num = parts.first().split(" ").map(part).join([ ])
+      box(baseline: 0.7em, align(center, stack(dir: ttb, spacing: 3pt,
+        block(stroke: (bottom: 0.6pt + ink), inset: (x: 2pt, bottom: 5pt), num), part(parts.last()))))
+    } else { part(s) }
+  })
+  align(center, text(size: 12pt, row.join([ ])))
+}
 #let number = 0
 #for chapter in doc.chapters {
   pagebreak()
@@ -226,6 +245,8 @@
   for b in chapter.blocks {
     if b.kind == "Note" {
       block(width: 100%, wrap(b.text))
+    } else if b.kind == "Equation" {
+      equation(b.terms)
     } else if b.kind == "Table" {
       number += 1
       tabular(b, number)

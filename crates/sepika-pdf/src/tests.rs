@@ -22,6 +22,16 @@ fn sample(chapters: Vec<Chapter<'_>>) -> PrintDocument<'_> {
     }
 }
 
+#[test]
+fn 分数と添字を含む式を日本語と同じ紙面に組む() {
+    let terms = ["θ", "=", "δ/h", "=", "max | u上 − u下 |/h"].map(String::from);
+    let doc = sample(vec![Chapter {
+        title: "層間変形角",
+        blocks: vec![Block::Equation { terms: &terms }],
+    }]);
+    assert!(layout(&doc).unwrap().page_count() >= 3);
+}
+
 fn diagram(count: usize) -> Block<'static> {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><path d="M0 0L100 40" stroke="black"/></svg>"#;
     Block::Figure {

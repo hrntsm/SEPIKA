@@ -41,7 +41,7 @@ pub use driver::{
 };
 pub use rc_wall_shear::{
     BrittleQu, RcWallShearBreak, RcWallShearCheck, RcWallShearHistory, RcWallShearStep,
-    RcWallShearUpper, RcWallSideColumnFaces,
+    RcWallShearUpper, RcWallSideColumnFaces, WallShearExtension,
 };
 pub use response::{story_drifts_by, story_reference_node};
 pub use steel_limits::{SteelEvaluation, SteelLimitCheck, SteelLimitKind};

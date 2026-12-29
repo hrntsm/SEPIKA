@@ -1,6 +1,6 @@
 # 大臣認定主筋の許容応力度と梁・柱のQD1（Issue #1937）
 
-[判断](../adr/0352-approved-main-rebar.md)・[製品の扱い](../../docs/design/allowable/01_02_鉄筋の許容応力度.md#usd590系usd685系主筋の使用条件と確認の限界)・[Issue #1937](https://github.com/hrntsm/SEPIKA/issues/1937)
+[判断](../adr/0355-approved-main-rebar.md)・[製品の扱い](../../docs/design/allowable/01_02_鉄筋の許容応力度.md#usd590系usd685系主筋の使用条件と確認の限界)・[Issue #1937](https://github.com/hrntsm/SEPIKA/issues/1937)
 
 ## 原典と採用条件
 

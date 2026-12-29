@@ -11,6 +11,7 @@ mod plot;
 struct View {
     center: Point,
     scale: f64,
+    tall: bool,
 }
 
 impl View {
@@ -39,21 +40,24 @@ impl View {
                 Shape::Dimension(..) | Shape::Ordinate(..) => {}
             }
         }
+        let tall = f.items.iter().any(|i| i.caption.is_some());
         let mut center = [0.; 2];
         let mut scale = f64::INFINITY;
         for i in 0..2 {
             if low[i] <= high[i] {
                 center[i] = low[i] * 0.5 + high[i] * 0.5;
-                scale = scale.min([760., 355.][i] / (high[i] - low[i]));
+                scale = scale.min([760., if tall { 620. } else { 355. }][i] / (high[i] - low[i]));
             }
         }
         Self {
             center,
+            tall,
             scale: if scale.is_finite() { scale } else { 1. },
         }
     }
     fn coord(&self, i: usize, v: f64) -> f64 {
-        [520., 309.][i] + (v - self.center[i]) * self.scale * [1., -1.][i]
+        [520., if self.tall { 458. } else { 309. }][i]
+            + (v - self.center[i]) * self.scale * [1., -1.][i]
     }
     fn project(&self, [x, y]: Point) -> Point {
         [self.coord(0, x), self.coord(1, y)]
@@ -63,6 +67,14 @@ impl View {
 fn paint(ink: Ink) -> (&'static str, &'static str, f64, &'static str) {
     use Ink::*;
     match ink {
+        Skeleton => ("#516b80", "none", 2., "none"),
+        MomentMinus => ("#c04c34", "none", 1.7, "none"),
+        MomentPlus => ("#1764b4", "none", 1.7, "none"),
+        Good => ("#148366", "none", 3., "none"),
+        Caution => ("#b47609", "none", 3., "none"),
+        Unrated => ("#788491", "none", 3., "4 3"),
+        Excess => ("#c33c36", "none", 3., "none"),
+        Slab => ("#498578", "#edf8f4", 1.5, "none"),
         Positive => ("#1259a2", "none", 2.5, "none"),
         Negative => ("#ad4331", "none", 2.5, "none"),
         Displaced => ("#00796b", "none", 3., "8 3"),
@@ -123,6 +135,13 @@ fn draw(out: &mut String, v: &View, s: &Shape) {
         Shape::Circle(p, r, ink) => {
             let (stroke, fill, width, _) = paint(*ink);
             let [x, y] = v.project(*p);
+            if matches!(
+                ink,
+                Ink::Good | Ink::Caution | Ink::Excess | Ink::Unrated | Ink::Reference
+            ) {
+                writeln!(out,r#"<circle cx="{x:.2}" cy="{y:.2}" r="5" fill="{stroke}" stroke="white" stroke-width="1"/>"#).unwrap();
+                return;
+            }
             if matches!(ink, Ink::Panel | Ink::Column) {
                 let size = if matches!(ink, Ink::Panel) { 21. } else { 13. };
                 writeln!(out,r#"<rect x="{}" y="{}" width="{size}" height="{size}" stroke="{stroke}" fill="{fill}" stroke-width="{width}"/>"#,x-size/2.,y-size/2.).unwrap();
@@ -141,8 +160,9 @@ fn draw(out: &mut String, v: &View, s: &Shape) {
         }
         Shape::Grid(i, t, label) => {
             let x = v.coord(*i, *t);
+            let bottom = if v.tall { 795 } else { 505 };
             let (line, a, b) = if *i == 0 {
-                (format!("M{x} 105V505"), x, 98.)
+                (format!("M{x} 105V{bottom}"), x, 98.)
             } else {
                 (format!("M111 {x}H920"), 70., x + 5.)
             };
@@ -150,6 +170,9 @@ fn draw(out: &mut String, v: &View, s: &Shape) {
             writeln!(out,r##"<path d="{line}" stroke="#98aeb8" stroke-dasharray="7 5"/><text x="{a}" y="{b}" text-anchor="middle">{label}</text>"##).unwrap();
         }
         Shape::Dimension(i, lo, hi) => {
+            if v.tall {
+                return;
+            }
             let a = v.coord(*i, *lo);
             let b = v.coord(*i, *hi);
             let c = (a + b) / 2.;
@@ -223,9 +246,13 @@ pub(super) fn sheet(f: &Figure, source: &str, links: Option<(&Index<'_>, &str)>)
         escape(&wrap(&f.title, 83)[0])
     )
     .unwrap();
-    let (top, _) = graphic(&mut body, f, links);
+    let (top, omitted) = graphic(&mut body, f, links);
     writeln!(body,r##"<rect x="32" y="{top}" width="976" height="38" rx="4" fill="#e4f1ef"/><text x="48" y="{}" fill="#14564e">{}</text>"##,top+24,escape(f.legend)).unwrap();
     let mut y = top + 65;
+    if omitted > 0 {
+        writeln!(body,r##"<text x="40" y="{y}" fill="#83400a">図中に配置できない記号 {omitted} 件。下の明細を参照してください。</text>"##).unwrap();
+        y += 26;
+    }
     for item in f.drawing_items() {
         if matches!(item.ink, Ink::FloorLoad(_)) && item.point_mm.is_some() {
             continue;
@@ -306,11 +333,17 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
                 body.push_str("</a>");
             }
         }
-        top = 565;
+        top = if v.tall { 834 } else { 565 };
+    }
+    if v.tall {
+        omitted = captions(body, &v, f, links);
     }
     let mut badges = String::new();
     let mut taken: Vec<(Point, f64)> = Vec::new();
     for (i, item) in f.items.iter().enumerate() {
+        if item.caption.is_some() {
+            continue;
+        }
         let Some(p) = item.point_mm else { continue };
         let [x, y] = v.project(p);
         let (color, _, width, dash) = paint(item.ink);
@@ -371,4 +404,69 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
     }
     body.push_str(&badges);
     (top, omitted)
+}
+
+fn captions(out: &mut String, v: &View, f: &Figure, links: Option<(&Index<'_>, &str)>) -> usize {
+    let mut taken = Vec::<(Point, f64, f64)>::new();
+    let mut labels = String::new();
+    let mut omitted = 0;
+    for item in &f.items {
+        let (Some(point), Some(caption)) = (item.point_mm, &item.caption) else {
+            continue;
+        };
+        let [x, y] = v.project(point);
+        let [dx, dy] = caption.offset;
+        let (color, _, _, _) = paint(item.ink);
+        let w = caption
+            .lines
+            .iter()
+            .map(|s| {
+                s.chars()
+                    .map(|c| if c.is_ascii() { 9.5 } else { 15. })
+                    .sum::<f64>()
+            })
+            .fold(0., f64::max)
+            + 7.;
+        let h = caption.lines.len() as f64 * 17. + 3.;
+        let candidate = (0..=8)
+            .flat_map(|i| {
+                (-i..=i).flat_map(move |j| [i, -i].into_iter().flat_map(move |k| [[j, k], [k, j]]))
+            })
+            .map(|[i, j]| [x + dx + 18. * f64::from(i), y + dy + 18. * f64::from(j)])
+            .find(|&[a, b]| {
+                a - w / 2. >= 12.
+                    && a + w / 2. <= 1028.
+                    && b - h / 2. >= 108.
+                    && b + h / 2. <= 824.
+                    && taken.iter().all(|([u, t], width, height)| {
+                        (a - u).abs() > (w + width) / 2. + 2.
+                            || (b - t).abs() > (h + height) / 2. + 2.
+                    })
+            });
+        let Some([a, b]) = candidate else {
+            omitted += 1;
+            continue;
+        };
+        taken.push(([a, b], w, h));
+        if let Some((id, (index, base))) = item.target.as_ref().zip(links) {
+            link(&mut labels, id, index, base);
+        }
+        writeln!(out,r#"<path d="M{x:.2} {y:.2}L{a:.2} {b:.2}" stroke="{color}" stroke-width="1.2"/><circle cx="{x:.2}" cy="{y:.2}" r="3" fill="{color}"/>"#).unwrap();
+        writeln!(labels,r#"<g transform="translate({a:.2} {b:.2})" font-size="15" fill="{color}" text-anchor="middle"><title>{}</title><rect x="{}" y="{}" width="{w}" height="{h}" rx="2" fill="white" fill-opacity="0.96"/>"#,escape(&item.detail),-w/2.,-h/2.).unwrap();
+        for (i, line) in caption.lines.iter().enumerate() {
+            writeln!(
+                labels,
+                r#"<text y="{}">{}</text>"#,
+                15. + 17. * i as f64 - h / 2.,
+                escape(line)
+            )
+            .unwrap();
+        }
+        labels.push_str("</g>");
+        if links.is_some() && item.target.is_some() {
+            labels.push_str("</a>");
+        }
+    }
+    out.push_str(&labels);
+    omitted
 }

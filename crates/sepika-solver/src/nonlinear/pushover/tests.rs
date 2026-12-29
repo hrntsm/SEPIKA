@@ -4171,6 +4171,7 @@ fn wall_pushover_reports_lambda_cap_without_claiming_drift_target() {
             false,
             DuctilityMethod::default(),
             None,
+            None,
         )
     };
     assert!(solve(0).is_err());

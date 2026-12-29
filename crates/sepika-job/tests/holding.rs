@@ -207,7 +207,8 @@ fn 鉄骨柱脚は未入力だけで採用を保留せず割当後に未確認�
     use sepika_core::model::{ColumnBaseKind, ColumnBaseSpec, Model, SectionBase};
     use sepika_design_jp::secondary::adoption::adoption_reasons;
 
-    let reasons = |m: &Model| adoption_reasons(m, m, SeismicDir::X, None, false, None).join("");
+    let reasons =
+        |m: &Model| adoption_reasons(m, m, SeismicDir::X, None, false, None, &[]).join("");
     let mut model = fixture::steel_panel_model();
     assert!(!reasons(&model).contains("柱脚"));
     model.column_bases.push(ColumnBaseSpec {

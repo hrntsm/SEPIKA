@@ -321,10 +321,9 @@ pub fn earlier_drift_target(
 pub(super) fn validate_story_records(
     evaluation_model: &Model,
     n_stories: usize,
-    ds: (&EvaluationPoint, &PushoverResult),
-    capacity: (&EvaluationPoint, &PushoverResult),
+    points: &[(&EvaluationPoint, &PushoverResult)],
 ) -> Result<(), String> {
-    for (point, run) in [ds, capacity] {
+    for &(point, run) in points {
         let record = design::confirmed_response(run, point, point.purpose)?;
         if record.cuts.len() != n_stories {
             return Err("評価点の層数が現在モデルと一致しません".into());
@@ -358,7 +357,7 @@ pub(super) fn validate_story_records(
         .iter()
         .filter(|e| matches!(e.kind, sepika_core::model::ElementKind::Wall))
     {
-        for (point, run) in [ds, capacity] {
+        for &(point, run) in points {
             run.wall_response_at(elem.id, point.step)
                 .map_err(|reason| format!("壁要素 {:?}: {}", elem.id, reason.description()))?;
         }

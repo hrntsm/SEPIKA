@@ -279,6 +279,8 @@ pub fn confirmed_response<'a>(
     point: &EvaluationPoint,
     purpose: EvaluationPurpose,
 ) -> Result<&'a ConfirmedStepResponse, ConfirmedResponseError> {
+    run.validate_evaluation_purpose(purpose)
+        .map_err(ConfirmedResponseError::unresolved)?;
     if let Some(reason) = &run.steel_design_issue {
         return Err(ConfirmedResponseError::unresolved(reason.clone()));
     }
