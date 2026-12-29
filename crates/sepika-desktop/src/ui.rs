@@ -1055,6 +1055,7 @@ impl Shell {
                             | Tool::Frame(_)
                             | Tool::Materials
                             | Tool::Levels
+                            | Tool::Geometry
                             | Tool::ColumnBase
                     )
                 )
@@ -1163,6 +1164,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "fit" | "ze" | "全体表示" => Action::Fit,
         "split" => Action::Split,
         "table" => Action::Dock(Dock::Members),
+        "geometry" | "拘束" | "通り芯" => Action::Build(Build::Begin(Tool::Geometry)),
         "grid" | "表入力" | "一括編集" => Action::Build(Build::Begin(Tool::Grid)),
         "copystory" | "階複製" => Action::Build(Build::Begin(Tool::Copy)),
         "sections" | "断面リスト" => Action::Dock(Dock::Sections),

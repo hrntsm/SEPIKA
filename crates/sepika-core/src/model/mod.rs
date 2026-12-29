@@ -13,6 +13,8 @@ mod weight_input;
 pub use weight_input::*;
 mod assignment_region;
 mod axis;
+mod layout;
+pub use layout::*;
 mod beam_bolt;
 mod beam_placement;
 mod column_end_supports;
