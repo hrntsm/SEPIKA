@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0351](../0351-story-links.md) | 階複製の建物節点と、基準階からの部材別・項目別連動 | — |
 | [0343](../0343-new-ui-rendering.md) | 新UIのWindows向け描画構成とアプリケーションAPIの境界 | — |
 | [0344](../0344-frame-topology.md) | 建物の入力材から解析用の節点と区間を再生成する | [0345](../0345-linear-frame-segments.md)、[0335](../0335-brace-pairs.md) |
 | [0345](../0345-linear-frame-segments.md) | 元材での準備計算と区間ごとの線形静的応答 | [0346](../0346-segment-combinations.md) |
