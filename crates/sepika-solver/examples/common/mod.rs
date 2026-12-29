@@ -214,6 +214,7 @@ pub fn column_beam_sections() -> Vec<Section> {
 /// 密度 0 として自重は考えない（ベンチは節点質量・階の地震用重量を直接与える）。
 pub fn sn400_steel() -> Vec<Material> {
     vec![Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),

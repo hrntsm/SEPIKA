@@ -66,6 +66,7 @@ fn make_cantilever_model() -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -125,6 +126,7 @@ fn add_concrete_wall_section(model: &mut Model, thickness: Option<f64>) -> Secti
         fc: Some(24.0),
         fy: None,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     let id = SectionId(model.sections.len() as u32);
@@ -873,6 +875,7 @@ fn test_model_issues_rejects_slab_without_section() {
 
     let mid = sepika_core::ids::MaterialId(model.materials.len() as u32);
     model.materials.push(sepika_core::model::Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: mid,
@@ -1027,6 +1030,7 @@ fn make_two_story_diaphragm_model(
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1641,6 +1645,7 @@ fn ss_beam_udl(l: f64, w: f64) -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -2194,6 +2199,7 @@ fn test_model_issues_warns_floating_plate() {
     let sid = SectionId(model.sections.len() as u32);
     let mid = MaterialId(model.materials.len() as u32);
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: mid,

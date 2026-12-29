@@ -10,6 +10,7 @@ use sepika_core::section_shape::{RcBeamRebar, SectionShape};
 
 fn steel_material() -> Material {
     Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),

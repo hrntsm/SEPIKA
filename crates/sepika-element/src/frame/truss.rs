@@ -226,6 +226,7 @@ mod tests {
                 property_basis: Default::default(),
             }],
             materials: vec![Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),

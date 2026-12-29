@@ -73,6 +73,7 @@ fn make_1dof_spring_model() -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -148,6 +149,7 @@ fn make_shear_2dof_model() -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -264,6 +266,7 @@ fn make_portal_frame_like_model(top_mass: f64) -> Model {
         elements,
         sections: vec![col_section, beam_section],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -644,6 +647,7 @@ fn make_diaphragm_columns_model(top_mass: f64, rot_mass: f64) -> Model {
         ],
         sections: vec![col_section],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -831,6 +835,7 @@ fn make_four_column_diaphragm_model(top_mass: f64, rot_mass: f64) -> Model {
         elements,
         sections: vec![col_section],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -973,6 +978,7 @@ fn make_mass_chain_model(n_masses: usize) -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1145,6 +1151,7 @@ fn test_eigen_consistent_mass_orientation_invariant() {
                 fc: None,
                 fy: Some(235.0),
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             }],
             ..Default::default()

@@ -1043,6 +1043,13 @@
       "retired": false
     },
     {
+      "code": "D07048",
+      "key": "大臣認定主筋の指定強度と使用条件の確認",
+      "issued_by": "design-jp",
+      "owner": "design-jp",
+      "retired": false
+    },
+    {
       "code": "D08000",
       "key": "階未定義による地震力生成不可",
       "issued_by": "job",

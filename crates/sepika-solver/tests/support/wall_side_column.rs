@@ -63,6 +63,7 @@ pub fn fixture(shape: Option<SectionShape>, category: MaterialCategory) -> Model
         fc,
         fy,
         shear: None,
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
     };

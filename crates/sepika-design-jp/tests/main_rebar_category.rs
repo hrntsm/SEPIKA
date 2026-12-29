@@ -214,6 +214,131 @@ fn rc_column_pure_tension_uses_steel_above_fc60() {
 }
 
 #[test]
+fn approved_main_bar_allowable_uses_only_the_specified_term() {
+    for mut model in rc_members(rc_standard_beam::model()) {
+        assign_main_rebar(&mut model, MaterialCategory::Rebar);
+        let main = model.sections[0].rebar_material.unwrap().index();
+        let beam = matches!(
+            model.sections[0].shape,
+            Some(SectionShape::RcBeamRect { .. })
+        );
+        match model.sections[0].shape.as_mut().unwrap() {
+            SectionShape::RcColumnRect { rebar, .. } => {
+                rebar.main_dia = RebarSize::Standard(StandardRebar::D19)
+            }
+            SectionShape::RcColumnCircle { rebar, .. } => {
+                rebar.main_dia = RebarSize::Standard(StandardRebar::D19)
+            }
+            _ => {}
+        }
+        let kind = if beam {
+            CheckKind::Bending
+        } else {
+            CheckKind::AxialBending
+        };
+        let load = if beam {
+            [0., 1000., 0., 0., 0., 10e6]
+        } else {
+            [1e6, 0., 0., 0., 0., 0.]
+        };
+        let check = |model: &Model, term| {
+            let rows = allowable_checks_with_demand(
+                model,
+                load,
+                &MemberDesignCheckOptions {
+                    term,
+                    ..Default::default()
+                },
+            );
+            rows.iter().find_map(|(_, _, row)| {
+                let CheckOutcome::Checked(result) = row else {
+                    return None;
+                };
+                result
+                    .components
+                    .iter()
+                    .find(|c| c.kind == kind)
+                    .map(|c| c.ratio)
+            })
+        };
+        for name in [
+            "USD590",
+            "USD590A",
+            " USD590B ",
+            "USD685",
+            "USD685A",
+            "USD685B",
+        ] {
+            let mat = &mut model.materials[main];
+            mat.name = name.into();
+            mat.fy = Some(590.);
+            mat.approved_rebar.long_term_n_mm2 = Some(292.5);
+            mat.approved_rebar.short_term_n_mm2 = None;
+            assert_eq!(check(&model, LoadTerm::Short), None);
+            let long = check(&model, LoadTerm::Long).expect("長期用Fだけで長期を照査");
+            model.materials[main].approved_rebar.long_term_n_mm2 = None;
+            model.materials[main].approved_rebar.short_term_n_mm2 = Some(685.);
+            assert_eq!(check(&model, LoadTerm::Long), None);
+            let short = check(&model, LoadTerm::Short).expect("短期用Fだけで短期を照査");
+            if beam {
+                assert!(short < long);
+            } else {
+                assert!((long - 2.237_436_792_411).abs() < 1e-10, "{name} {long}");
+                assert!((short - 0.636_934_561_343).abs() < 1e-10, "{name} {short}");
+            }
+        }
+    }
+}
+
+#[test]
+fn approved_main_bar_warning_identifies_the_specified_strength_and_the_limit() {
+    let mut model = rc_standard_beam::model();
+    assign_main_rebar(&mut model, MaterialCategory::Rebar);
+    let main = model.sections[0].rebar_material.unwrap().index();
+    let mat = &mut model.materials[main];
+    mat.name = "USD685B".into();
+    mat.fy = Some(685.);
+    mat.approved_rebar.long_term_n_mm2 = Some(292.5);
+    mat.approved_rebar.short_term_n_mm2 = Some(685.);
+    for (term, value) in [
+        (
+            LoadTerm::Long,
+            "長期用基準強度 F=292.5 N/mm²、許容引張・圧縮応力度 195 N/mm²",
+        ),
+        (
+            LoadTerm::Short,
+            "短期用基準強度 F=685 N/mm²、許容引張・圧縮応力度 685 N/mm²",
+        ),
+    ] {
+        let report = run_member_design_checks(
+            &model,
+            &[(
+                ElemId(0),
+                MemberForces {
+                    at: vec![(0.5, [0., 1e3, 0., 0., 0., 10e6])],
+                },
+            )],
+            &[],
+            &MemberDesignCheckOptions {
+                term,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            report.diagnostics.iter().any(|d| d.code == "D07048"
+                && d.severity == sepika_core::diagnostic::DiagSeverity::Warning
+                && d.target == Some(sepika_core::diagnostic::DiagTarget::Member(ElemId(0)))
+                && d.message.contains("USD685B")
+                && d.message.contains(value)
+                && d.message.contains("大臣認定書・指定書")),
+            "{:?}",
+            report.diagnostics
+        );
+    }
+}
+
+#[test]
 fn rc_allowable_usd_grades_withhold_main_bar_checks_and_keep_independent_failures() {
     let demand = [0.0, 10_000_000.0, 0.0, 0.0, 0.0, 1_000_000.0];
     for mut model in rc_members(rc_beam::model(false)) {
@@ -297,7 +422,7 @@ fn rc_allowable_usd590_beam_bond_requires_an_independently_known_bar_shape() {
                 term,
                 ..Default::default()
             };
-            let bond = |model: &Model| {
+            let bond = |model: &Model, kind| {
                 allowable_checks_with_demand(model, demand, &options)
                     .into_iter()
                     .filter_map(|(_, _, outcome)| match outcome {
@@ -305,19 +430,92 @@ fn rc_allowable_usd590_beam_bond_requires_an_independently_known_bar_shape() {
                         CheckOutcome::Skipped { .. } => None,
                     })
                     .flatten()
-                    .find(|row| row.kind == CheckKind::Bond)
+                    .find(|row| row.kind == kind)
             };
             model.materials[main].name = "SD345".into();
             model.materials[main].fy = Some(345.0);
-            let ordinary = bond(&model).expect("既知の異形鉄筋では付着が算定される");
-            assert!(ordinary.ratio > 1.0, "{term:?}: {ordinary:?}");
+            let kinds = [CheckKind::Bond, CheckKind::FlexuralBond];
+            let ordinary = kinds.map(|kind| bond(&model, kind).expect("既知の異形鉄筋の付着"));
             model.materials[main].name = "USD590".into();
             model.materials[main].fy = Some(590.0);
-            assert_eq!(
-                bond(&model),
-                deformed.then_some(ordinary),
-                "{size:?} {term:?}"
+            for (kind, expected) in kinds.into_iter().zip(ordinary) {
+                assert!(expected.ratio > 1.0, "{term:?}: {expected:?}");
+                assert_eq!(
+                    bond(&model, kind),
+                    deformed.then_some(expected),
+                    "{size:?} {term:?} {kind:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unresolved_qd2_amplification_keeps_column_flexural_bond_and_axial_overloads() {
+    let mut model = supported_column::model(false);
+    assign_main_rebar(&mut model, MaterialCategory::Rebar);
+    let main = model.sections[0].rebar_material.unwrap().index();
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut model.sections[0].shape else {
+        unreachable!()
+    };
+    rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
+    let forces = |f| {
+        [(
+            ElemId(0),
+            MemberForces {
+                at: vec![(0., f), (0.5, f), (1., f)],
+            },
+        )]
+    };
+    let gravity = forces([0.; 6]);
+    let response = forces([2e6, 10e6, 0., 0., 0., 0.]);
+    let options = MemberDesignCheckOptions {
+        term: LoadTerm::Short,
+        qd_method: QdMethod::Qd2,
+        long_member_forces: Some(&gravity),
+        rc_shear_amplification: [1.5, 2.].map(|factor| sepika_design_jp::RcShearAmplification {
+            factor: Some(factor),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    for (grade, fy, short, axial_ratio) in [
+        ("USD685B", 685., None, None),
+        ("USD685B", 685., Some(685.), Some(1.273_869_123)),
+        ("SD345", 345., None, Some(2.529_276_374)),
+    ] {
+        let material = &mut model.materials[main];
+        material.name = grade.into();
+        material.fy = Some(fy);
+        material.approved_rebar.short_term_n_mm2 = short;
+        let report = run_member_design_checks(&model, &response, &[], &options).unwrap();
+        let rows = &report.member_checks;
+        assert!(rows.iter().any(|(_, pos, row)| *pos == 0.5 &&
+            matches!(row, CheckOutcome::Skipped { reason } if reason.contains("割増に必要な地震方向"))), "{rows:?}");
+        let ratio = |kind| {
+            rows.iter().find_map(|(_, pos, row)| match row {
+                CheckOutcome::Checked(r) if *pos == 0.5 => r
+                    .components
+                    .iter()
+                    .find(|c| c.kind == kind)
+                    .map(|c| c.ratio),
+                _ => None,
+            })
+        };
+        // Qy方向は3-D19、周長計180 mm、j=471.625 mm、短期許容付着応力度3.465 N/mm²。
+        assert!(
+            (ratio(CheckKind::FlexuralBond).unwrap() - 33.995_970_033).abs() < 1e-8,
+            "{rows:?}"
+        );
+        assert_eq!(ratio(CheckKind::Shear), None, "{rows:?}");
+        if let Some(expected) = axial_ratio {
+            assert!(
+                (ratio(CheckKind::AxialBending).unwrap() - expected).abs() < 1e-8,
+                "{rows:?}"
             );
+        } else {
+            assert_eq!(ratio(CheckKind::AxialBending), None, "{rows:?}");
         }
     }
 }

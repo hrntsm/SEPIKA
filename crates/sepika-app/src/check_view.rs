@@ -16,6 +16,21 @@ use sepika_design_jp::{
     post::{PostCombinationResult, PostDesignResult},
 };
 
+pub const APPROVED_REBAR_WARNING: &str = "警告　設計者は大臣認定書・指定書の強度、使用部位、径、継手、定着などの適用条件を確認してください。";
+
+/// 材料入力時に表示する認定主筋の長期・短期許容応力度。未指定の期間は未算定。
+pub fn approved_rebar_limits(mat: &sepika_core::model::Material) -> String {
+    let limit = |long_term| {
+        sepika_design_jp::material_strength::approved_main_rebar_allowable(mat, long_term)
+            .map_or_else(|| "未算定".into(), |v| format!("{v} N/mm²"))
+    };
+    format!(
+        "主筋の許容引張・圧縮応力度　長期 {}　短期 {}",
+        limit(true),
+        limit(false)
+    )
+}
+
 impl crate::app::App {
     pub fn ultimate_gravity_sources(
         &self,

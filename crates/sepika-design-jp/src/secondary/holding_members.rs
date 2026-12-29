@@ -576,6 +576,7 @@ mod tests {
             fc: None,
             fy: Some(fy),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         };
         (
@@ -590,6 +591,7 @@ mod tests {
                 fc: Some(24.0),
                 fy: None,
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
             steel(2, "SD345", 345.0),

@@ -1,5 +1,5 @@
 use super::{CheckOutcome, DesignCtx, LoadTerm, MemberForcesAt, SectionShape};
-use crate::rc::{main_rebar_grade, rc_allow, rebar_allowable_tension};
+use crate::rc::rc_allow;
 use sepika_core::model::Material;
 use sepika_core::rc_rebar_geom::{RectEdge, SteelSide};
 
@@ -74,8 +74,8 @@ impl Reference<'_> {
         }
         let long = self.ctx.term == LoadTerm::Long;
         let allow = rc_allow(self.mat.fc?, self.mat.concrete_class, None, long);
-        let ft = rebar_allowable_tension(
-            main_rebar_grade(self.ctx.rebar_material.as_ref()),
+        let ft = crate::material_strength::main_rebar_allowable_tension(
+            self.ctx.rebar_material.as_ref(),
             rebar.main_dia.designation_or_diameter_mm(),
             long,
         )?;

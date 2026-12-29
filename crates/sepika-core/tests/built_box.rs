@@ -26,6 +26,7 @@ fn material(category: MaterialCategory, density: f64, fc: Option<f64>) -> Materi
         shear: None,
         fc,
         fy: Some(235.0),
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
     }

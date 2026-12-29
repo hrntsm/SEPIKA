@@ -70,6 +70,7 @@ pub fn column_model(heads_mm: &[[f64; 2]], first_dx_mm: f64, first_dy_mm: f64) -
             shear: None,
             fc: None,
             fy: None,
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         }],

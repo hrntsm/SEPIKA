@@ -83,6 +83,7 @@ fn base_model() -> Model {
         fc: None,
         fy: Some(235.0),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     m.sections.push(Section {

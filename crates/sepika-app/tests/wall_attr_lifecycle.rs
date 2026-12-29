@@ -39,6 +39,7 @@ fn adjacent_walls() -> Model {
         fc: Some(24.0),
         fy: None,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     };
     let mut section = SectionShape::RcWall {

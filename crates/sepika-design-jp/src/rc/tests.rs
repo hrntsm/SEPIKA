@@ -8,6 +8,7 @@ use sepika_core::section_shape::{
 
 pub(crate) fn make_material(fc: f64, grade: &str) -> Material {
     Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -88,6 +89,7 @@ pub(crate) fn make_section(shape: SectionShape) -> Section {
 /// 鉄筋の材料（材料名がグレード名、`fy` が降伏点）。
 pub(crate) fn make_rebar_material(grade: &str, fy: f64) -> Material {
     Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(1),
@@ -341,6 +343,7 @@ fn test_fc_missing_fallback() {
     let shape = rc_rect_shape(300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2);
     let sec = make_section(shape);
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1198,6 +1201,37 @@ mod rc_gravity_contract_tests {
             crate::rc::beam_end_yield_nmm(&model, &model.elements[0]).unwrap();
         assert_eq!(top_i, top_j);
         assert!((bottom_i / bottom_j - 2. / 3.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn attached_girder_yield_uses_registered_fy_independently_of_approved_limits() {
+        use crate::rc::attached::{end_yield, AttachedSection, Strip};
+
+        let (mut model, _) = rc_girder_fixture();
+        let mut wall = AttachedSection::default();
+        wall.strips.push(Strip {
+            plane: 0,
+            start_mm: 300.,
+            end_mm: 600.,
+            thickness_mm: 150.,
+            longitudinal: Some(0.002),
+            transverse: Some(0.002),
+            long_ft: Some(195.),
+            short_ft: Some(345.),
+            shear_ft: Some(345.),
+        });
+        let moments = |model: &Model| end_yield(model, &model.sections[0], &wall, 0, 0.);
+        let standard = moments(&model).unwrap();
+        let main = &mut model.materials[1];
+        main.name = "USD685B".into();
+        main.approved_rebar.short_term_n_mm2 = Some(685.);
+        main.fy = Some(345.);
+        assert_eq!(moments(&model).unwrap(), standard);
+        model.materials[1].fy = Some(685.);
+        let registered = moments(&model).unwrap();
+        assert!(registered[0] > standard[0] || registered[1] > standard[1]);
+        model.materials[1].fy = None;
+        assert!(moments(&model).is_err());
     }
 
     #[test]

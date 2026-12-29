@@ -439,14 +439,20 @@ pub fn rc_standard_deformed_rebar_fy(
     (mat.fy == Some(fy)).then_some(fy)
 }
 
+/// 指定書の基準強度が必要な主筋の材種系列。名称の前後の空白は除く。
+pub fn main_rebar_grade_requiring_approval(grade: &str) -> Option<&'static str> {
+    match grade.trim() {
+        "USD590" | "USD590A" | "USD590B" => Some("USD590"),
+        "USD685" | "USD685A" | "USD685B" => Some("USD685"),
+        _ => None,
+    }
+}
+
 /// 梁・柱の主筋で、適用条件の確認に基づく材料強度の直接入力が必要かを返す。
 /// 既知の高強度鉄筋名と、対応済みJIS材種以外の490 N/mm²を超えるFyを対象とする。
 pub fn requires_direct_high_strength_main_rebar(mat: &crate::model::Material) -> bool {
-    let grade = mat.name.trim();
-    matches!(
-        grade,
-        "USD590" | "USD590A" | "USD590B" | "USD685" | "USD685A" | "USD685B"
-    ) || (!has_jis_rebar_strength_limit(mat) && mat.fy.is_some_and(|fy| fy > 490.0))
+    main_rebar_grade_requiring_approval(&mat.name).is_some()
+        || (!has_jis_rebar_strength_limit(mat) && mat.fy.is_some_and(|fy| fy > 490.0))
 }
 
 /// 保有水平耐力計算で梁・柱の主筋に使う鉄筋区分の材料について、強度の入力不備を返す。
@@ -953,6 +959,7 @@ mod tests {
             fc: None,
             fy: None,
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: factor,
         };
         for name in [
@@ -1051,6 +1058,7 @@ mod tests {
     /// 鉄筋材料の見本（`fy` を指定して作る）。
     fn rebar_mat(name: &str, fy: Option<f64>) -> crate::model::Material {
         crate::model::Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: crate::ids::MaterialId(0),
@@ -1232,6 +1240,7 @@ mod steel_f_resolution_tests {
             fc: None,
             fy,
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         }
     }

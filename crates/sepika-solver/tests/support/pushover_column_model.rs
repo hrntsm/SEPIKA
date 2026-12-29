@@ -90,6 +90,7 @@ pub(crate) fn single_column_model(fy: f64, seismic_weight: f64) -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -157,6 +158,7 @@ pub(super) fn rc_hinge_model() -> (
     sec.rebar_material = Some(MaterialId(1));
     sec.shear_rebar_material = Some(MaterialId(2));
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),

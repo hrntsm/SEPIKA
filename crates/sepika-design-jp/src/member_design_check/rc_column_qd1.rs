@@ -152,19 +152,47 @@ pub(super) fn input(
     {
         return held("有限で正の内法高さを持つ柱区間が成立しません".into(), false);
     }
+    let mut end_issue = None;
+    for (side, name) in ["i端", "j端"].into_iter().enumerate() {
+        let Some(sec) =
+            model.member_section_at(elem, sepika_core::model::MemberPosition::end(side))
+        else {
+            continue;
+        };
+        let Some(main) = sec
+            .rebar_material
+            .and_then(|id| model.materials.get(id.index()))
+        else {
+            continue;
+        };
+        if main.supports_approved_rebar_input()
+            && crate::material_strength::registered_main_rebar_fy(main).is_none()
+        {
+            end_issue = combine_incomplete_reasons(
+                end_issue,
+                Some(&format!(
+                    "{name}の断面「{}」の主筋「{}」の降伏強度 Fy を正の有限値として確認できません",
+                    sec.name, main.name
+                )),
+            );
+        }
+    }
+    let height_hold = |reason: String, issue: Option<String>| match issue {
+        Some(end) => held(format!("{reason}。{end}"), false),
+        None => held(reason, true),
+    };
     if let Some(wall) = connected_wall {
-        return held(
+        return height_hold(
             format!(
                 "柱に接続する壁版 ID {} の付け根位置を確認できないため、内法高さを確認できません",
                 wall.0
             ),
-            true,
+            end_issue,
         );
     }
     let ends = crate::rc::rc_column_end_faces(elem, length_mm, geometry);
     let mut end_axials = [[0.0; 2]; 2];
     let mut height_issue = None;
-    let mut axial_issue = None;
     for (side, end) in ends.iter().enumerate() {
         let name = ["i端", "j端"][side];
         let face = match end {
@@ -176,8 +204,8 @@ pub(super) fn input(
             }
         };
         if side == 0 && face.is_none() && !i_end_axial_cut_is_unambiguous(model, elem) {
-            axial_issue = combine_incomplete_reasons(
-                axial_issue,
+            end_issue = combine_incomplete_reasons(
+                end_issue,
                 Some("i端集中荷重の柱区間側の軸力を確認できません"),
             );
             continue;
@@ -202,21 +230,17 @@ pub(super) fn input(
             (_, None) => "柱端の応答軸力が不足、重複または非有限です",
             _ => "柱端の設計軸力が非有限です",
         };
-        axial_issue = combine_incomplete_reasons(axial_issue, Some(&format!("{name}: {cause}")));
+        end_issue = combine_incomplete_reasons(end_issue, Some(&format!("{name}: {cause}")));
     }
     if let Some(reason) = height_issue {
         let reason = format!("内法高さを確認できません。{reason}");
-        let may_use_qd2 = axial_issue.is_none();
-        return held(
-            combine_incomplete_reasons(Some(reason), axial_issue.as_deref()).unwrap(),
-            may_use_qd2,
-        );
+        return height_hold(reason, end_issue);
     }
     let height_mm = match crate::rc::rc_column_height_from_ends(length_mm, &ends) {
         Ok(height_mm) => height_mm,
         Err(reason) => return held(reason, false),
     };
-    if let Some(reason) = axial_issue {
+    if let Some(reason) = end_issue {
         return held(reason, false);
     }
     Input::Ready {

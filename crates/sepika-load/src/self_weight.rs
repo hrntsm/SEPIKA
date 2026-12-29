@@ -327,6 +327,7 @@ mod tests {
 
     fn rc_material() -> Material {
         Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -642,6 +643,7 @@ mod tests {
             rc_material()
         } else {
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),

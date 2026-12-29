@@ -1473,6 +1473,7 @@ mod tests {
             fc: None,
             fy: Some(235.0),
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         model.sections[0].material = Some(sepika_core::ids::MaterialId(0));
@@ -1685,6 +1686,7 @@ mod tests {
                 model.nodes.push(node3(4 + i as u32, x, y, z));
             }
             model.materials.push(Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),
@@ -1846,6 +1848,7 @@ mod tests {
                 shear: None,
                 fc: None,
                 fy: Some(235.0),
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
             });

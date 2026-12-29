@@ -106,10 +106,18 @@ impl ImportMaterial {
             || v.poisson == -1.
             || !v.density.is_finite()
             || v.density < 0.
-            || [v.fc, v.fy, v.shear, v.strength_factor]
-                .into_iter()
-                .flatten()
-                .any(|x| !x.is_finite() || x <= 0.)
+            || (!v.supports_approved_rebar_input() && !v.approved_rebar.is_empty())
+            || [
+                v.fc,
+                v.fy,
+                v.shear,
+                v.strength_factor,
+                v.approved_rebar.long_term_n_mm2,
+                v.approved_rebar.short_term_n_mm2,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|x| !x.is_finite() || x <= 0.)
         {
             return Err("材料の弾性定数・密度・強度・割増係数を確認してください".into());
         }

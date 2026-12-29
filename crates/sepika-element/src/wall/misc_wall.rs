@@ -374,6 +374,7 @@ mod tests {
             ],
             sections: vec![shape.to_section(SectionId(0), "W".into())],
             materials: vec![Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),
@@ -580,6 +581,7 @@ mod tests {
 
         let (mut model, data) = make_model(150.0);
         model.materials.push(Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(1),

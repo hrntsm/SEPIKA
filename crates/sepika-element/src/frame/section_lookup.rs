@@ -15,6 +15,7 @@ pub(crate) fn get_material(model: &Model, mid: Option<MaterialId>) -> Material {
     mid.and_then(|m| model.materials.get(m.index()).filter(|mat| mat.id == m))
         .cloned()
         .unwrap_or_else(|| Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),

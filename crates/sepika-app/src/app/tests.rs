@@ -931,6 +931,7 @@ fn shear_model(n: usize) -> sepika_core::model::Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -2613,6 +2614,7 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
         ],
         materials: vec![
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),
@@ -2626,6 +2628,7 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
                 fy: None,
             },
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(1),
@@ -3120,6 +3123,7 @@ fn slab_only_design_does_not_require_unused_primary_local_axis() {
         fc: Some(24.0),
         fy: None,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     let slab_section = sepika_core::ids::SectionId(model.sections.len() as u32);
@@ -5041,6 +5045,7 @@ fn rc_cantilever_frame() -> sepika_core::model::Model {
         ],
         materials: vec![
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),
@@ -5054,6 +5059,7 @@ fn rc_cantilever_frame() -> sepika_core::model::Model {
                 fy: None,
             },
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(1),
@@ -5152,6 +5158,7 @@ fn test_sync_gravity_dl_includes_self_weight_and_slab() {
         property_basis: Default::default(),
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -5437,6 +5444,7 @@ fn native_project_reopen_runs_dl_with_saved_supports_and_automatic_self_weight()
         ..beam_shape.to_section(SectionId(1), "梁".into())
     });
     model.materials.push(Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -5687,6 +5695,7 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
             },
         ],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),

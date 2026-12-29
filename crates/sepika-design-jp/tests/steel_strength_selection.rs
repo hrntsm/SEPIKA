@@ -15,6 +15,7 @@ fn material(name: &str, fy: Option<f64>) -> Material {
         shear: None,
         fc: None,
         fy,
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
     }
@@ -232,6 +233,7 @@ fn issue601_thick_secondary_and_primary_use_the_same_table_strength() {
         shear: None,
         fc: None,
         fy: Some(235.0),
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
     };

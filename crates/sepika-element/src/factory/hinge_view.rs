@@ -566,6 +566,7 @@ mod tests {
                 property_basis: Default::default(),
             }],
             materials: vec![Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),
@@ -779,6 +780,7 @@ mod tests {
         );
         rc_model.materials[0].category = MaterialCategory::Concrete;
         rc_model.materials.push(Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(1),
@@ -1021,6 +1023,7 @@ mod tests {
         model.materials[0].category = MaterialCategory::Concrete;
         model.materials[0].young = 12_345.0;
         model.materials.push(Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(1),

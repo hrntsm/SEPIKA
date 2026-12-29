@@ -56,6 +56,7 @@ pub fn two_storeys_with_weightless_steel_girders() -> Model {
         fc: Some(24.0),
         fy: None,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     let mut slab_material = model.materials[0].clone();
@@ -72,6 +73,7 @@ pub fn two_storeys_with_weightless_steel_girders() -> Model {
         fc: None,
         fy: Some(345.0),
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     let mut steel = model.materials[2].clone();

@@ -10,12 +10,15 @@ pub use concrete::{
     concrete_allowable_bond, concrete_allowable_compression, concrete_allowable_shear,
     concrete_allowable_shear_class, concrete_young_modulus, young_ratio_n,
 };
-pub(crate) use rebar::main_rebar_grade_requiring_approval;
-pub(crate) use rebar::{main_rebar_category_issue, shear_rebar_category_issue};
 pub use rebar::{
-    main_rebar_grade, rebar_allowable_shear, rebar_allowable_tension, rebar_sigma_y_of,
-    shear_rebar_grade,
+    approved_main_rebar_allowable, main_rebar_grade, rebar_allowable_shear,
+    rebar_allowable_tension, rebar_sigma_y_of, shear_rebar_grade,
 };
+pub(crate) use rebar::{
+    approved_rebar_warning, main_rebar_allowable_issue, main_rebar_allowable_tension,
+    registered_main_rebar_fy,
+};
+pub(crate) use rebar::{main_rebar_category_issue, shear_rebar_category_issue};
 pub use steel::{
     big_lambda, plate_thickness, section_steel_f, steel_f_value, steel_f_value_prefix, steel_fc,
     steel_fs, steel_ft,
@@ -135,6 +138,7 @@ mod tests {
     #[test]
     fn test_rebar_yield_strength_uses_fy_without_inferring_from_name() {
         let mut m = Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: sepika_core::ids::MaterialId(0),

@@ -102,6 +102,7 @@ fn scaled_rc_frame(length_scale: f64) -> Model {
                 fc: Some(24.0),
                 fy: None,
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
             Material {
@@ -115,6 +116,7 @@ fn scaled_rc_frame(length_scale: f64) -> Model {
                 fc: None,
                 fy: Some(345.0),
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             },
         ],

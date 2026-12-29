@@ -46,6 +46,7 @@ pub fn cantilever(axial_n: f64, strong_moment_nmm: f64, weak_shear_n: f64) -> Mo
             shear: None,
             fc: None,
             fy: Some(235.0),
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         }],

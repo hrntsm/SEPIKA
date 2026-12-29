@@ -165,6 +165,7 @@ fn 複数の画面から材料を追記しても登録済みの内容と順序�
                 fc: None,
                 fy: None,
                 concrete_class: Default::default(),
+                approved_rebar: Default::default(),
                 strength_factor: None,
             });
             Ok(())

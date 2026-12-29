@@ -58,6 +58,7 @@ fn pipe_model() -> Model {
             shear: None,
             fc: None,
             fy: Some(YIELD_MPA),
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         }],

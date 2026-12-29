@@ -67,6 +67,7 @@ fn make_diaphragm_model() -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -668,6 +669,7 @@ fn elastic_wall_girder_requires_rebar_category_without_checking_strength_increas
         young: 205000.0,
         fc: None,
         fy: Some(345.0),
+        approved_rebar: Default::default(),
         strength_factor: Some(1.2),
         ..model.materials[0].clone()
     });
@@ -1004,6 +1006,7 @@ fn make_brace_model() -> (Model, ElementData) {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),

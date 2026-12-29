@@ -50,6 +50,7 @@ fn pipe_column(mx_nmm: f64) -> Model {
             shear: None,
             fc: None,
             fy: Some(235.0),
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         }],

@@ -236,6 +236,7 @@ fn rc_beam_for_slab_factor(plate: Option<sepika_core::model::SlabPlate>) -> (Mod
         ],
         sections: vec![beam_sec, slab_sec],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -704,6 +705,7 @@ fn steel_h_girder_with_slab() -> (Model, ElementData) {
         ],
         materials: vec![
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(0),
@@ -717,6 +719,7 @@ fn steel_h_girder_with_slab() -> (Model, ElementData) {
                 fy: Some(235.0),
             },
             Material {
+                approved_rebar: Default::default(),
                 strength_factor: None,
                 concrete_class: Default::default(),
                 id: MaterialId(1),
@@ -1148,6 +1151,7 @@ fn test_apply_auto_rigid_zones_and_manual_protection() {
         elements: vec![mk_beam(0, 0, 1, 0), mk_beam(1, 1, 2, 1)],
         sections: vec![mk_sec(0, 600.0), mk_sec(1, 700.0)],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1214,6 +1218,7 @@ fn test_eval_sections_from_face_distance() {
         property_basis: Default::default(),
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1363,6 +1368,7 @@ fn test_auto_rigid_zone_wall_does_not_affect_orthogonal_search() {
         property_basis: Default::default(),
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1503,6 +1509,7 @@ fn test_beam_new_wall_girder_bottom_edge_scales_stiffness() {
         property_basis: Default::default(),
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1644,6 +1651,7 @@ fn test_beam_new_wall_girder_factor_not_applied_to_partial_shared_or_vertical() 
         property_basis: Default::default(),
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1784,6 +1792,7 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
         },
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -1977,6 +1986,7 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
         },
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -2239,6 +2249,7 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
         },
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -2404,6 +2415,7 @@ fn test_vertical_bending_stiffness_uses_section_strong_axis() {
         property_basis: Default::default(),
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -2619,6 +2631,7 @@ fn test_misc_wall_wing_eccentricity_is_independent_of_wall_node_order() {
         },
     };
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -2795,6 +2808,7 @@ fn torsion_test_model(split_x: bool) -> Model {
             property_basis: Default::default(),
         }],
         materials: vec![Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -2956,6 +2970,7 @@ fn t_joint_model(
     use sepika_core::ids::{MaterialId, SectionId};
 
     let mk_mat = |id: u32, steel: bool| Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(id),
@@ -3090,6 +3105,7 @@ fn portal_with_wing_wall(col_depth: f64, beam_depth: f64, wall_thickness: f64) -
     use sepika_core::ids::{MaterialId, SectionId};
 
     let mat = Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id: MaterialId(0),

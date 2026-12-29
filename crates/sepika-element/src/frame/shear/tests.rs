@@ -53,6 +53,7 @@ fn member_model(shape: SectionShape, force_regime: ForceRegime) -> Model {
             shear: None,
             fy: Some(235.0),
             fc: None,
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         }],
@@ -511,6 +512,7 @@ fn rc_column_model() -> Model {
             shear: None,
             fy: Some(fy),
             fc: None,
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
         });

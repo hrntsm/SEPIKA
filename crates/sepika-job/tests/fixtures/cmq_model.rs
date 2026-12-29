@@ -69,6 +69,7 @@ pub fn cmq_model(loads: Vec<MemberLoadKind>, reverse: bool, ref_vec: [f64; 3]) -
         fc: None,
         fy: None,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     });
     model.elements[0].section = Some(sepika_core::ids::SectionId(0));

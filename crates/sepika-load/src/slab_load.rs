@@ -616,6 +616,7 @@ mod perimeter_tests {
             fc: Some(21.),
             fy: None,
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
         let mut section = Section::zero(SectionId(2), "S1".into());

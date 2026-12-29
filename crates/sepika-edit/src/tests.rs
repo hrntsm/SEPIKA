@@ -1780,6 +1780,7 @@ fn test_assign_slab_rejects_dangling_refs() {
 fn stack_add_material(model: &mut sepika_core::model::Model, name: &str) {
     let id = MaterialId(model.materials.len() as u32);
     model.materials.push(sepika_core::model::Material {
+        approved_rebar: Default::default(),
         strength_factor: None,
         concrete_class: Default::default(),
         id,
@@ -1792,6 +1793,41 @@ fn stack_add_material(model: &mut sepika_core::model::Model, name: &str) {
         fc: None,
         fy: None,
     });
+}
+
+#[test]
+fn 指定書の値は対象の鉄筋に限り区分の変更と共に取り消せる() {
+    let mut model = Model::default();
+    stack_add_material(&mut model, "USD590");
+    let mut undo = UndoStack::new();
+    let id = MaterialId(0);
+    let set_long = || {
+        Box::new(SetMaterialField {
+            id,
+            field: MaterialField::LongTermF,
+            value: Some(292.5),
+        })
+    };
+    assert!(!undo.run(&mut model, set_long()));
+    let category = |category| Box::new(SetMaterialCategory { id, category });
+    assert!(undo.run(&mut model, category(MaterialCategory::Rebar)));
+    assert!(undo.run(&mut model, set_long()));
+    let before = model.materials[0].clone();
+    assert!(undo.run(&mut model, category(MaterialCategory::Steel)));
+    assert_eq!(model.materials[0].approved_rebar, Default::default());
+    undo.undo(&mut model);
+    assert_eq!(model.materials[0], before);
+    undo.redo(&mut model);
+    assert_eq!(model.materials[0].approved_rebar, Default::default());
+    assert!(undo.run(&mut model, category(MaterialCategory::Rebar)));
+    assert!(undo.run(
+        &mut model,
+        Box::new(SetMaterialName {
+            id,
+            name: "SD345".into()
+        })
+    ));
+    assert!(!undo.run(&mut model, set_long()));
 }
 
 #[test]
@@ -3846,6 +3882,7 @@ fn test_delete_section_material_shift_and_guard_secondary_refs() {
             fc: None,
             fy: None,
             concrete_class: Default::default(),
+            approved_rebar: Default::default(),
             strength_factor: None,
         });
     }
@@ -7668,6 +7705,8 @@ fn issue546_signed_zero_is_a_material_change_but_same_bits_are_noop() {
             MaterialField::Fc => m.fc.unwrap(),
             MaterialField::Fy => m.fy.unwrap(),
             MaterialField::StrengthFactor => m.strength_factor.unwrap(),
+            MaterialField::LongTermF => m.approved_rebar.long_term_n_mm2.unwrap(),
+            MaterialField::ShortTermF => m.approved_rebar.short_term_n_mm2.unwrap(),
         }
         .to_bits()
     }
@@ -7758,6 +7797,7 @@ fn issue546_repairs_nonfinite_material_values_restore_bits() {
                 shear: None,
                 fc: Some(24.0),
                 fy: None,
+                approved_rebar: Default::default(),
                 strength_factor: None,
             });
             model.materials[0].concrete_class = sepika_core::units::ConcreteClass::UserDefined;
@@ -7769,6 +7809,8 @@ fn issue546_repairs_nonfinite_material_values_restore_bits() {
                 Fc => m.fc = Some(old),
                 Fy => m.fy = Some(old),
                 StrengthFactor => m.strength_factor = Some(old),
+                LongTermF => m.approved_rebar.long_term_n_mm2 = Some(old),
+                ShortTermF => m.approved_rebar.short_term_n_mm2 = Some(old),
             }
             let before = bits(&model.materials[0]);
             let mut undo = UndoStack::new();

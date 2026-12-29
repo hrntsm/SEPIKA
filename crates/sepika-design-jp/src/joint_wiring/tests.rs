@@ -74,6 +74,7 @@ fn wall_model_sized(l: f64, h: f64, thickness: f64, wall_attr: Option<WallAttr>)
     sections.push(girder);
     let materials = vec![
         Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -87,6 +88,7 @@ fn wall_model_sized(l: f64, h: f64, thickness: f64, wall_attr: Option<WallAttr>)
             fy: None,
         },
         Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(1),
@@ -1098,6 +1100,7 @@ fn rc_cross_joint_ultimate_is_skipped() {
     ];
     let materials = vec![
         Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1111,6 +1114,7 @@ fn rc_cross_joint_ultimate_is_skipped() {
             fy: None,
         },
         Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(1),
@@ -1225,6 +1229,7 @@ fn cross_joint_model(col_shape: SectionShape, beam_shape: SectionShape) -> Model
     ];
     let materials = vec![
         Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(0),
@@ -1238,6 +1243,7 @@ fn cross_joint_model(col_shape: SectionShape, beam_shape: SectionShape) -> Model
             fy: None,
         },
         Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(1),
@@ -1251,6 +1257,7 @@ fn cross_joint_model(col_shape: SectionShape, beam_shape: SectionShape) -> Model
             fy: Some(345.0),
         },
         Material {
+            approved_rebar: Default::default(),
             strength_factor: None,
             concrete_class: Default::default(),
             id: MaterialId(2),

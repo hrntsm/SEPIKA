@@ -20,6 +20,7 @@ pub fn material(name: &str, category: MaterialCategory) -> Material {
         fc: standard.fc,
         fy: standard.fy,
         concrete_class: Default::default(),
+        approved_rebar: Default::default(),
         strength_factor: None,
     }
 }
