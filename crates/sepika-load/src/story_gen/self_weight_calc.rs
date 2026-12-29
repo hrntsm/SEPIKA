@@ -99,6 +99,7 @@ pub(crate) enum SelfWeightItem {
     /// ダンパー総重量。両端節点（`model.nodes` 添字）へ 1/2 ずつ。
     /// `load` と `mass_equiv` は入力総重量 [N]。
     Damper {
+        elem_idx: usize,
         ni: usize,
         nj: usize,
         load: f64,
@@ -164,6 +165,7 @@ pub(crate) fn enumerate_self_weight(
             let ni = elem.nodes[0].index();
             let nj = elem.nodes[1].index();
             items.push(SelfWeightItem::Damper {
+                elem_idx,
                 ni,
                 nj,
                 load: damper.total_weight,

@@ -6,7 +6,7 @@ use sepika_app::{
     units::to_display::force_kn,
 };
 
-fn numeric(v: f64) -> String {
+pub(super) fn numeric(v: f64) -> String {
     if v != 0. && (v.abs() < 0.0005 || v.abs() >= 1e6) {
         format!("{v:.2e}")
     } else {
@@ -14,11 +14,11 @@ fn numeric(v: f64) -> String {
     }
 }
 
-fn kn(n: f64) -> String {
+pub(super) fn kn(n: f64) -> String {
     numeric(force_kn(n))
 }
 
-fn cells<const N: usize>(items: [String; N]) -> Div {
+pub(super) fn cells<const N: usize>(items: [String; N]) -> Div {
     row()
         .w_full()
         .h(px(25.))
@@ -92,7 +92,8 @@ impl Controls<'_, '_> {
         let button = |label, cmd, on| self.button(label, Action::Review(cmd), on);
         let mut top = row()
             .h(px(30.))
-            .child(button("診断へ", Cmd::Seismic(None), false));
+            .child(button("診断へ", Cmd::Seismic(None), false))
+            .child(button("重量内訳", Cmd::Weights(WeightView::Floors), false));
         let mut area = div().text_size(px(12.));
         let data = match data {
             Ok(v) => v,

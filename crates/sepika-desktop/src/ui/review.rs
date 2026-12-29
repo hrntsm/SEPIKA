@@ -1,8 +1,10 @@
 use super::*;
 use sepika_app::analysis::SeismicDir;
 mod seismic;
+mod weights;
 use sepika_app::app::frame_review::{Correction, Finding, FrameReview, Stage};
 use std::collections::BTreeSet;
+use weights::WeightView;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Cmd {
@@ -16,6 +18,7 @@ pub(super) enum Cmd {
     Batch,
     Seismic(Option<SeismicDir>),
     Destinations(bool),
+    Weights(WeightView),
 }
 
 pub(super) fn parse_command(raw: &str) -> Option<Cmd> {
@@ -42,6 +45,7 @@ pub(super) struct Panel {
     summary: String,
     pub(super) seismic: Option<SeismicDir>,
     destinations: bool,
+    weights: Option<weights::Index>,
     scroll: gpui::UniformListScrollHandle,
 }
 
@@ -178,7 +182,22 @@ impl Shell {
         let Some(report) = &s.project.review else {
             return;
         };
+        if let Cmd::Weights(view) = cmd {
+            self.review.seismic = None;
+            self.review.destinations = false;
+            self.review.active = None;
+            self.review
+                .weights
+                .get_or_insert_with(|| weights::Index::new(&s.project))
+                .view = view;
+            if report.weights.as_ref().is_some_and(Result::is_ok) {
+                let level = s.level;
+                self.view_seismic_floor(level, cx);
+            }
+            return;
+        }
         if let Cmd::Seismic(dir) = cmd {
+            self.review.weights = None;
             self.review.seismic = dir;
             self.review.active = None;
             if let Some(dir) = dir
@@ -304,6 +323,11 @@ impl Controls<'_, '_> {
         let button = |label, cmd, on| self.button(label, Action::Review(cmd), on);
         let report = self.s.project.review.as_ref();
         let mm = report.map_or(1., |r| r.search_mm);
+        if let Some(index) = &panel.weights
+            && let Some(data) = report.and_then(|r| r.weights.as_ref())
+        {
+            return self.weight_rows(data, index, h);
+        }
         if let Some(dir) = panel.seismic
             && let Some(data) = report.and_then(|r| r.seismic.as_ref())
         {
@@ -321,6 +345,7 @@ impl Controls<'_, '_> {
                     Action::Layer(if on { Layer::Input } else { Layer::Prepared }),
                     on,
                 ))
+                .child(button("重量内訳", Cmd::Weights(WeightView::Floors), false))
                 .child(button(
                     "階重量・地震力",
                     Cmd::Seismic(Some(SeismicDir::X)),

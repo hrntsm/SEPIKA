@@ -545,8 +545,7 @@ pub fn physical_self_weight_loads(
 
 pub(crate) fn accumulate_synced_self_weight(
     model: &Model,
-    design: &mut [f64],
-    physical: &mut [f64],
+    mut add: impl FnMut(crate::cascade::SelfWeightBasis, Option<ElemId>, NodeId, f64),
 ) -> Result<(), String> {
     for slab in &model.slabs {
         crate::floor::distribute_slab(model, slab).map_err(|e| e.to_string())?;
@@ -564,15 +563,20 @@ pub(crate) fn accumulate_synced_self_weight(
     .map_err(|e| e.to_string())?;
     let physical_loads = physical_self_weight_loads(model).map_err(|e| e.to_string())?;
     let edges = model.resolve_edge_slabs()?;
+    use crate::cascade::SelfWeightBasis;
     use crate::edge_slab::{member_loads, EdgeCase};
-    for (loads, target, case) in [
-        (&design_loads, design, EdgeCase::Dead),
-        (&physical_loads, physical, EdgeCase::Physical),
+    for (loads, basis, case) in [
+        (&design_loads, SelfWeightBasis::Design, EdgeCase::Dead),
+        (
+            &physical_loads,
+            SelfWeightBasis::MassEquiv,
+            EdgeCase::Physical,
+        ),
     ] {
         let (nodal, mut member) = slab_load_case_content(model, loads);
         member.extend(member_loads(model, &edges, case)?);
         for load in nodal {
-            target[load.node.index()] -= load.values[2];
+            add(basis, None, load.node, -load.values[2]);
         }
         for load in member {
             let element = model
@@ -580,8 +584,8 @@ pub(crate) fn accumulate_synced_self_weight(
                 .ok_or("床板の支持部材を解決できません")?;
             let (ri, rj) =
                 crate::floor::simple_reactions(&load.kind, model.member_length(element))?;
-            target[element.nodes[0].index()] += ri;
-            target[element.nodes[1].index()] += rj;
+            add(basis, Some(element.id), element.nodes[0], ri);
+            add(basis, Some(element.id), element.nodes[1], rj);
         }
     }
     Ok(())

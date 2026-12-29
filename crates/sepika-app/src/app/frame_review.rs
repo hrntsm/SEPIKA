@@ -7,7 +7,8 @@ use sepika_core::{
     model::{FrameConnection, FrameInspection, Model},
 };
 pub use sepika_job::segment_analysis::{
-    MpcSource, PreparedFrame, PreparedMpc, PreparedSegment, PreparedSeismic, SeismicFloor,
+    MpcSource, PreparedFrame, PreparedMpc, PreparedSegment, PreparedSeismic, PreparedWeights,
+    SeismicFloor, StoryWeightBreakdown, WeightPair, WeightReceiver, WeightSource,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -162,6 +163,7 @@ pub struct FrameReview {
     pub nodes: usize,
     pub segments: usize,
     pub prepared: Option<Result<PreparedFrame, String>>,
+    pub weights: Option<Result<PreparedWeights, String>>,
     pub seismic: Option<Result<PreparedSeismic, String>>,
     constraints: ConstraintIndex,
 }
@@ -373,6 +375,7 @@ impl App {
                 nodes: 0,
                 segments: 0,
                 prepared: None,
+                weights: None,
                 seismic: None,
                 constraints: ConstraintIndex::default(),
             };
@@ -412,6 +415,7 @@ impl App {
                         Ok(checked) => {
                             let frame = checked.frame;
                             let notices = checked.notices;
+                            result.weights = Some(checked.weights);
                             result.seismic = Some(checked.seismic);
                             result.findings.extend(
                                 notices

@@ -586,8 +586,25 @@ fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-5, "actual {a}, expected {b}");
 }
 fn bands(model: &Model, expected: &[f64]) {
-    let gen = generate_stories(model, None).unwrap();
-    for (s, &w) in gen.stories.iter().zip(expected) {
+    use sepika_load::story_gen::{generate_stories_with_record, SelfWeightMode, WeightSource};
+    let (gen, details) = generate_stories_with_record(
+        model,
+        &[],
+        SelfWeightMode::Density,
+        MassMethod::default(),
+        true,
+    )
+    .unwrap();
+    for ((s, floor), &w) in gen.stories.iter().zip(&details).zip(expected) {
+        let wall = WeightSource::Wall(model.wall_plates[0].id);
+        let recorded = floor
+            .entries
+            .iter()
+            .find(|(key, _)| *key == wall)
+            .map(|(_, v)| *v)
+            .unwrap_or_default();
+        close(recorded.design_n, w);
+        close(recorded.physical_n, w);
         close(s.seismic_weight.unwrap(), w);
         close(s.dynamic_mass.unwrap().mass_equiv_weight_n, w);
         close(s.wall_weights.iter().map(|w| w.band.design_n).sum(), w);

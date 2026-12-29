@@ -702,6 +702,20 @@ fn 地震力は上端床の採用重量と実際の載荷節点を示し方向�
     let mut s = bay();
     omit_plates(&mut s);
     prepare(&mut s);
+    let weights = |s: &State| {
+        s.project
+            .review
+            .as_ref()
+            .unwrap()
+            .weights
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .floors[1]
+            .clone()
+    };
+    let original_weight = weights(&s);
     let original = seismic(&s);
     let auto_n = original.table.rows[0].weight;
     assert!(auto_n > 0. && !original.floors[0].manual);
@@ -789,6 +803,11 @@ fn 地震力は上端床の採用重量と実際の載荷節点を示し方向�
         .as_ref()
         .unwrap_err();
     assert!(failed.contains("PH"), "{failed}");
+    let after = weights(&s);
+    assert_eq!(after.override_n, Some(1_000_000.));
+    assert_eq!(after.automatic, original_weight.automatic);
+    assert_eq!(after.automatic.design_n, auto_n);
+    assert_eq!(after.entries, original_weight.entries);
     sheet.highlight(&s);
     sheet.seismic_loads(&s, SeismicDir::X);
     assert_eq!(sheet.lines.len(), base);

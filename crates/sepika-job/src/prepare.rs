@@ -220,6 +220,7 @@ fn prepared_frame_analysis(
 
 /// 解析前処理（剛域・仕口パネル・荷重自動同期）の報告。
 pub struct PrepareReport {
+    pub(crate) story_weights: Result<Vec<sepika_load::story_gen::StoryWeightBreakdown>, String>,
     pub(crate) generated_seismic: Result<crate::auto_loads::GeneratedSeismic, String>,
     pub(crate) member_weights: sepika_load::self_weight::MemberWeights,
     /// 生成した仕口パネル（GUI の準備計算表が表示する）。
@@ -347,6 +348,7 @@ pub fn prepare_model(
 pub(crate) fn prepare_linear_members(
     model: &mut Model,
     settings: &AnalysisSettings,
+    review: bool,
 ) -> Result<PrepareReport, JobError> {
     model
         .prepare_girder_profiles()
@@ -357,7 +359,11 @@ pub(crate) fn prepare_linear_members(
         None,
         false,
         None,
-        ValidationScope::Segments,
+        if review {
+            ValidationScope::Review
+        } else {
+            ValidationScope::Segments
+        },
     )
     .0
 }
@@ -371,10 +377,11 @@ enum ValidationScope {
     LoadSync,
     Analysis,
     Segments,
+    Review,
 }
 
 fn validate_inputs(model: &Model, scope: ValidationScope) -> Result<(), String> {
-    if matches!(scope, ValidationScope::Segments) {
+    if matches!(scope, ValidationScope::Segments | ValidationScope::Review) {
         model.linear_frame_topology()?;
     } else {
         model.check_frame_analysis()?;
@@ -511,7 +518,8 @@ fn prepare_model_for_load_sync(
     assigned: Option<Model>,
     scope: ValidationScope,
 ) -> (Result<PrepareReport, JobError>, Vec<(LoadCaseId, String)>) {
-    let record_loads = matches!(scope, ValidationScope::Segments);
+    let record_weights = matches!(scope, ValidationScope::Review);
+    let record_loads = matches!(scope, ValidationScope::Segments | ValidationScope::Review);
     if let Err(error) = validate_inputs(model, scope).map_err(JobError::InvalidInput) {
         return (Err(error), Vec::new());
     }
@@ -533,6 +541,7 @@ fn prepare_model_for_load_sync(
             design_period,
             initialize_stories,
             record_loads,
+            record_weights,
         ) {
             Ok(report) => {
                 *model = work;
@@ -558,6 +567,7 @@ fn prepare_work_model(
     design_period: Option<f64>,
     initialize_stories: bool,
     record_loads: bool,
+    record_weights: bool,
 ) -> Result<PrepareReport, JobError> {
     if let Some(reason) = model
         .elements
@@ -617,35 +627,44 @@ fn prepare_work_model(
     notices.extend(panel_notices);
     notices.extend(column_notices);
     let mut weight_preparation_failure = None;
-    if (!model.stories.is_empty() || initialize_stories)
-        && !crate::weight_preparation::weights_are_current(model, settings.mass_method)
-    {
+    let mut story_weights = Err("階重量の生成記録がありません".to_string());
+    let has_stories = !model.stories.is_empty() || initialize_stories;
+    let cached =
+        has_stories && crate::weight_preparation::weights_are_current(model, settings.mass_method);
+    if has_stories && (!cached || record_weights) {
+        use sepika_load::story_gen::{generate_stories_with_record, SelfWeightMode};
         let cases = crate::gravity_case_ids_for_seismic_weight(model);
-        let generated = if model.load_cases.iter().any(|case| {
+        let mode = if model.load_cases.iter().any(|case| {
             case.kind == sepika_core::model::LoadCaseKind::Dead
                 && case.name == sepika_core::model::DL_CASE_NAME
         }) {
-            sepika_load::story_gen::generate_stories_with_synced_self_weight(
-                model,
-                &cases,
-                settings.mass_method,
-            )
+            SelfWeightMode::SyncedGravityCases
         } else {
-            sepika_load::story_gen::generate_stories_with_opts(
-                model,
-                &cases,
-                true,
-                settings.mass_method,
-            )
+            SelfWeightMode::Density
         };
-        match generated {
-            Ok(generated) => crate::weight_preparation::apply_generated_weights(
-                model,
-                generated,
-                settings.mass_method,
-            ),
+        match generate_stories_with_record(
+            model,
+            &cases,
+            mode,
+            settings.mass_method,
+            record_weights,
+        ) {
+            Ok((generated, entries)) => {
+                if !cached {
+                    crate::weight_preparation::apply_generated_weights(
+                        model,
+                        generated,
+                        settings.mass_method,
+                    );
+                }
+                if record_weights {
+                    story_weights = Ok(entries);
+                }
+            }
+            Err(error) if cached => story_weights = Err(error),
             Err(error) => {
                 let reason = format!("地震用重量を再生成できません: {error}");
+                story_weights = Err(reason.clone());
                 if model.story_plans.iter().any(|p| p.groups.is_some()) {
                     return Err(JobError::InvalidInput(reason));
                 }
@@ -760,6 +779,7 @@ fn prepare_work_model(
             .map_err(JobError::InvalidInput)?,
     );
     Ok(PrepareReport {
+        story_weights,
         generated_seismic,
         member_weights,
         panels,
