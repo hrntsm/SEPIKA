@@ -1209,8 +1209,10 @@ impl Controls<'_, '_> {
                 )
                 .w_full(),
             );
-            if let Some(run) = p.model().girder_run(el.id) {
-                let span = run.node_span_mm(p.model()).unwrap_or(0.);
+            if let Some(run) = p.model().girder_run(el.id)
+                && let Some((strong_mm, weak_mm)) =
+                    sepika_app::frame_input::girder_run_lengths_mm(p.model(), el.id)
+            {
                 fields.push((
                     "一本材",
                     format!(
@@ -1219,14 +1221,8 @@ impl Controls<'_, '_> {
                         run.length_mm(p.model())
                     ),
                 ));
-                fields.push((
-                    "強軸",
-                    format!("{:.1} mm", run.buckling_mm[0].unwrap_or(span)),
-                ));
-                fields.push((
-                    "弱軸",
-                    format!("{:.1} mm", run.buckling_mm[1].unwrap_or(span)),
-                ));
+                fields.push(("強軸", format!("{:.1} mm", strong_mm)));
+                fields.push(("弱軸", format!("{:.1} mm", weak_mm)));
             }
         }
         if s.tab == 0

@@ -80,7 +80,10 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
             }
         }
     }
-    work.prepare_run_checks(&stations)?;
+    work.prepare_run_sections(
+        &sepika_design_jp::design_position::GIRDER_STATIONS,
+        &stations,
+    )?;
     let rows = check_frames_at(
         &work,
         settings,

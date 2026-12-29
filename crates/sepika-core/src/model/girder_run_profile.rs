@@ -39,13 +39,22 @@ impl Model {
         }
     }
 
-    /// 端部断面を展開した作業モデルに、各材の3点と取付位置 ξ の検定用断面を追加する。
-    pub fn prepare_run_checks(
+    /// 端部断面を展開した作業モデルに、各材の指定位置と取付位置 ξ の検定用断面を追加する。
+    pub fn prepare_run_sections(
         &mut self,
+        stations: &[f64],
         attachments: &std::collections::HashMap<ElemId, Vec<f64>>,
     ) -> Result<(), String> {
         if self.girder_runs.is_empty() {
             return Ok(());
+        }
+        if stations.first() != Some(&0.)
+            || stations.last() != Some(&1.)
+            || stations
+                .windows(2)
+                .any(|p| !p[0].is_finite() || p[0] >= p[1])
+        {
+            return Err("一本材の照査位置は両端を含む昇順で指定してください".into());
         }
         let profiles = self.resolve_girder_profiles()?;
         self.girder_run_checks.clear();
@@ -64,7 +73,7 @@ impl Model {
             let mut previous = None;
             for &id in &run.members {
                 let len_mm = self.member_length(&self.elements[id.index()]);
-                let mut points = vec![0., 0.5, 1.];
+                let mut points = stations.to_vec();
                 if let Some(extra) = attachments.get(&id) {
                     if extra.iter().any(|x| !(0.0..=1.).contains(x)) {
                         return Err("一本材の取付位置が範囲外です".into());

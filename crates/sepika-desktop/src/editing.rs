@@ -194,18 +194,26 @@ pub fn frame(input: &str, mode: usize) -> Result<Project> {
     };
     let (x_spans, y_spans, story_heights) = (list()?, list()?, list()?);
     ensure!(fields.next().is_none(), "入力は X / Y / 階高 の3項目です");
-    Project::create(
+    use sepika_app::frame_input::initial::{InitialFrame, new_frame};
+    let initial = match mode {
+        0 => InitialFrame::Frame,
+        1 => InitialFrame::Columns,
+        2 => InitialFrame::Grid,
+        3 => InitialFrame::Empty,
+        _ => bail!("新規物件の種類を選択してください"),
+    };
+    let model = new_frame(
         FrameSpec {
             x_spans,
             y_spans,
             sl_offsets_mm: vec![Some(0.); story_heights.len() + 1],
             story_heights,
-            with_girders: mode == 0,
-            with_slabs: false,
             ..Default::default()
         },
-        mode,
+        initial,
     )
+    .map_err(anyhow::Error::msg)?;
+    Project::from_frame(model)
 }
 impl Project {
     pub fn beam_bolts(&mut self, cmd: &str) -> Result<String> {
@@ -4726,7 +4734,10 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         let m = s.project.model();
         assert_eq!(m.girder_runs[0].buckling_mm, [None, Some(6300.)]);
-        assert_eq!(m.girder_runs[0].node_span_mm(m), Some(8000.));
+        assert_eq!(
+            sepika_app::frame_input::girder_run_lengths_mm(m, *ids.first().unwrap()),
+            Some((8000., 6300.))
+        );
         let d = girder_run::preview(&s, true, "").unwrap();
         s.project.commit(d.ops, "分離").unwrap();
         assert!(s.project.model().girder_runs.is_empty());
@@ -4796,7 +4807,7 @@ mod tests {
         let center = model.elements[ids[0].index()].section.unwrap();
         model.prepare_girder_profiles().unwrap();
         model
-            .prepare_run_checks(&[(ids[1], vec![0.125])].into())
+            .prepare_run_sections(&[0., 0.5, 1.], &[(ids[1], vec![0.125])].into())
             .unwrap();
         let [a, b] = [ids[0], ids[1]].map(|id| {
             model.girder_run_checks[&id]
