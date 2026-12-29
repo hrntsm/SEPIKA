@@ -172,7 +172,7 @@ pub fn floor_load_receiving_members(model: &Model) -> Result<HashSet<ElemId>, St
     Ok(members)
 }
 
-fn transfer_loads(
+pub(crate) fn transfer_loads(
     model: &Model,
     mut transfer: crate::cascade::SecondaryTransfer,
     beam_map: &HashMap<(NodeId, NodeId), ElemId>,

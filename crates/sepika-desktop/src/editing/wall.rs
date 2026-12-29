@@ -27,8 +27,61 @@ fn pier_layer(model: &Model, w: &WallPlate) -> Result<(StoryId, String)> {
         .ok_or_else(|| anyhow!("階高に一致する壁を選択してください"))
 }
 
+fn weight_order(model: &Model, w: &WallPlate) -> Result<[usize; 4]> {
+    if w.column_face_nodes(model).is_some() {
+        return Ok(model
+            .wall_diagram(w)
+            .map_err(anyhow::Error::msg)?
+            .boundary_indices);
+    }
+    ensure!(
+        model
+            .wall_plate_assignment_region(w.id)
+            .is_some_and(|r| r.boundary.len() == 4),
+        "四辺で囲まれた壁版を選択してください"
+    );
+    Ok([0, 1, 2, 3])
+}
+
 pub fn fields(model: &Model, w: &WallPlate, p: Property, index: usize) -> Result<Fields> {
     let mut f = Fields::default();
+    if p == Weight {
+        let order = weight_order(model, w)?;
+        f.caption = if w.column_face_nodes(model).is_some() {
+            SIDES.join(" → ")
+        } else {
+            model
+                .wall_plate_assignment_region(w.id)
+                .ok_or_else(|| anyhow!("壁版割当領域がありません"))?
+                .boundary
+                .iter()
+                .map(|edge| match edge.support {
+                    SupportMemberId::Primary(id) => format!("#{}", id.0),
+                    SupportMemberId::Secondary(id) => format!("間柱 P{}", id.0),
+                })
+                .collect::<Vec<_>>()
+                .join(" → ")
+        };
+        f.labels = ["未指定", "下梁全量", "上梁全量", "階高中央", "任意辺負担率"]
+            .map(String::from)
+            .to_vec();
+        f.mode = match w.dl_support {
+            Some(WallDlSupport::LowerBeam) => 1,
+            Some(WallDlSupport::UpperBeam) => 2,
+            Some(WallDlSupport::HeightMidpoint) => 3,
+            None if w.self_weight_shares.is_empty() => 0,
+            None => {
+                if w.self_weight_shares.len() == 4 {
+                    f.input = order
+                        .map(|k| (w.self_weight_shares[k] * 100.).to_string())
+                        .join(",");
+                }
+                4
+            }
+        };
+
+        return Ok(f);
+    }
     let [a, b] = w
         .column_face_nodes(model)
         .ok_or_else(|| anyhow!("四隅に節点のある壁を選択してください"))?;
@@ -115,27 +168,6 @@ pub fn fields(model: &Model, w: &WallPlate, p: Property, index: usize) -> Result
             for load in &w.loads {
                 f.caption.push_str(&format!(" ／ {}", load.kind));
             }
-        }
-        Weight => {
-            f.labels = ["未指定", "下梁全量", "上梁全量", "階高中央", "任意辺負担率"]
-                .map(String::from)
-                .to_vec();
-            f.mode = match w.dl_support {
-                Some(WallDlSupport::LowerBeam) => 1,
-                Some(WallDlSupport::UpperBeam) => 2,
-                Some(WallDlSupport::HeightMidpoint) => 3,
-                None if w.self_weight_shares.is_empty() => 0,
-                None => {
-                    let g = model.wall_diagram(w).map_err(anyhow::Error::msg)?;
-                    if w.self_weight_shares.len() == 4 {
-                        f.input = g
-                            .boundary_indices
-                            .map(|k| (w.self_weight_shares[k] * 100.).to_string())
-                            .join(",");
-                    }
-                    4
-                }
-            };
         }
         Alignment => {
             f.labels = ["芯合わせ", "偏心量", "＋側面合わせ", "－側面合わせ"]
@@ -453,7 +485,7 @@ pub fn edit(
                 2 => Some(WallDlSupport::UpperBeam),
                 3 => Some(WallDlSupport::HeightMidpoint),
                 4 => {
-                    let g = model.wall_diagram(&w).map_err(anyhow::Error::msg)?;
+                    let order = weight_order(model, &w)?;
                     let shares = numbers::<4>(input)?;
                     ensure!(
                         shares.iter().all(|&v| v >= 0.)
@@ -461,7 +493,7 @@ pub fn edit(
                         "非負の負担率を合計100％で指定してください"
                     );
                     w.self_weight_shares = vec![0.; 4];
-                    for (k, v) in g.boundary_indices.into_iter().zip(shares) {
+                    for (k, v) in order.into_iter().zip(shares) {
                         w.self_weight_shares[k] = v / 100.;
                     }
                     None
@@ -508,6 +540,24 @@ pub fn edit(
     candidate
         .validate_wall_plate_openings()
         .map_err(anyhow::Error::msg)?;
+    if p == Weight && w.column_face_nodes(model).is_none() {
+        let fields = fields(&candidate, &w, Weight, 0)?;
+        if mode != 0 {
+            sepika_app::wall_input::support_ratios(&candidate, &w).map_err(anyhow::Error::msg)?;
+        }
+        return Ok(Draft {
+            lines: vec![
+                w.boundary_coords(model)
+                    .ok_or_else(|| anyhow!("支持境界が未設定です"))?,
+            ],
+            text: format!(
+                "{}　{}　{}　{}",
+                m.key, fields.labels[mode], fields.caption, fields.input
+            ),
+            select: vec![m.key.clone()],
+            ops: vec![Box::new(SetWallInput { plate: w, layout })],
+        });
+    }
     let g = candidate.wall_diagram(&w).map_err(anyhow::Error::msg)?;
     ensure!(
         g.parts.iter().all(|part| part.connected.contains(&true)),

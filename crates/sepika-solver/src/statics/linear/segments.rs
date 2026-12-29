@@ -21,7 +21,10 @@ use std::sync::Arc;
 
 pub use crate::common::constraint::{MpcSource, PreparedDiaphragm, PreparedLink, PreparedMpc};
 mod girder;
+mod stiffness;
 pub use girder::GirderCase;
+pub(super) use stiffness::ParentBeam;
+pub use stiffness::{PreparedAxial, StiffnessSteps};
 
 #[derive(Debug)]
 pub struct SegmentResponse {
@@ -126,11 +129,37 @@ impl SegmentAnalysis {
     }
 }
 
+/// 線形解析の柱・梁区間。方向別の長さは局所 y, z 変位順、材端条件は i, j 端順。
+#[derive(Debug)]
+pub struct PreparedBeam {
+    pub steps: StiffnessSteps,
+    pub axial: PreparedAxial,
+    pub shear_n_mm2: f64,
+    /// 個別倍率を適用した断面性能。順序は StiffnessSteps と共通。
+    pub effective: [f64; 6],
+    /// EIz, EIy [N·mm²]、GAy, GAz, EA [N]、GJ [N·mm²]。長期軸力無効化の適用前。
+    pub rigidities: [f64; 6],
+    /// 建物共通の剛域考慮を適用する前の算定値と出所。
+    pub zone: sepika_core::model::RigidZone,
+    pub length_mm: f64,
+    pub arms_mm: [[f64; 2]; 2],
+    pub flexible_mm: [f64; 2],
+    /// 局所 x, y, z 軸回り。壁側柱の面内解放は別途適用。
+    pub rotations: [[Option<EndCondition>; 3]; 2],
+    pub column_base_end: Option<usize>,
+    pub automatic_torsion_release: bool,
+    pub post_translations: Option<[[bool; 3]; 2]>,
+    pub wall_release_yz: Option<[f64; 2]>,
+}
+
 /// 元材の一つの解析区間。id は当該準備計算内だけで有効な解析要素番号。
 #[derive(Debug)]
 pub struct PreparedSegment {
     pub id: ElemId,
     pub segment: FrameSegment,
+    /// 準備後の表示用。軸力だけを伝えるブレースでは None。
+    pub beam: Option<Box<PreparedBeam>>,
+    pub brace: Option<Box<PreparedAxial>>,
     length_mm: f64,
 }
 
@@ -222,7 +251,7 @@ struct Mesh {
     model: Model,
     parts: BTreeMap<ElemId, Vec<PreparedSegment>>,
     brace_normals: BTreeMap<NodeId, [f64; 3]>,
-    parents: HashMap<ElemId, Arc<BeamElement>>,
+    parents: HashMap<ElemId, Arc<ParentBeam>>,
 }
 
 impl Mesh {
@@ -336,7 +365,8 @@ impl Mesh {
                 || input.column_base_springs(original).is_some())
                 && original.kind == ElementKind::Beam
             {
-                let beam = BeamElement::try_new(original, input)?;
+                let parent = ParentBeam::new(original, input)?;
+                let beam = &parent.beam;
                 if split
                     && beam.full_span_girder_loads
                     && beam.rigid.bending_arms_mm() != [[0.; 2]; 2]
@@ -346,7 +376,7 @@ impl Mesh {
                         member.0
                     ));
                 }
-                Some(Arc::new(beam))
+                Some(Arc::new(parent))
             } else {
                 None
             };
@@ -354,23 +384,20 @@ impl Mesh {
             for mut segment in spans {
                 let mut parent = parent.clone();
                 if reinforced && segment.wall_planes.contains(&true) {
-                    let beam = Arc::make_mut(parent.as_mut().ok_or("分割壁の取付部材が不正です")?);
-                    beam.apply_wall_strips(
+                    let resolved =
+                        Arc::make_mut(parent.as_mut().ok_or("分割壁の取付部材が不正です")?);
+                    resolved.steps.strips = resolved.beam.apply_wall_strips(
                         input,
                         original,
                         segment.wall_planes,
                         topology.full_strips_mm.get(&member).copied(),
                     )?;
+                    resolved.steps.before_individual = resolved.beam.section_properties();
                 }
                 if let Some(a) = custom {
-                    let beam = Arc::make_mut(parent.as_mut().ok_or("剛性倍率の対象が不正です")?);
-                    let [iz, iy, ay, az, axial, torsion] = a.factors;
-                    beam.iz *= iz;
-                    beam.iy *= iy;
-                    beam.as_y *= ay;
-                    beam.as_z *= az;
-                    beam.a *= axial;
-                    beam.j *= torsion;
+                    let resolved =
+                        Arc::make_mut(parent.as_mut().ok_or("剛性倍率の対象が不正です")?);
+                    resolved.apply_individual(a.factors);
                 }
                 if !split {
                     if let Some(beam) = parent {
@@ -379,6 +406,8 @@ impl Mesh {
                     let length_mm = input.member_length(original);
                     segment.range_mm = [0., length_mm];
                     rows.push(PreparedSegment {
+                        beam: None,
+                        brace: None,
                         id: member,
                         segment,
                         length_mm,
@@ -409,6 +438,8 @@ impl Mesh {
                     model.elements.push(data);
                 }
                 rows.push(PreparedSegment {
+                    beam: None,
+                    brace: None,
                     id,
                     segment,
                     length_mm,
@@ -489,14 +520,124 @@ pub struct PreparedWall {
     pub arm_mm: [f64; 3],
 }
 
+/// 解析節点に直接設定された固定と、全体剛性行列に加える支点ばね。
+#[derive(Debug, Default)]
+pub struct PreparedSupport {
+    pub fixed: sepika_core::dof::Dof6Mask,
+    /// 全体軸順。並進 N/mm、回転 N·mm/rad。固定方向を含め加算しない成分は 0。
+    pub spring: [f64; 6],
+    pub foundation: Option<sepika_core::model::Foundation>,
+}
+
+impl Mesh {
+    fn prepare_beams(&mut self) -> Result<(), String> {
+        let Self {
+            model,
+            parents,
+            parts,
+            ..
+        } = self;
+        let sides = sepika_element::wall::side_column::SideColumnEdges::build(model);
+        for part in parts.values_mut().flatten() {
+            let data = &model.elements[part.id.index()];
+            if data.kind == ElementKind::Brace {
+                let brace = sepika_element::frame::truss::TrussElement::try_new(data, model)?;
+                part.brace = Some(Box::new(PreparedAxial::new(model, data, brace.e, brace.a)));
+                continue;
+            }
+            if data.kind != ElementKind::Beam {
+                continue;
+            }
+            let (beam, steps, wall_release_yz) = match parents.get(&part.id) {
+                Some(parent) => (
+                    sepika_element::factory::elastic_segment_beam(&parent.beam, data, model),
+                    parent.steps,
+                    None,
+                ),
+                None => {
+                    let ParentBeam { beam, steps } = ParentBeam::new(data, model)?;
+                    (
+                        beam,
+                        steps,
+                        sides.release_axis(data, model).map(|axis| axis.local_yz()),
+                    )
+                }
+            };
+            let rotations = beam.effective_rotations();
+            part.beam = Some(Box::new(PreparedBeam {
+                steps,
+                axial: PreparedAxial::new(model, data, beam.e, beam.a),
+                shear_n_mm2: beam.g,
+                effective: beam.section_properties(),
+                rigidities: beam.rigidities(),
+                zone: data.rigid_zone,
+                length_mm: beam.length,
+                arms_mm: beam.bending_arms_mm(),
+                flexible_mm: beam.flex_lengths_mm(),
+                rotations,
+                column_base_end: beam.column_base.map(|(end, _)| end),
+                automatic_torsion_release: rotations[0][0] == Some(EndCondition::Pinned)
+                    && beam.torsion_release[0]
+                    && beam.rotations[0][0].is_none()
+                    && beam.post_restraints.is_none(),
+                post_translations: beam
+                    .post_restraints
+                    .map(|ends| ends.map(|end| [end[0], end[1], end[2]])),
+                wall_release_yz,
+            }));
+        }
+        Ok(())
+    }
+
+    fn prepared_supports(&self, map: &DofMap) -> BTreeMap<NodeId, PreparedSupport> {
+        use sepika_core::dof::{structural_nodes, Dof6Mask, DOF_PER_NODE};
+        let model = &self.model;
+        let structural = structural_nodes(model);
+        let mut supports = BTreeMap::new();
+        for node in &model.nodes {
+            if node.restraint == Dof6Mask::FREE
+                || !structural[node.id.index()]
+                || self.brace_normals.contains_key(&node.id)
+                || model.is_automatic_seismic_master_restraint(node.id)
+            {
+                continue;
+            }
+            supports.insert(
+                node.id,
+                PreparedSupport {
+                    fixed: node.restraint,
+                    ..Default::default()
+                },
+            );
+        }
+        for (active, k) in crate::common::assemble::support_spring_terms(model, map) {
+            let global = map.global(active as u32);
+            let node = NodeId((global / DOF_PER_NODE) as u32);
+            let support = supports.entry(node).or_default();
+            support.spring[global % DOF_PER_NODE] = k;
+        }
+        for site in &model.foundations.sites {
+            if let Some(support) = supports.get_mut(&site.support) {
+                support.foundation = Some(site.clone());
+            }
+        }
+        supports
+    }
+}
+
 /// 準備後の全節点座標（mm）、剛床と剛体連結、壁エレメント、元材ごとに i 端から並べた解析区間。
 #[derive(Debug)]
 pub struct PreparedFrame {
     pub nodes_mm: Vec<[f64; 3]>,
+    /// 支持する節点別。剛床代表の自動拘束と交差ブレースの面内化に使う固定は含まない。
+    pub supports: BTreeMap<NodeId, PreparedSupport>,
     pub diaphragms: Vec<PreparedDiaphragm>,
     pub links: Vec<PreparedLink>,
     pub mpcs: Vec<PreparedMpc>,
     pub walls: BTreeMap<WallPlateId, PreparedWall>,
+    /// 接合部節点と生成された仕口パネル要素の対応。
+    pub panels: BTreeMap<NodeId, ElemId>,
+    pub consider_rigid_zones: bool,
     eccentric_ends_mm: HashMap<ElemId, [[f64; 3]; 2]>,
     parts: BTreeMap<ElemId, Vec<PreparedSegment>>,
     segment_count: usize,
@@ -523,14 +664,22 @@ impl PreparedFrame {
 }
 
 impl SegmentSolver {
-    /// 求解前の区間モデルから軸材・壁と剛床・剛体連結を取り出す。
-    /// 壁の境界節点または偏心位置を解決できなければ理由を返す。
-    pub fn into_prepared_frame(self) -> Result<PreparedFrame, String> {
-        let model = self.mesh.model;
+    /// 求解前の軸材・壁・仕口パネルと拘束を取り出す。要素の構築や位置の解決に失敗したら理由を返す。
+    pub fn into_prepared_frame(mut self) -> Result<PreparedFrame, String> {
+        let map = DofMap::build(&self.mesh.model);
+        let supports = self.mesh.prepared_supports(&map);
+        self.mesh.prepare_beams()?;
+        let Mesh { model, parts, .. } = self.mesh;
+        let mut panels = BTreeMap::new();
         let mut walls = BTreeMap::new();
         let mut eccentric_ends_mm = HashMap::new();
         for e in &model.elements {
-            if let Some(&plate) = model.generated_wall_origins.get(&e.id) {
+            if e.kind == ElementKind::PanelZone {
+                let &node = e.nodes.first().ok_or_else(|| {
+                    format!("仕口パネル要素 #{} に接合部節点がありません", e.id.0)
+                })?;
+                panels.insert(node, e.id);
+            } else if let Some(&plate) = model.generated_wall_origins.get(&e.id) {
                 let nodes = e
                     .nodes
                     .as_slice()
@@ -551,16 +700,19 @@ impl SegmentSolver {
                 eccentric_ends_mm.insert(e.id, ends);
             }
         }
-        let constraints = Reducer::prepared_constraints(&model);
+        let constraints = Reducer::prepared_constraints(&model, &map);
         Ok(PreparedFrame {
             nodes_mm: model.nodes.into_iter().map(|node| node.coord).collect(),
+            supports,
             diaphragms: constraints.diaphragms,
             links: constraints.links,
             mpcs: constraints.mpcs,
             walls,
             eccentric_ends_mm,
-            segment_count: self.mesh.parts.values().map(Vec::len).sum(),
-            parts: self.mesh.parts,
+            panels,
+            consider_rigid_zones: model.stress_cfg.consider_rigid_zones,
+            segment_count: parts.values().map(Vec::len).sum(),
+            parts,
         })
     }
     pub fn new(input: &Model) -> Result<Self, SolveError> {

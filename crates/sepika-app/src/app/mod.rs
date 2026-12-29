@@ -531,6 +531,20 @@ pub struct App {
 }
 
 impl App {
+    /// 指定した鉛直荷重の伝達先と線形応答を作業コピーで求める。保存結果は更新しない。
+    pub fn gravity_preview_task(
+        &self,
+        source: crate::analysis::GravitySource,
+    ) -> impl FnOnce() -> Result<crate::analysis::LinearPreview, String> + Send + 'static {
+        let model = self.core.model.clone();
+        let settings = self.core.analysis_cfg;
+        move || {
+            sepika_job::segment_analysis::analyze_gravity(&model, &settings, source)
+                .map(crate::analysis::LinearPreview::new)
+                .map_err(|error| error.to_string())
+        }
+    }
+
     /// 現在の建物と解析設定を複製し、指定ケース・組合せの区間応答を別スレッドで求める。
     pub fn linear_preview_task(
         &self,

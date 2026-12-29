@@ -15,7 +15,7 @@ pub fn slab_attachment_candidate(
 pub struct Preview {
     pub zone: RigidZone,
     pub arms_mm: [[f64; 2]; 2],
-    pub length_mm: f64,
+    pub flexible_mm: [f64; 2],
     pub panels: [bool; 2],
     pub torsion_note: String,
 }
@@ -27,10 +27,13 @@ pub fn preview(model: &Model, id: ElemId) -> Result<Preview, String> {
         .element(id)
         .filter(|e| e.nodes.len() == 2)
         .ok_or("柱・大梁を選択してください")?;
+    use sepika_element::frame::rigid_arm::{flexible_lengths_mm, resolved_arms_mm};
+    let zone = m.analysis_rigid_zone(e);
+    let length_mm = m.member_length(e);
     Ok(Preview {
         zone: e.rigid_zone,
-        arms_mm: m.analysis_rigid_zone(e).bending_arms_mm(),
-        length_mm: m.member_length(e),
+        arms_mm: resolved_arms_mm(&zone, length_mm),
+        flexible_mm: flexible_lengths_mm(&zone, length_mm),
         panels: [0, 1].map(|k| panels.iter().any(|p| p.node == e.nodes[k])),
         torsion_note: match beam::i_end_torsion_release_skip(e, &m) {
             None => "解放".into(),

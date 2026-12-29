@@ -63,6 +63,7 @@ pub enum PreparedTarget {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelatedConstraint {
+    Support(NodeId),
     Mpc(usize),
     Diaphragm {
         master: NodeId,
@@ -87,6 +88,17 @@ struct ConstraintIndex {
 impl ConstraintIndex {
     fn new(frame: &PreparedFrame) -> Self {
         let mut index = Self::default();
+        for (&id, support) in &frame.supports {
+            let center = support
+                .foundation
+                .as_ref()
+                .filter(|site| site.rigid())
+                .map(|site| site.center);
+            index.add(
+                RelatedConstraint::Support(id),
+                std::iter::once(id).chain(center),
+            );
+        }
         for (i, mpc) in frame.mpcs.iter().enumerate() {
             let nodes = std::iter::once(mpc.target)
                 .chain(mpc.specified.iter().map(|t| t.0))

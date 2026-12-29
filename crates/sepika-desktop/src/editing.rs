@@ -1193,6 +1193,26 @@ pub fn selected(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sepika_app::analysis::{EdgeAction, GravitySource};
+
+    fn trace(s: &State, source: GravitySource) -> sepika_app::analysis::LinearPreview {
+        let result = s.project.session.gravity_preview_task(source)().unwrap();
+        let path = result.gravity_trace().unwrap();
+        assert_eq!(path.source, source);
+        let reaction = result
+            .single
+            .response
+            .support_reactions
+            .as_ref()
+            .unwrap()
+            .total_n[2];
+        assert!(
+            (reaction - path.source_n).abs() < 0.01,
+            "反力 {reaction} N、入力 {} N",
+            path.source_n
+        );
+        result
+    }
     #[test]
     fn 格子点から作成して取消と再実行後に保存できる() {
         let mut p = frame("5000,6000 / 4000 / 3500", 2).unwrap();
@@ -1365,12 +1385,11 @@ mod tests {
             "1000,0,3000,900 1000,2900,3000,600",
         );
         let topology = s.project.model().frame_topology().unwrap();
-        let mut hosts = 0;
+        let mut hosts = Vec::new();
         for (id, spans) in topology.segments {
             if spans.len() == 1 {
                 continue;
             }
-            hosts += 1;
             assert_eq!(spans.len(), 3);
             assert_eq!(spans[0].wall_planes, [false; 2]);
             assert_eq!(spans[2].wall_planes, [false; 2]);
@@ -1387,10 +1406,39 @@ mod tests {
             assert!(attributes::edit(&s, Property::SlitFactors, k, [false; 8], "1,0").is_err());
             wall_edit(&mut s, Property::SlitFactors, k, &[], "2,1.2");
             assert_eq!(s.project.model().slit_factors(id)[k], Some([2., 1.2]));
+            hosts.push((id, k));
         }
-        assert_eq!(hosts, 2);
+        assert_eq!(hosts.len(), 2);
+        let wall = trace(&s, GravitySource::Wall(s.project.model().wall_plates[0].id));
+        let path = wall.gravity_trace().unwrap();
+        assert_eq!(path.members_n.len(), 2);
+        assert!((path.total_n - weight(&s.project)).abs() < 0.01);
+        assert!(
+            wall.single
+                .response
+                .loads
+                .member
+                .iter()
+                .all(|m| m.wall_arm_mm == [0., 125., 0.])
+        );
         let checked = s.project.session.frame_review_task(None, 1., true)();
-        assert!(checked.prepared.unwrap().unwrap().walls.is_empty());
+        let frame = checked.prepared.unwrap().unwrap();
+        assert!(frame.walls.is_empty());
+        for (id, plane) in hosts {
+            let parts = frame.segments(id).unwrap();
+            let [left, middle, right] = [0, 1, 2].map(|k| parts[k].beam.as_ref().unwrap());
+            assert_eq!(left.steps.strips, [None; 2]);
+            assert_eq!(right.steps.strips, [None; 2]);
+            assert_eq!(middle.steps.strips[plane], Some([2., 1.2]));
+            assert_eq!(middle.steps.strips[1 - plane], None);
+            assert_eq!(left.rigidities, right.rigidities);
+            assert_eq!(middle.rigidities[plane] / left.rigidities[plane], 2.);
+            assert!(
+                (middle.rigidities[plane + 2] / left.rigidities[plane + 2] - 1.2).abs() < 1e-12
+            );
+            assert_eq!(middle.rigidities[1 - plane], left.rigidities[1 - plane]);
+            assert_eq!(middle.rigidities[4..], left.rigidities[4..]);
+        }
         let run = s.project.session.linear_preview_task("DL".into())().unwrap();
         let response = run.single.response;
         assert!(
@@ -4234,6 +4282,187 @@ mod tests {
             assert_eq!(xs, [9000., 13500., 13500.]);
         }
 
+        fn place_slabs(s: &mut State, count: usize) -> sepika_app::ids::SlabId {
+            omit_plates(s);
+            for r in regions(s, View::Plan) {
+                let op = plate(s.project.model(), &r, Some(SectionId(5)), 0).unwrap();
+                s.project.commit(vec![op], "床板").unwrap();
+            }
+            let slabs: Vec<_> = s
+                .project
+                .members
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| m.slab.map(|_| i))
+                .collect();
+            assert_eq!(slabs.len(), count);
+            let idx = slabs[0];
+            s.select(slabs, Selection::Replace);
+            let level = s
+                .project
+                .model()
+                .stories
+                .iter()
+                .find(|v| v.elevation == Some(3500.))
+                .unwrap()
+                .id;
+            apply(
+                s,
+                Kind::Floor,
+                &Form {
+                    floor: FloorMode::Level(level),
+                    ..Default::default()
+                },
+                "0",
+            );
+            s.select([idx], Selection::Replace);
+            s.project.members[idx].slab.unwrap()
+        }
+
+        #[test]
+        fn 対称な床板の架構用積載荷重だけでは四隅の柱の圧縮と支点反力が等しい() {
+            let mut s = bay();
+            let id = place_slabs(&mut s, 1);
+            let f = Form {
+                floor: FloorMode::Usage,
+                ..Default::default()
+            };
+            apply(&mut s, Kind::Floor, &f, "3,2,1,0.4");
+            let solve =
+                s.project
+                    .session
+                    .gravity_preview_task(sepika_app::analysis::GravitySource::Slab(
+                        id,
+                        sepika_app::analysis::FloorAction::Live,
+                    ));
+            let p = solve().unwrap();
+            assert!(p.gravity_trace().unwrap().ends.is_empty());
+            let r = &p.single.response;
+            let columns: Vec<_> = s
+                .project
+                .members
+                .iter()
+                .filter(|m| m.kind == "柱")
+                .collect();
+            assert_eq!(columns.len(), 4);
+            let reactions = r.support_reactions.as_ref().unwrap();
+            close(reactions.total_n[2], 54000.);
+            for m in columns {
+                let model = s.project.model();
+                let elem = &model.elements[m.element.unwrap()];
+                close(r.members[&elem.id][0].forces[0].1[0], -13500.);
+                let base = elem
+                    .nodes
+                    .iter()
+                    .find(|n| model.node(**n).unwrap().coord[2] == 0.)
+                    .unwrap();
+                let (_, forces) = reactions.nodes.iter().find(|(n, _)| n == base).unwrap();
+                close(forces[2], 13500.);
+            }
+        }
+
+        #[test]
+        fn 一枚の仕上げだけを小梁端と大梁と支点まで追い全体荷重と切り替える() {
+            use sepika_app::analysis::{FloorAction, GravityBasis, GravitySource, TransferTarget};
+            let mut s = bay();
+            let r = regions(&s, View::Plan);
+            let d = divide(s.project.model(), &r[0], Some(SectionId(2)), 2, false).unwrap();
+            s.project.commit(d.ops, "小梁").unwrap();
+            s.project.beam_bolts("bolts B1 F10T M20 1 3").unwrap();
+            let id = place_slabs(&mut s, 2);
+            let error = s
+                .project
+                .session
+                .gravity_preview_task(GravitySource::Slab(id, FloorAction::Finish))(
+            )
+            .unwrap_err();
+            assert!(error.contains("0 です"), "{error}");
+            let mut f = Form::begin(&s, Kind::Floor).unwrap().0;
+            apply(&mut s, Kind::Floor, &f, "仕上げ=0.4 天井=0.1");
+            f.floor = FloorMode::Usage;
+            apply(&mut s, Kind::Floor, &f, "3,2,1,0.4");
+            let cases = s.project.model().load_cases.clone();
+            let solve = |action| {
+                s.project
+                    .session
+                    .gravity_preview_task(GravitySource::Slab(id, action))()
+                .unwrap()
+            };
+            let p = solve(FloorAction::Finish);
+            let path = p.gravity_trace().unwrap();
+            let GravityBasis::Surface { area_mm2, .. } = path.basis else {
+                panic!()
+            };
+            close(area_mm2, 27e6);
+            close(path.total_n, 13500.);
+            close(
+                p.single
+                    .response
+                    .support_reactions
+                    .as_ref()
+                    .unwrap()
+                    .total_n[2],
+                13500.,
+            );
+            assert_eq!(path.ends.len(), 2);
+            for e in &path.ends {
+                close(e.down_n, 2109.375);
+                let TransferTarget::Member(SupportMemberId::Primary(id), x) = e.target else {
+                    panic!()
+                };
+                close(x, 4500.);
+                close(path.members_n[&id], 4640.625);
+            }
+            assert_eq!(path.members_n.len(), 3);
+            assert!(path.nodes_n.is_empty());
+            let index = p
+                .single
+                .sources
+                .iter()
+                .position(|c| c.name == "DL")
+                .unwrap();
+            let (p, status) = sepika_app::app::App::linear_selection_task(p, Some(index))();
+            status.unwrap();
+            assert!(p.gravity_trace().is_none());
+            close(
+                p.single.response.support_reactions.unwrap().total_n[2],
+                reaction(&s.project, "DL")[2],
+            );
+            let vertical = |action| {
+                solve(action)
+                    .single
+                    .response
+                    .support_reactions
+                    .unwrap()
+                    .total_n[2]
+            };
+            close(vertical(FloorAction::Live), 27000.);
+            close(
+                vertical(FloorAction::Dead) - vertical(FloorAction::SelfWeight),
+                13500.,
+            );
+            assert_eq!(s.project.model().load_cases, cases);
+            s.project.linear = Some(solve(FloorAction::Dead));
+            s.stage = 3;
+            let rect = crate::state::Rect {
+                x: 0.,
+                y: 0.,
+                w: 1100.,
+                h: 700.,
+            };
+            let mut sheet =
+                crate::scene::Sheet::new(&s, crate::scene::Key::new(&s, View::Orbit, rect, 0), 0);
+            sheet.highlight(&s);
+            let count = sheet.lines.len();
+            sheet.highlight(&s);
+            assert_eq!(count, sheet.lines.len());
+            s.stage = 1;
+            sheet.highlight(&s);
+            assert!(sheet.lines.len() < count);
+            s.project.history(false).unwrap();
+            assert!(s.project.linear.is_none());
+        }
+
         #[test]
         fn 床荷重は床板全面に載せ登録一式を再適用しても個別追加を一度だけ含める() {
             let mut s = bay();
@@ -4344,6 +4573,22 @@ mod tests {
         let draft = edge::edit(&s, &form).unwrap();
         s.project.commit(draft.ops, "先端").unwrap();
         assert!((reaction(&s.project) - base - 18900.).abs() < 1e-4);
+        for (action, n) in [
+            (EdgeAction::Tip, 18900.),
+            (EdgeAction::Finish, 8100.),
+            (EdgeAction::Live, 24300.),
+        ] {
+            let run = trace(&s, GravitySource::Edge(0, action));
+            assert!((run.gravity_trace().unwrap().members_n[&id] - n).abs() < 1e-4);
+            assert!(run.single.notices.iter().any(|n| n.code == "D08017"));
+        }
+        let sw = trace(&s, GravitySource::Edge(0, EdgeAction::SelfWeight));
+        let dl = trace(&s, GravitySource::Edge(0, EdgeAction::Dead));
+        assert!(
+            (dl.gravity_trace().unwrap().total_n - sw.gravity_trace().unwrap().total_n - 27000.)
+                .abs()
+                < 1e-4
+        );
         let ratios = s.project.session.ratio_preview_task()().unwrap();
         assert!(ratios.notices.iter().any(|(severity, text)| {
             *severity == sepika_app::model::DiagSeverity::Warning && text.contains("ねじり")
@@ -4396,6 +4641,17 @@ mod tests {
         let draft = edge::edit(&s, &form).unwrap();
         s.project.commit(draft.ops, "出隅").unwrap();
         assert_eq!(s.project.edges[0].supports.len(), 2);
+        let run = trace(&s, GravitySource::Edge(0, EdgeAction::Live));
+        let mut reactions: Vec<_> = run
+            .gravity_trace()
+            .unwrap()
+            .members_n
+            .values()
+            .copied()
+            .collect();
+        reactions.sort_by(f64::total_cmp);
+        assert_eq!(reactions.len(), 2);
+        assert!((reactions[0] - 3600.).abs() < 1e-5 && (reactions[1] - 7200.).abs() < 1e-5);
         assert!(edge::edit(&s, &form).is_err());
         let run = s.project.session.linear_preview_task("DL".into())().unwrap();
         assert!(run.single.response.support_reactions.unwrap().total_n[2] > 0.);
@@ -4459,6 +4715,11 @@ mod tests {
         let draft = end(&s, 1, slide).unwrap();
         s.project.commit(draft.ops, "上端滑り").unwrap();
         assert!(end(&s, 0, slide).is_err());
+        let isolated = trace(&s, GravitySource::FramePost(id));
+        let path = isolated.gravity_trace().unwrap();
+        assert_eq!(path.members_n.len(), 1);
+        assert!(path.nodes_n.is_empty() && path.ends.is_empty());
+        assert!(path.members_n[&id] > 0.);
         let run2 = s.project.session.linear_preview_task("DL".into())().unwrap();
         let f = &run2.single.response.members[&id][0].forces;
         assert!(
@@ -4533,6 +4794,66 @@ mod tests {
         s.project.history(false).unwrap();
         assert_eq!(s.project.model().nodes.len(), n);
         assert!(s.project.model().frame_connections.is_empty());
+    }
+
+    #[test]
+    fn 間柱を通る全量と壁版から間柱への中継分を別々に追跡する() {
+        let mut s = bay();
+        let r = regions(&s, View::Elevation).remove(0);
+        let draft = divide(s.project.model(), &r, Some(SectionId(3)), 2, false).unwrap();
+        s.project.commit(draft.ops, "間柱").unwrap();
+        omit_plates(&mut s);
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.kind == "間柱")
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        wall_edit(&mut s, Property::PostShare, 0, &[], "75");
+        let id = s.project.model().posts().next().unwrap().id;
+        let own = trace(&s, GravitySource::Post(id));
+        let own_n = own.gravity_trace().unwrap().total_n;
+        assert!(own_n > 0.);
+        let r = regions(&s, View::Elevation).remove(0);
+        let op = plate(s.project.model(), &r, Some(SectionId(7)), 0).unwrap();
+        s.project.commit(vec![op], "片側に壁版").unwrap();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.wall.is_some())
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let fields = Property::Weight.fields(&s, 0).unwrap();
+        assert!(fields.caption.contains(&format!("間柱 P{}", id.0)));
+        let shares = fields
+            .caption
+            .split(" → ")
+            .map(|name| {
+                if name.starts_with("間柱") {
+                    "100"
+                } else {
+                    "0"
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        wall_edit(&mut s, Property::Weight, 4, &[], &shares);
+        assert_eq!(Property::Weight.fields(&s, 0).unwrap().input, shares);
+        let model = s.project.model();
+        let wall = &model.wall_plates[0];
+        let wall_n = model.wall_weight(wall).unwrap().totals.design_n;
+        let part = trace(&s, GravitySource::Wall(wall.id));
+        let path = part.gravity_trace().unwrap();
+        assert!((path.total_n - wall_n).abs() < 0.01);
+        assert_eq!(path.ends.len(), 2);
+        assert!((path.ends[0].down_n - wall_n * 0.75).abs() < 0.01);
+        assert!((path.ends[1].down_n - wall_n * 0.25).abs() < 0.01);
+        let all = trace(&s, GravitySource::Post(id));
+        let path = all.gravity_trace().unwrap();
+        assert!((path.total_n - own_n - wall_n).abs() < 0.01);
+        assert!((path.ends[0].down_n - path.total_n * 0.75).abs() < 0.01);
     }
 
     #[test]

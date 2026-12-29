@@ -558,7 +558,15 @@ fn rc_slab_geometry_is_checked_separately_from_frame_stiffness() {
             perimeter: Default::default(),
         });
     split_rc_slab_side(&mut model, 0, &[0., 0.25, 1.], &[75., 175.]);
-    assert_eq!(BeamElement::try_new(&data, &model).unwrap().iz, 8100000000.);
+    let (beam, basis) = BeamElement::try_new_with_basis(&data, &model).unwrap();
+    assert_eq!(basis.section[0], 5_400_000_000.);
+    assert_eq!(basis.slab_iz_mm4, 8_100_000_000.);
+    assert_eq!(beam.iz, 8_100_000_000.);
+    model.girder_slabs[0].bending_factor = Some(1.25);
+    let (direct, basis) = BeamElement::try_new_with_basis(&data, &model).unwrap();
+    assert_eq!(basis.slab_iz_mm4, 6_750_000_000.);
+    assert_eq!(direct.iz, 6_750_000_000.);
+    model.girder_slabs[0].bending_factor = None;
     assert!(rc_girder_gross_inertia(&model, &data, 300., 600.).is_err());
     let section = model.slabs[0].plate.section.unwrap();
     model.sections[section.index()].thickness = Some(601.);

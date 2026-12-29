@@ -11,6 +11,10 @@ pub use sepika_solver::statics::linear::segments::{
 
 use crate::static_analysis::{combination_terms, is_empty_lateral_case};
 use sepika_design_jp::design_load::{case_design_state, effective_design_state, LoadDuration};
+pub use sepika_load::edge_slab::EdgeAction;
+pub use sepika_load::gravity_trace::{
+    FloorAction, GravityBasis, GravitySource, GravityTrace, TransferTarget,
+};
 use sepika_solver::statics::linear::segments::SegmentSolver;
 
 #[derive(Debug)]
@@ -19,6 +23,7 @@ pub struct PreviewSource {
     pub combination: bool,
     pub duration: Option<LoadDuration>,
     pub formula: String,
+    pub gravity: Option<Box<GravityTrace>>,
     terms: Result<Vec<(LoadCaseId, f64)>, String>,
 }
 
@@ -36,10 +41,28 @@ pub struct LinearPreview {
     pub notices: Vec<Diagnostic>,
     pub sources: Vec<PreviewSource>,
     pub active: usize,
+    pub vertical: sepika_load::resultant::VerticalLoads,
+    dl_index: Option<usize>,
+    member_weights: sepika_load::self_weight::MemberWeights,
     solver: SegmentSolver,
 }
 
+fn vertical(response: &SegmentAnalysis) -> sepika_load::resultant::VerticalLoads {
+    sepika_load::resultant::VerticalLoads::from_loads(&response.loads.nodal, &response.loads.member)
+}
+
 impl LinearPreview {
+    /// 標準 DL の単独表示でのみ元材の設計自重を返す。
+    pub fn member_weight(
+        &self,
+        id: sepika_core::ids::ElemId,
+    ) -> Option<&sepika_load::self_weight::MemberWeight> {
+        if self.dl_index != Some(self.active) {
+            return None;
+        }
+        self.member_weights.get(&id)
+    }
+
     /// 同じ準備計算の短期正負の組合せを登録順に解く。表示中の単独応答は変更しない。
     pub fn short_responses(&mut self) -> JobResult<Vec<SegmentAnalysis>> {
         self.signed_short
@@ -58,6 +81,7 @@ impl LinearPreview {
             .ok_or_else(|| JobError::InvalidInput("荷重の選択範囲外です".into()))?;
         if index != self.active {
             self.response = calculate(&mut self.solver, source)?;
+            self.vertical = vertical(&self.response);
             self.active = index;
         }
         Ok(())
@@ -133,6 +157,7 @@ fn sources(work: &Model) -> Vec<PreviewSource> {
                 combination: false,
                 duration: case_design_state(case.kind).ok().map(|s| s.duration),
                 formula: String::new(),
+                gravity: None,
                 terms,
             }
         })
@@ -186,6 +211,7 @@ fn sources(work: &Model) -> Vec<PreviewSource> {
             combination: true,
             duration,
             formula,
+            gravity: None,
             terms,
         });
     }
@@ -211,7 +237,7 @@ pub fn analyze_segments(
         .iter()
         .enumerate()
         .filter(|(_, s)| s.name.eq_ignore_ascii_case(lookup));
-    let (active, source) = matches.next().ok_or_else(|| {
+    let (active, _) = matches.next().ok_or_else(|| {
         JobError::InvalidInput(format!("荷重ケース・組合せ「{name}」がありません"))
     })?;
     if matches.next().is_some() {
@@ -219,10 +245,45 @@ pub fn analyze_segments(
             "荷重ケース・組合せ「{name}」を一意に特定できません"
         )));
     }
+    preview(work, report, sources, active)
+}
+
+/// 選んだ鉛直荷重の寄与を同じ架構で求める。追加ケースを既存の荷重組合せ・検定には含めない。
+pub fn analyze_gravity(
+    input: &Model,
+    settings: &AnalysisSettings,
+    source: GravitySource,
+) -> JobResult<LinearPreview> {
+    let (mut work, report) = prepare_segments(input, settings)?;
+    let mut choices = sources(&work);
+    let (case, trace) =
+        sepika_load::gravity_trace::trace_gravity(&work, source).map_err(JobError::InvalidInput)?;
+    let active = choices.len();
+    choices.push(PreviewSource {
+        name: case.name.clone(),
+        combination: false,
+        duration: case_design_state(case.kind).ok().map(|s| s.duration),
+        formula: "鉛直荷重の寄与・表示専用".into(),
+        gravity: Some(Box::new(trace)),
+        terms: Ok(vec![(case.id, 1.)]),
+    });
+    work.load_cases.push(case);
+    preview(work, report, choices, active)
+}
+
+fn preview(
+    work: Model,
+    report: crate::PrepareReport,
+    sources: Vec<PreviewSource>,
+    active: usize,
+) -> JobResult<LinearPreview> {
     let mut solver = SegmentSolver::new(&work).map_err(crate::compute::dynamic_solve_error)?;
-    let response = calculate(&mut solver, source)?;
+    let response = calculate(&mut solver, &sources[active])?;
     Ok(LinearPreview {
         signed_short: signed_short(&work, &sources),
+        vertical: vertical(&response),
+        dl_index: crate::auto_loads::auto_load_case_index(&work, sepika_core::model::DL_CASE_NAME),
+        member_weights: report.member_weights,
         response,
         notices: report.notices,
         sources,
@@ -808,7 +869,13 @@ mod tests {
         m.load_cases = sepika_core::model::default_load_cases();
         let before = run(&m, "DL");
         cut(&mut m, 2400.);
-        let after = run(&m, "DL");
+        let preview = analyze_segments(&m, &AnalysisSettings::default(), "DL").unwrap();
+        let entry = preview.member_weight(HOST).unwrap();
+        close(entry.line_n, 10104.834, 1e-5);
+        assert_eq!(entry.ends_n, [0.; 2]);
+        close(preview.vertical.automatic_n, 10104.834, 1e-5);
+        assert_eq!(preview.vertical.manual_n, 0.);
+        let after = preview.response;
         compare(&before, &after, 10104.834, -30314502.);
         assert_eq!(after.loads.member.len(), 2);
         for (load, length) in after.loads.member.iter().zip([2400., 3600.]) {
@@ -856,7 +923,11 @@ mod tests {
         let before = run(&m, "P");
         cut(&mut m, 4000.);
         cut(&mut m, 2000.);
-        let after = run(&m, "P");
+        let preview = analyze_segments(&m, &AnalysisSettings::default(), "P").unwrap();
+        assert!(preview.member_weight(HOST).is_none());
+        close(preview.vertical.manual_n, 33000., 1e-5);
+        assert_eq!(preview.vertical.automatic_n, 0.);
+        let after = preview.response;
         compare(&before, &after, 33000., -118666666.66666667);
         assert_eq!(after.loads.nodal, before.loads.nodal);
         assert_eq!(after.loads.member.len(), 6);

@@ -55,12 +55,11 @@ pub(crate) struct PreparedConstraints {
 }
 
 impl Reducer {
-    pub(crate) fn prepared_constraints(model: &Model) -> PreparedConstraints {
+    pub(crate) fn prepared_constraints(model: &Model, map: &DofMap) -> PreparedConstraints {
         let mut result = PreparedConstraints::default();
         if model.constraints.is_empty() {
             return result;
         }
-        let map = DofMap::build(model);
         let mut assigned = vec![usize::MAX; map.n_active()];
         if model
             .constraints
@@ -68,10 +67,10 @@ impl Reducer {
             .any(|c| matches!(c, Constraint::Mpc { .. }))
         {
             let reducer =
-                Self::build_observing_rows(model, &map, |row, index, _| assigned[row] = index);
-            result.mpcs = reducer.prepared_mpcs(model, &map, &assigned);
+                Self::build_observing_rows(model, map, |row, index, _| assigned[row] = index);
+            result.mpcs = reducer.prepared_mpcs(model, map, &assigned);
         } else {
-            Self::assign_rows(model, &map, |row, index, _| assigned[row] = index);
+            Self::assign_rows(model, map, |row, index, _| assigned[row] = index);
         }
         for (index, c) in model.constraints.iter().enumerate() {
             let targets = |slaves: &[NodeId]| {

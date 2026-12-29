@@ -1,3 +1,6 @@
+mod beam;
+mod gravity;
+mod rigidity;
 use super::*;
 use sepika_app::units::to_display::{force_kn, moment_kn_m};
 
@@ -25,6 +28,68 @@ fn components(mask: sepika_app::model::Dof6Mask) -> String {
         .map(|d| format!("{d:?}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn support_rows(
+    frame: &sepika_app::app::frame_review::PreparedFrame,
+    id: sepika_app::ids::NodeId,
+) -> Div {
+    use sepika_app::model::FoundationKind;
+    let support = &frame.supports[&id];
+    let mut rows = div()
+        .text_size(px(12.))
+        .mt(px(5.))
+        .child(bold(format!("支点 #{}", id.0)))
+        .child(div().child("解析位置 XYZ (mm)"))
+        .child(div().child(values(frame.nodes_mm[id.index()], 2)));
+    if let Some(site) = &support.foundation {
+        let kind = match site.kind {
+            FoundationKind::Pile => "杭基礎",
+            FoundationKind::Spread => "直接基礎",
+            FoundationKind::Support => "支点のみ",
+        };
+        rows = rows.child(div().child(format!("{kind}　{}", site.mark)));
+        if site.kind != FoundationKind::Support {
+            let mode = if site.rigid() {
+                "実支点へ剛体接続"
+            } else {
+                "柱芯支持"
+            };
+            rows = rows
+                .child(div().child(format!("{mode}　柱芯 #{}", site.center.0)))
+                .child(div().child(format!("偏心 XY (mm)　{}", values(site.offset_mm, 2))));
+        }
+    }
+    rows = rows.child(div().child(format!("固定　{}", components(support.fixed))));
+    for line in spring_rows(support.spring) {
+        rows = rows.child(div().child(line));
+    }
+    rows
+}
+
+fn stiffness(k: f64) -> String {
+    if (0.0001..1e6).contains(&k.abs()) {
+        k.to_string()
+    } else {
+        format!("{k:e}")
+    }
+}
+
+fn spring_rows(spring: [f64; 6]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (i, (axis, k)) in ["Ux", "Uy", "Uz", "Rx", "Ry", "Rz"]
+        .into_iter()
+        .zip(spring)
+        .enumerate()
+    {
+        if k == 0. {
+            continue;
+        }
+        let unit = if i < 3 { "N/mm" } else { "N·mm/rad" };
+        let value = stiffness(k);
+        lines.push(format!("ばね {axis}　{value} {unit}"));
+    }
+    lines
 }
 
 fn constraint_row(
@@ -163,6 +228,14 @@ impl Controls<'_, '_> {
                         )
                         .w_full(),
                     )
+                    .child(
+                        self.button(
+                            format!("支点記号　全体 {} 箇所", frame.supports.len()),
+                            Action::Supports,
+                            s.show_supports,
+                        )
+                        .w_full(),
+                    )
                     .child(div().child("壁は四隅、床は剛床の拘束で表示"))
                     .children(self.mpc_details(frame)),
             );
@@ -186,6 +259,28 @@ impl Controls<'_, '_> {
                     )
                 },
             ));
+        }
+        let trace = s.gravity_trace();
+        if let Some(path) = trace {
+            box_ = box_.child(self.gravity_route(path));
+        } else if s.stage == 3
+            && !s.show_envelope()
+            && let Some(p) = &s.project.linear
+        {
+            let v = &p.single.vertical;
+            box_ = box_.child(
+                div()
+                    .text_size(px(12.))
+                    .p(px(5.))
+                    .bg(rgb(c.rail))
+                    .child(bold("鉛直荷重　全体・下向き正 (kN)"))
+                    .child(div().child(format!(
+                        "自動 {:.3}　手入力 {:.3}",
+                        force_kn(v.automatic_n),
+                        force_kn(v.manual_n)
+                    )))
+                    .child(div().child(format!("計 {:.3}", force_kn(v.automatic_n + v.manual_n)))),
+            );
         }
         let Some(i) = s.selected else {
             return box_
@@ -227,6 +322,41 @@ impl Controls<'_, '_> {
                         }),
                 ),
             );
+        if s.tab == 0
+            && s.selection.len() == 1
+            && s.stage <= 3
+            && s.prepared().is_none()
+            && trace.is_none_or(|path| !m.is_source(path.source))
+            && let Some(controls) = self.gravity_controls(m)
+        {
+            box_ = box_.child(controls);
+        }
+        if s.stage == 3
+            && !s.show_envelope()
+            && s.selection.len() == 1
+            && let Some(sepika_app::model::SupportMemberId::Primary(id)) = m.support
+            && let Some(weight) = p.linear.as_ref().and_then(|v| v.single.member_weight(id))
+        {
+            let [i, j] = weight.ends_n.map(force_kn);
+            box_ = box_.child(
+                div()
+                    .text_size(px(12.))
+                    .p(px(6.))
+                    .bg(rgb(c.rail))
+                    .child(bold("DL　元材一本の設計自重 (kN)"))
+                    .child(div().child("仕上げ・付加線重量を含む"))
+                    .child(div().child(format!(
+                        "材上 {:.3}　嵩上げ {:.3}",
+                        force_kn(weight.line_n),
+                        force_kn(weight.upstand_n)
+                    )))
+                    .child(div().child(format!("i 端 {i:.3}　j 端 {j:.3}")))
+                    .child(bold(format!(
+                        "計 {:.3}",
+                        force_kn(weight.line_n + weight.upstand_n) + i + j
+                    ))),
+            );
+        }
         if s.selection.len() == 2
             && s.selection.iter().all(|&j| p.members[j].element.is_some())
             && crate::editing::connections::selected_pair(s).is_ok()
@@ -285,6 +415,26 @@ impl Controls<'_, '_> {
                     PreparedTarget::Member(id)
                 });
                 box_ = box_.child(bold(format!("建物 1本 ／ 準備後 {} 区間", parts.len())));
+                box_ = box_.child(
+                    row()
+                        .my(px(5.))
+                        .child(
+                            self.button("採用条件", Action::Rigidity(None), s.rigidity.is_none())
+                                .flex_1(),
+                        )
+                        .child(
+                            self.button(
+                                "部材剛性",
+                                Action::Rigidity(Some(s.rigidity.unwrap_or(0))),
+                                s.rigidity.is_some(),
+                            )
+                            .flex_1(),
+                        ),
+                );
+                let comparison = s.rigidity.and_then(|k| rigidity::Comparison::new(parts, k));
+                if let Some(chart) = &comparison {
+                    box_ = box_.child(div().text_size(px(12.)).child(chart.caption()));
+                }
                 for (j, part) in parts.iter().enumerate() {
                     let [a, b] = part.segment.range_mm;
                     let [u, v] = part.segment.nodes;
@@ -308,6 +458,9 @@ impl Controls<'_, '_> {
                                 .text_size(px(12.))
                                 .child(format!("i端から {a:.1} ～ {b:.1} mm")),
                         );
+                    if let Some(chart) = &comparison {
+                        box_ = box_.child(chart.bar(part, f.inspector - 22., c));
+                    }
                     for ((side, n), q) in [("i", u), ("j", v)].into_iter().zip(frame.axis_mm(part))
                     {
                         let arm = sepika_app::geometry::vec3::sub(q, frame.nodes_mm[n.index()]);
@@ -320,6 +473,27 @@ impl Controls<'_, '_> {
                         }
                     }
                 }
+                for (j, part) in parts.iter().enumerate() {
+                    if s.segment && s.part != j {
+                        continue;
+                    }
+                    if let Some(component) = s.rigidity {
+                        box_ = box_.child(self.rigidity(part, j, component));
+                        continue;
+                    }
+                    let rows = beam::details(frame, part, p.model());
+                    box_ = box_.child(
+                        div()
+                            .mt(px(5.))
+                            .px(px(5.))
+                            .py(px(4.))
+                            .bg(rgb(c.rail))
+                            .rounded(px(5.))
+                            .text_size(px(12.))
+                            .child(bold(format!("区間 {}　採用条件", j + 1)))
+                            .children(rows.into_iter().map(|text| div().child(text))),
+                    );
+                }
             } else {
                 box_ = box_.child("この部材に対応する軸材・壁要素はありません");
             }
@@ -331,6 +505,7 @@ impl Controls<'_, '_> {
                 );
                 for constraint in review.related_constraints(target) {
                     box_ = match constraint {
+                        RelatedConstraint::Support(node) => box_.child(support_rows(frame, node)),
                         RelatedConstraint::Mpc(index) => {
                             let mpc = &frame.mpcs[index];
                             box_.child(
@@ -969,5 +1144,20 @@ impl Controls<'_, '_> {
                 .bg(rgb(c.mint))
                 .shadow_sm(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn 支点ばねの方向と単位を区別し微小値をゼロに丸めない() {
+        assert_eq!(
+            super::spring_rows([0., 1e-6, 50000., 0., 2e8, 0.]),
+            [
+                "ばね Uy　1e-6 N/mm",
+                "ばね Uz　50000 N/mm",
+                "ばね Ry　2e8 N·mm/rad"
+            ]
+        );
     }
 }

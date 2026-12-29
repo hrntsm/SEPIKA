@@ -172,6 +172,21 @@ pub fn distribute_slab_w_with_diagnostics(
     Ok(distribution)
 }
 
+pub(crate) fn plan_area_mm2(model: &Model, slab: &Slab) -> Result<f64, FloorDistributionError> {
+    let coords = boundary_coords(model, slab).ok_or_else(|| {
+        FloorDistributionError::InvalidBoundary(format!(
+            "床板 {} の境界参照を解決できません",
+            slab.id.0
+        ))
+    })?;
+    area_mm2(&coords)
+}
+
+fn area_mm2(coords: &[[f64; 3]]) -> Result<f64, FloorDistributionError> {
+    let outline = polygon::local_polygon(coords).map_err(FloorDistributionError::Polygon)?;
+    Ok(sepika_core::geom::polygon::area(&outline))
+}
+
 fn distribute_slab_geometry(
     model: &Model,
     slab: &Slab,
@@ -210,7 +225,7 @@ fn distribute_slab_geometry(
             "床板の境界頂点不足または非有限座標".into(),
         ));
     }
-    let outline = polygon::local_polygon(&coords).map_err(FloorDistributionError::Polygon)?;
+    let area = area_mm2(&coords)?;
     validate_direction(slab, &coords)?;
     let polygon = match slab_dimensions_of(&coords) {
         Some((lx, ly)) => {
@@ -230,7 +245,7 @@ fn distribute_slab_geometry(
                 .map_err(FloorDistributionError::Polygon)?,
         ),
     };
-    let expected_n = w * sepika_core::geom::polygon::area(&outline);
+    let expected_n = w * area;
     let total_n: f64 = loads.iter().map(|l| l.cmq.q_i + l.cmq.q_j).sum();
     if !expected_n.is_finite()
         || !total_n.is_finite()

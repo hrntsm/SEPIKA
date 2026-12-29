@@ -89,16 +89,19 @@ impl StaticStiffness {
         dofmap: &DofMap,
         reducer: &Reducer,
         apply_long_axial_settings: bool,
-        parents: &HashMap<ElemId, std::sync::Arc<sepika_element::frame::beam::BeamElement>>,
+        parents: &HashMap<ElemId, std::sync::Arc<segments::ParentBeam>>,
     ) -> Result<Self, SolveError> {
         let mut behaviors = Vec::with_capacity(model.elements.len());
         let mut triplets = Vec::new();
         for elem in &model.elements {
             let factor = long_axial_factor(model, elem, apply_long_axial_settings);
             let behavior = match parents.get(&elem.id) {
-                Some(parent) => {
-                    sepika_element::factory::build_elastic_segment(parent, elem, model, factor)
-                }
+                Some(parent) => sepika_element::factory::build_elastic_segment(
+                    &parent.beam,
+                    elem,
+                    model,
+                    factor,
+                ),
                 None => build_behavior_with_axial_factor(elem, model, factor),
             };
             let gdofs = behavior.global_dofs(dofmap);

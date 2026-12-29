@@ -278,6 +278,112 @@ fn 剛床が全成分を上書きした剛体連結は指定を参照でき対�
 }
 
 #[test]
+fn 支点は柱芯または偏心した実支点に表示し三図と選択材で一致する() {
+    use foundation::{Form, Pick};
+    for rigid in [false, true] {
+        let mut s = bay();
+        omit_plates(&mut s);
+        let center = point_at(s.project.model(), [0.; 3])
+            .unwrap()
+            .node_id()
+            .unwrap();
+        let member = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.kind == "柱" && m.reference.contains(&[0.; 3]))
+            .unwrap();
+        s.select([member], Selection::Replace);
+        let (mut form, _) = Form::begin(&s);
+        form.pick(&s, Pick::Fixed(3)).unwrap();
+        let op = foundation::edit(&s, &form, "P1 0,0,50000,0,200000000,0").unwrap();
+        s.project.commit(op.ops, "支点条件").unwrap();
+        form.pick(&s, Pick::Mark(0)).unwrap();
+        form.pick(&s, Pick::Node(center)).unwrap();
+        form.pick(&s, Pick::Kind(FoundationKind::Pile)).unwrap();
+        form.pick(&s, Pick::Rigid(rigid)).unwrap();
+        let op = foundation::edit(&s, &form, "200,-100").unwrap();
+        s.project.commit(op.ops, "杭基礎").unwrap();
+        let id = s.project.model().foundations.sites[0].support;
+        let column = ElemId(s.project.members[member].element.unwrap() as u32);
+        prepare(&mut s);
+        s.set_level(0);
+        let frame = s.prepared().unwrap();
+        assert_eq!(frame.supports.len(), 4);
+        assert!(
+            frame
+                .diaphragms
+                .iter()
+                .all(|d| !frame.supports.contains_key(&d.master))
+        );
+        let support = &frame.supports[&id];
+        assert_eq!(support.fixed, Dof6Mask(3));
+        assert_eq!(support.spring, [0., 0., 50000., 0., 2e8, 0.]);
+        assert_eq!(support.foundation.as_ref().unwrap().mark, "P1");
+        let expected = if rigid { [200., -100., 0.] } else { [0.; 3] };
+        assert_eq!(frame.nodes_mm[id.index()], expected);
+        let report = s.project.review.as_ref().unwrap();
+        for target in [
+            PreparedTarget::Member(column),
+            PreparedTarget::Segment(column, 0),
+        ] {
+            let ids: Vec<_> = report
+                .related_constraints(target)
+                .into_iter()
+                .filter_map(|row| match row {
+                    RelatedConstraint::Support(n) => Some(n),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ids, [id]);
+        }
+        for view in View::ALL {
+            let sheet = Sheet::new(&s, Key::new(&s, view, RECT, 0), 0);
+            let [x, y] = sheet.map(expected);
+            assert!(
+                sheet
+                    .notes
+                    .iter()
+                    .any(|n| n.name == format!("支点#{}", id.0) && n.point == [x + 15., y + 11.])
+            );
+            assert!(sheet.sites.is_empty());
+            if rigid {
+                let [u, v] = sheet.map([0.; 3]);
+                assert!(
+                    sheet
+                        .lines
+                        .iter()
+                        .any(|line| line.vertices([RECT.w, RECT.h])[..4] == [x, y, u, v])
+                );
+            }
+        }
+        let key = Key::new(&s, View::Plan, RECT, 0);
+        let on = Sheet::new(&s, key, 0);
+        s.show_supports = false;
+        let off = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+        assert!(on.key != off.key);
+        assert_eq!(on.shapes.len(), off.shapes.len());
+        // 4 支点の三角と、ばねを持つ 1 支点の折れ線。
+        assert_eq!(on.lines.len() - off.lines.len(), 4 * 3 + 3);
+        assert!(!off.notes.iter().any(|n| n.name.starts_with("支点#")));
+        s.show_supports = true;
+        s.show_constraints = false;
+        let supports_only = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+        assert_eq!(
+            supports_only
+                .notes
+                .iter()
+                .filter(|note| note.name.starts_with("支点#"))
+                .count(),
+            4
+        );
+        s.set_level(1);
+        let upper = Sheet::new(&s, Key::new(&s, View::Plan, RECT, 0), 0);
+        assert!(!upper.notes.iter().any(|n| n.name.starts_with("支点#")));
+    }
+}
+
+#[test]
 fn 準備後の剛床は表示階の所属節点だけを結び対応線は選択されない() {
     let mut s = bay();
     omit_plates(&mut s);
@@ -363,6 +469,110 @@ fn 準備後の梁の偏心は接続節点を移動せず実材軸を選択で�
     assert!(!hit(3500.));
 }
 #[test]
+fn 分割梁は外端だけに方向別剛域とばねを残し選択区間のアームを三図に描く() {
+    use sepika_app::model::{ElasticMember, EndCondition::*, PanelZoneMode, ZoneSource};
+    let (mut s, host, _, _) = branch_without_plates();
+    let mut model = s.project.model().clone();
+    model.panel_zone = PanelZoneMode::None;
+    model.stress_cfg.consider_rigid_zones = true;
+    let zone = &mut model.elements[host.index()].rigid_zone;
+    zone.length_i = 150.;
+    zone.length_j = 120.;
+    zone.local_z_mm = Some([210., 180.]);
+    zone.set_sources([[ZoneSource::Manual; 2]; 2]);
+    let mut elastic = ElasticMember::new(host);
+    elastic.rotations[0][1] = Some(SemiRigid { k_theta: 1.2e9 });
+    elastic.rotations[1][2] = Some(Pinned);
+    model.elastic_members.push(elastic);
+    assert!(s.project.session.load_model(model));
+    s.project.refresh();
+    prepare(&mut s);
+    s.set_level(1);
+    s.set_axis(s.axis);
+    let member = s
+        .project
+        .members
+        .iter()
+        .position(|m| m.element == Some(host.index()))
+        .unwrap();
+    s.select([member], Selection::Segment(1));
+    let frame = s.prepared().unwrap();
+    assert!(frame.panels.is_empty());
+    let parts = frame.segments(host).unwrap();
+    let first = parts[0].beam.as_ref().unwrap();
+    let last = parts[1].beam.as_ref().unwrap();
+    assert_eq!(first.arms_mm, [[150., 0.], [210., 0.]]);
+    assert_eq!(first.flexible_mm, [2250., 2190.]);
+    assert_eq!(last.arms_mm, [[0., 120.], [0., 180.]]);
+    assert_eq!(last.flexible_mm, [6480., 6420.]);
+    assert!(first.automatic_torsion_release);
+    assert_eq!(first.rotations[0][0], Some(Pinned));
+    assert!(!last.automatic_torsion_release);
+    assert_eq!(first.rotations[0][1], Some(SemiRigid { k_theta: 1.2e9 }));
+    assert_eq!(last.rotations[1][2], Some(Pinned));
+    assert_eq!(first.rotations[1], [Some(Fixed); 3]);
+    assert_eq!(last.rotations[0], [Some(Fixed); 3]);
+    for view in View::ALL {
+        let mut sheet = Sheet::new(&s, Key::new(&s, view, RECT, 0), 0);
+        let count = sheet.lines.len();
+        sheet.highlight(&s);
+        let [x, y] = sheet.map([9000., 0., 3500.]);
+        let arms: Vec<_> = sheet.lines[count..]
+            .iter()
+            .map(|l| l.vertices([RECT.w, RECT.h]))
+            .filter(|v| v[6] == 3.)
+            .collect();
+        assert_eq!(arms.len(), 2);
+        for (line, tip) in arms.iter().zip([8880., 8820.]) {
+            let [u, v] = sheet.map([tip, 0., 3500.]);
+            assert!(((line[0] - x).hypot(line[1] - y) - 4.).abs() < 0.001);
+            assert!((line[2] - line[0] - (u - x)).abs() < 0.001);
+            assert!((line[3] - line[1] - (v - y)).abs() < 0.001);
+        }
+        assert!(sheet.sites.is_empty());
+    }
+}
+
+#[test]
+fn 仕口パネルの生成を節点別に区別し剛域なしでも仕口偏心を残す() {
+    use sepika_app::model::PanelZoneMode;
+    let mut s = bay();
+    omit_plates(&mut s);
+    let mut model = s.project.model().clone();
+    let girder = s
+        .project
+        .members
+        .iter()
+        .find(|m| m.reference == [[0., 0., 3500.], [9000., 0., 3500.]])
+        .unwrap();
+    let e = &model.elements[girder.element.unwrap()];
+    let (host, i, j) = (e.id, e.nodes[0], e.nodes[1]);
+    model.panel_zone = PanelZoneMode::Model;
+    model.panel_overrides = vec![(i, PanelZoneMode::None)];
+    model.stress_cfg.consider_rigid_zones = false;
+    assert!(s.project.session.load_model(model));
+    s.project.refresh();
+    prepare(&mut s);
+    let frame = s.prepared().unwrap();
+    assert!(!frame.panels.contains_key(&i));
+    assert!(frame.panels.contains_key(&j));
+    assert!(!frame.consider_rigid_zones);
+    let beam = frame.segments(host).unwrap()[0].beam.as_ref().unwrap();
+    assert_eq!(beam.arms_mm, [[0., 200.]; 2]);
+    assert_eq!(beam.flexible_mm, [8800.; 2]);
+    let sheet = Sheet::new(&s, Key::new(&s, View::Elevation, RECT, 0), 0);
+    let square = |point| {
+        let [x, y] = sheet.map(point);
+        sheet
+            .lines
+            .iter()
+            .any(|line| line.vertices([RECT.w, RECT.h])[..4] == [x - 6., y - 6., x + 6., y - 6.])
+    };
+    assert!(!square([0., 0., 3500.]));
+    assert!(square([9000., 0., 3500.]));
+}
+
+#[test]
 fn 準備後の軸材は三図で取付区間を元材に対応させ取消後は入力表示に戻る() {
     let (mut s, host, child, node) = branch_without_plates();
     s.stage = 2;
@@ -446,8 +656,16 @@ fn 準備後の交差ブレースは剛床の代表節点と異なる解析節�
     let input_node = s.project.topology.segments[&id][0].nodes[1];
     prepare(&mut s);
     let frame = s.prepared().unwrap();
+    assert!(
+        frame
+            .segments(id)
+            .unwrap()
+            .iter()
+            .all(|part| part.beam.is_none())
+    );
     let crossing = frame.segments(id).unwrap()[0].segment.nodes[1];
     assert_ne!(input_node, crossing);
+    assert!(!frame.supports.contains_key(&crossing));
     assert_eq!(
         frame.segments(ElemId(id.0 + 1)).unwrap()[1].segment.nodes[0],
         crossing

@@ -32,7 +32,7 @@ pub use wall_girder::{WallGirderBending, WallGirderMomentAxis};
 
 pub use torsion::{i_end_torsion_release, i_end_torsion_release_skip, TorsionReleaseSkip};
 
-pub use construct::{attached_strips, eval_sections_of, AttachedStrip};
+pub use construct::{attached_strips, eval_sections_of, AttachedStrip, BeamStiffnessBasis};
 pub(crate) use forces::member_forces_from_end_forces;
 
 #[cfg(test)]

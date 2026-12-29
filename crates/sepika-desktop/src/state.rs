@@ -189,6 +189,8 @@ pub struct State {
     pub through: bool,
     pub profiles: bool,
     pub show_constraints: bool,
+    pub show_supports: bool,
+    pub rigidity: Option<usize>,
     pub mpc: Option<usize>,
     pub segment: bool,
     pub part: usize,
@@ -237,6 +239,8 @@ impl Default for State {
             through: false,
             profiles: false,
             show_constraints: true,
+            show_supports: true,
+            rigidity: None,
             mpc: None,
             segment: false,
             part: 0,
@@ -412,6 +416,13 @@ impl State {
         let elem = self.project.members[index].element?;
         period.members.get(&self.project.model().elements[elem].id)
     }
+    pub fn gravity_trace(&self) -> Option<&sepika_app::analysis::GravityTrace> {
+        self.project
+            .linear
+            .as_ref()
+            .filter(|_| self.stage == 3)?
+            .gravity_trace()
+    }
     pub fn show_envelope(&self) -> bool {
         self.project
             .linear
@@ -447,6 +458,7 @@ impl State {
         self.stage = 0;
         self.plot_step = 0;
         self.project = p;
+        self.rigidity = None;
         self.layer = Layer::Building;
         self.cameras = Default::default();
         self.hover = None;

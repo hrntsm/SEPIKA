@@ -23,6 +23,16 @@ pub struct Member {
     pub edge: Option<usize>,
 }
 impl Member {
+    pub fn is_source(&self, source: sepika_app::analysis::GravitySource) -> bool {
+        use sepika_app::analysis::GravitySource::*;
+        match source {
+            Slab(id, _) => self.slab == Some(id),
+            Edge(i, _) => self.edge == Some(i),
+            Wall(id) => self.wall == Some(id),
+            Post(id) => self.support == Some(SupportMemberId::Secondary(id)),
+            FramePost(id) => self.support == Some(SupportMemberId::Primary(id)),
+        }
+    }
     pub fn length(&self) -> String {
         match self.actual.as_slice() {
             [a, b] => format!("{:.0}", dist(*a, *b)),

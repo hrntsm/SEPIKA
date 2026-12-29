@@ -211,6 +211,21 @@ pub(crate) fn member_eval_sections(
     positions
 }
 
+/// 元材の弾性断面性能。配列は局所 Iz, Iy [mm⁴]、Asy, Asz, A [mm²]、J [mm⁴] の順。
+#[derive(Clone, Copy, Debug)]
+pub struct BeamStiffnessBasis {
+    pub section: [f64; 6],
+    pub slab_iz_mm4: f64,
+    pub wall_girder: [f64; 6],
+    pub factors: super::StiffnessBreakdown,
+    pub misc_bending: [Option<MiscWallBending>; 2],
+    pub misc_shear_energy: [bool; 2],
+    pub exclude_wings: bool,
+    pub bare_shear: [bool; 2],
+    /// 元材の完全スリットで採用した EI, GA 倍率。局所 y, z 変位順。
+    pub slit: [Option<[f64; 2]>; 2],
+}
+
 impl BeamElement {
     pub fn new(data: &sepika_core::model::ElementData, model: &Model) -> Self {
         Self::try_new(data, model).unwrap_or_else(|error| panic!("弾性梁を構築できません: {error}"))
@@ -218,17 +233,25 @@ impl BeamElement {
 
     /// 採用 G [N/mm²]・可撓部剛性の不正や、床板の協力・合成剛性の未確定は部材ID付きエラー。
     pub fn try_new(data: &sepika_core::model::ElementData, model: &Model) -> Result<Self, String> {
-        let beam = Self::resolve_properties(data, model).map_err(String::from)?;
+        Self::try_new_with_basis(data, model).map(|(beam, _)| beam)
+    }
+
+    /// 弾性梁と断面性能の算定過程を同時に返す。分割壁と部材別の剛性倍率を適用する前の値。
+    pub fn try_new_with_basis(
+        data: &sepika_core::model::ElementData,
+        model: &Model,
+    ) -> Result<(Self, BeamStiffnessBasis), String> {
+        let (beam, basis) = Self::resolve_properties(data, model).map_err(String::from)?;
         if matches!(data.kind, sepika_core::model::ElementKind::Beam) {
             beam.checked_stiffness_flex_raw()?;
         }
-        Ok(beam)
+        Ok((beam, basis))
     }
 
     pub(crate) fn resolve_properties(
         data: &sepika_core::model::ElementData,
         model: &Model,
-    ) -> Result<Self, BeamPropertyError> {
+    ) -> Result<(Self, BeamStiffnessBasis), BeamPropertyError> {
         if model.primary_frame_axis_ends(data)?.is_some() && model.element_material(data).is_none()
         {
             return Err(format!(
@@ -281,7 +304,9 @@ impl BeamElement {
         let (iy, iz, as_y, as_z) = (sec.iz, sec.iy, as_z, as_y);
 
         let factors = breakdown_with(model, data, &sec, geom)?;
+        let section = [iz, iy, as_y, as_z, a_stiff, j];
         let iz = iz * factors.slab;
+        let slab_iz_mm4 = iz;
 
         let wall_girder_factor = factors.wall_girder;
         let mut a_stiff = a_stiff * wall_girder_factor;
@@ -297,6 +322,17 @@ impl BeamElement {
             }
         }
 
+        let mut basis = BeamStiffnessBasis {
+            section,
+            slab_iz_mm4,
+            wall_girder: [iz, iy, as_y, as_z, a_stiff, j],
+            factors,
+            misc_bending: [None; 2],
+            misc_shear_energy: [false; 2],
+            exclude_wings: false,
+            bare_shear: [false; 2],
+            slit: [None; 2],
+        };
         let is_concrete_member = mat.fc.is_some();
         let rect = matches!(
             sec.shape,
@@ -306,6 +342,7 @@ impl BeamElement {
         let shear_from_shape = [sec.property_basis.as_z, sec.property_basis.as_y]
             .map(|basis| rect && basis == PropertyBasis::Shape);
         if settings.shear == RcFrameShearArea::BareRectangle {
+            basis.bare_shear = shear_from_shape;
             let bare_mm2 = sec.area / 1.5 * wall_girder_factor;
             if shear_from_shape[0] {
                 as_y = bare_mm2;
@@ -390,8 +427,10 @@ impl BeamElement {
                         )
                     });
                     if rect && settings.bending == MiscWallBending::OriginalDepth {
+                        basis.misc_bending[plane] = Some(MiscWallBending::OriginalDepth);
                         *inertia += added_mm2 * depth_mm.powi(2) / 12.;
                     } else {
+                        basis.misc_bending[plane] = Some(MiscWallBending::Composite);
                         let (area_mm2, centroid_mm) = bending
                             .map_or((sec.area * wall_girder_factor, 0.), |b| {
                                 (b.area_mm2, b.centroid_mm)
@@ -400,6 +439,7 @@ impl BeamElement {
                     }
                     if shear_from_shape[plane] {
                         if settings.shear == RcFrameShearArea::StrainEnergy {
+                            basis.misc_shear_energy[plane] = true;
                             let composite_mm2 = composite_shear_area_mm2(
                                 depth_mm, width_mm, strips,
                             )
@@ -417,6 +457,8 @@ impl BeamElement {
                     }
                     if !is_vertical_member || !settings.exclude_wings_from_column_area {
                         a_stiff += added_mm2;
+                    } else {
+                        basis.exclude_wings = true;
                     }
                 }
                 if let Some([ei, ga]) = slit[plane]
@@ -431,6 +473,7 @@ impl BeamElement {
                     )
                     .map_err(BeamPropertyError::WallSupport)?
                 {
+                    basis.slit[plane] = Some([ei, ga]);
                     *inertia *= ei;
                     *shear_area *= ga;
                 }
@@ -475,7 +518,7 @@ impl BeamElement {
             trial_member_loads: Vec::new(),
             local_stiffness_cache: std::sync::OnceLock::new(),
         };
-        Ok(beam)
+        Ok((beam, basis))
     }
 }
 

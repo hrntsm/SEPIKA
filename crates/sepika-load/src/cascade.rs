@@ -529,6 +529,7 @@ pub fn solve_with_basis(
         w_of,
         include_self_weight,
         basis,
+        HashMap::new(),
         SupportIssues::default(),
     )
 }
@@ -545,10 +546,25 @@ pub fn solve_for_design(
         w_of,
         include_self_weight,
         SelfWeightBasis::Design,
+        HashMap::new(),
         SupportIssues {
             local: true,
             ..SupportIssues::default()
         },
+    )
+}
+
+pub(crate) fn transfer_post_loads(
+    model: &Model,
+    posts: HashMap<SecondaryKey, crate::wall_plate_load::PostWallLoad>,
+) -> Result<SecondaryTransfer, FloorDistributionError> {
+    solve_transfer(
+        model,
+        |_| 0.,
+        false,
+        SelfWeightBasis::Design,
+        posts,
+        SupportIssues::default(),
     )
 }
 
@@ -557,6 +573,7 @@ fn solve_transfer(
     w_of: impl Fn(&Slab) -> f64,
     include_self_weight: bool,
     basis: SelfWeightBasis,
+    selected_posts: HashMap<SecondaryKey, crate::wall_plate_load::PostWallLoad>,
     mut issues: SupportIssues,
 ) -> Result<SecondaryTransfer, FloorDistributionError> {
     let mut weight_face_errors = HashMap::new();
@@ -665,7 +682,7 @@ fn solve_transfer(
             })?
             .posts
     } else {
-        HashMap::new()
+        selected_posts
     };
 
     let mut ready: HashMap<SecondaryKey, (bool, Option<SlabId>)> = HashMap::new();

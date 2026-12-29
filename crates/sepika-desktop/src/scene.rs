@@ -6,6 +6,8 @@ use crate::{
 use sepika_app::section_view::{section_inner_outline, section_outline};
 pub type Point = [f32; 2];
 pub const ORANGE: u32 = 0xd65b20;
+pub const INTERMEDIATE: u32 = 0x008171;
+pub const RECEIVER: u32 = 0x1966af;
 fn wall_layer(g: &sepika_app::model::WallDiagram, point: Coord, reference: bool) -> Coord {
     if reference {
         std::array::from_fn(|k| point[k] - g.offset_mm * g.normal[k])
@@ -66,6 +68,7 @@ pub struct Key {
     source: Option<Option<usize>>,
     checks: Option<(bool, bool)>,
     constraints: bool,
+    supports: bool,
     style: (usize, Layer, bool, bool, bool, u32),
 }
 impl Key {
@@ -87,6 +90,7 @@ impl Key {
                     .map(|p| p.envelope.is_none().then_some(p.single.active))
             }),
             constraints: s.prepared().is_some() && s.show_constraints,
+            supports: s.prepared().is_some() && s.show_supports,
             style: (
                 s.grid,
                 s.view_layer(),
@@ -807,9 +811,31 @@ impl Sheet {
         self.lines.truncate(self.base);
         self.notes.truncate(self.base_notes);
         let shapes = std::mem::take(&mut self.shapes);
+        let route = s.gravity_trace();
         for sh in &shapes {
             let m = &s.project.members[sh.id];
             let parts = s.project.segments(m);
+            if let Some(path) = route {
+                use sepika_app::model::SupportMemberId::{Primary, Secondary};
+                match m.support {
+                    Some(Primary(id)) if path.members_n.contains_key(&id) => {
+                        self.stroke(sh, RECEIVER, 2.)
+                    }
+                    Some(Secondary(id))
+                        if path.ends.binary_search_by_key(&id, |e| e.sender).is_ok() =>
+                    {
+                        self.stroke(sh, INTERMEDIATE, 2.)
+                    }
+                    _ if m.is_source(path.source) => {
+                        if m.plate() {
+                            self.hatch(sh, INTERMEDIATE)
+                        } else {
+                            self.stroke(sh, INTERMEDIATE, 2.)
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if s.selection.contains(&sh.id) {
                 if s.segment
                     && s.selection.len() == 1
