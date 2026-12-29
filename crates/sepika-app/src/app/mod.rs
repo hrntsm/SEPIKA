@@ -916,9 +916,9 @@ pub mod calculation_records;
 pub mod references;
 mod report;
 pub use report::{
-    LoadBasis, PrintOptions, ReportCoverage, ReportDetail, ReportFormat, ReportInfo,
-    ReportMaterial, ReportOptions, ReportOutput, ReportRequirement, ReportRoute, ReportSnapshot,
-    RequirementReview,
+    DrawingSnapshot, LoadBasis, PrintOptions, ReportCoverage, ReportDetail, ReportFormat,
+    ReportInfo, ReportMaterial, ReportOptions, ReportOutput, ReportRequirement, ReportRoute,
+    ReportSnapshot, RequirementReview,
 };
 pub mod result_validity;
 pub use result_validity::INVALID_CHECK_COMPONENTS;

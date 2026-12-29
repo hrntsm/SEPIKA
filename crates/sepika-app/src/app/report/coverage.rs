@@ -106,7 +106,7 @@ impl ReportRoute {
         }
     }
 
-    pub(super) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Unspecified => "未指定",
             Self::Route1 => "ルート1",

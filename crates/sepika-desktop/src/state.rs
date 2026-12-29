@@ -58,6 +58,7 @@ pub enum Layout {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Dock {
+    Output,
     Command,
     Members,
     Messages,
@@ -329,6 +330,7 @@ impl State {
                     Dock::Members | Dock::Sections => 110.,
                     Dock::Help | Dock::Palette => 88.,
                     Dock::Messages => 66.,
+                    Dock::Output => 205.,
                     Dock::Review => 185.,
                 }
         };

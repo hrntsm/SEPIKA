@@ -239,6 +239,12 @@ impl Controls<'_, '_> {
                     .child(div().child("壁は四隅、床は剛床の拘束で表示"))
                     .children(self.mpc_details(frame)),
             );
+        } else if super::floor_checks::is_floor_selection(s) {
+            box_ = box_.child(
+                self.button("検定記録", Action::Recorded, false)
+                    .bg(rgb(c.mint))
+                    .w_full(),
+            );
         } else if s.stage == 4 {
             box_ = box_.child(
                 self.button("部材詳細図", Action::Detail(true), false)

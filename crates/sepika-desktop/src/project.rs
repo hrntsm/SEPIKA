@@ -56,7 +56,17 @@ impl Axis {
             .is_some_and(|([x, y], d)| (x * p[0] + y * p[1] - d).abs() <= 1.)
     }
 }
+#[derive(Default)]
+pub struct Output {
+    pub drawings: bool,
+    pub options: sepika_app::app::ReportOptions,
+    pub format: sepika_app::app::ReportFormat,
+    pub print: sepika_app::app::PrintOptions,
+    pub ready: Option<Result<std::sync::Arc<sepika_app::app::ReportOutput>, String>>,
+}
+
 pub struct Project {
+    pub output: Output,
     pub path: Option<PathBuf>,
     pub title: String,
     pub session: Box<App>,
@@ -75,6 +85,7 @@ pub struct Project {
     >,
     pub analysis_stop: Option<String>,
     pub linear: Option<sepika_app::analysis::LinearPreview>,
+    pub floor_checks: std::cell::OnceCell<Result<sepika_app::check_view::FloorChecks, String>>,
     pub ratios: Option<Result<sepika_app::app::ratio_preview::RatioPreview, String>>,
 }
 
@@ -319,6 +330,7 @@ impl Project {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "新規物件".into());
         let mut p = Self {
+            output: Default::default(),
             path,
             title,
             session,
@@ -335,6 +347,7 @@ impl Project {
             analysis_stop: None,
             linear: None,
             ratios: None,
+            floor_checks: Default::default(),
         };
         p.refresh();
         p
@@ -375,6 +388,8 @@ impl Project {
         self.linear = None;
         self.review = None;
         self.ratios = None;
+        self.floor_checks.take();
+        self.output.ready = None;
     }
     pub fn refresh(&mut self) {
         self.clear_analysis_views();

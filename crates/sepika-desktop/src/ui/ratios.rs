@@ -174,6 +174,9 @@ impl Controls<'_, '_> {
                     .child(self.button("部材情報", Action::Detail(false), false))
                     .child(self.button("閉じる", Action::Inspector, false)),
             );
+        if let Some(m) = selected.filter(|_| super::floor_checks::is_floor_selection(s)) {
+            return panel.child(super::floor_checks::records(&s.project, m, c));
+        }
         let Some(period) = s.ratios() else {
             let reason = match &s.project.ratios {
                 Some(Err(msg)) => format!("検定停止　{msg}"),

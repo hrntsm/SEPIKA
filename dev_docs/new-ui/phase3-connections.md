@@ -181,6 +181,19 @@ X形の交差部では力の伝達が有効な場合に面内変位を解く。�
 - [区間モデルの単独ケース](../../crates/sepika-solver/src/statics/linear/segments.rs)から層せん断力と節点変位を取得する。[既存の層間変形角の算定](../../crates/sepika-design-jp/src/secondary/story_metrics.rs)には元の柱と耐震壁端の対応を保ったモデルを渡す。[層別結果の組立](../../crates/sepika-job/src/segment_analysis/seismic.rs)で標準地震力と上下階を照合する。
 - [層別の表と棒グラフ](../../crates/sepika-desktop/src/ui/review/response.rs)から最大位置の柱または壁を選び、[上端床の伏図](../../crates/sepika-desktop/src/scene/prepared.rs)に変位を示す。単独ケースの確認用で、確定結果や検定の合否は更新しない。
 
+## 二次部材と床板の検定記録
+
+- [選択材の検定記録](../../docs/guide/results/06_検定比の表示.md#新画面で小梁間柱床板の検定記録を開く)は[現行の検定入力との照合](../../crates/sepika-app/src/check_view.rs)後に取得する。主架構の一括検定の表示値と分けて扱う。
+- [部材詳細](../../crates/sepika-desktop/src/ui/floor_checks.rs)では、二次部材の種別と番号、または床板の番号で選択材を対応付ける。柱として解析する間柱は従来どおり主架構の位置別検定へ進む。
+
+## 計算書と構造図の出力
+
+[操作と範囲](../../docs/guide/files/index.md#新画面で計算書と図面を保存する)・[検証](../v_and_v/report-spec.md#新画面の検定記録と出力)
+
+- [出力画面](../../crates/sepika-desktop/src/ui/output.rs)で対象と条件を選択する。作成済みの内容は入力変更・条件変更で破棄し、保存時にも入力版を照合する。
+- 計算書は[記録の照合と抽出](../../crates/sepika-app/src/app/report/collect.rs)と[電子版・PDF の組立](../../crates/sepika-app/src/app/report/package.rs)を共用する。表示用解析の結果で欠落を補わない。
+- [構造図](../../crates/sepika-app/src/app/report/drawings.rs)は入力モデルを固定し、計算書と共通の作図処理で略図を出力する。計算書の検定時配筋やリンクを持ち込まず、索引に作図上の注意と主架構の断面構成を記載する。
+
 ## 実装参照
 
 - [接続候補の検出](../../crates/sepika-core/src/model/connection_review.rs)・[診断と準備計算](../../crates/sepika-app/src/app/frame_review.rs)・[一覧と修正操作](../../crates/sepika-desktop/src/ui/review.rs)

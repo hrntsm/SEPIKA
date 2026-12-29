@@ -80,6 +80,7 @@ fn offset(p: [f32; 2], origin: [f32; 2]) -> [f32; 2] {
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
     Review(review::Cmd),
+    Output(output::Cmd),
     Layout(Layout),
     Dock(Dock),
     SectionView(bool),
@@ -89,6 +90,7 @@ enum Action {
     Inspector,
     Stage(usize),
     Check,
+    Recorded,
     Period(bool),
     CheckPosition(f64),
     Plot(Plot),
@@ -564,6 +566,17 @@ impl Shell {
                 s.expanded = !s.expanded;
                 "下部の表示領域を変更しました".into()
             }
+            Action::Recorded => {
+                s.stage = 4;
+                s.inspect = true;
+                s.detail = true;
+                s.expanded = false;
+                "検定記録　小梁・間柱・床板を選択してください".into()
+            }
+            Action::Output(cmd) => {
+                self.export_action(cmd, cx);
+                return;
+            }
             Action::Check => {
                 self.check_members(cx);
                 return;
@@ -587,7 +600,7 @@ impl Shell {
                 if i == 4 {
                     s.detail = true;
                     s.inspect = true;
-                    if s.project.ratios.is_none() {
+                    if s.project.ratios.is_none() && !floor_checks::is_floor_selection(s) {
                         self.check_members(cx);
                         return;
                     }
@@ -1114,6 +1127,9 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "sizeall" | "共有寸法" => Action::Build(Build::SharedResize),
         "help" | "?" => Action::Dock(Dock::Help),
         "theme" => Action::Dock(Dock::Palette),
+        "report" | "計算書" => Action::Output(output::Cmd::Show(false)),
+        "drawings" | "図面" => Action::Output(output::Cmd::Show(true)),
+        "recorded" | "検定記録" => Action::Recorded,
         "check" | "断面算定" | "一括検定" => Action::Check,
         "triple" => Action::Layout(Layout::Triple),
         "open" => Action::Open,
@@ -1217,7 +1233,9 @@ mod batch;
 mod build;
 mod detail;
 mod dock;
+mod floor_checks;
 mod mpc;
+mod output;
 mod ratios;
 mod review;
 mod ribbon;

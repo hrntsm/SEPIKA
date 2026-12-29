@@ -281,6 +281,21 @@ impl Chapter {
     }
 }
 
+pub(super) fn model_sheets(model: &Model) -> Chapter {
+    let mut c = Chapter {
+        title: "構造図",
+        html: "index.html",
+        markdown: "",
+        data: "",
+        blocks: vec![],
+        listings: vec![],
+    };
+    let (views, gaps) = frames::frames(model, &model.axes);
+    frames::model_drawings(&mut c, model, &views, gaps);
+    sections::draw(&mut c, model, &[], None);
+    c
+}
+
 impl Report<'_> {
     pub(super) fn input_drawings(
         &self,
