@@ -2,7 +2,9 @@
 use super::*;
 use sepika_app::catalog::{self, CatalogShape};
 mod shape;
-pub use shape::{HOOPS, Kind};
+#[cfg(windows)]
+pub use shape::HOOPS;
+pub use shape::Kind;
 #[cfg(test)]
 mod tests;
 
