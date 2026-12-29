@@ -43,5 +43,7 @@ ST-Bridge に関する各レポートは [ADR 0141](../adr/0141-remove-st-bridge
 
 SRC造・CFT造に固有の検証は、[ADR 0183](../adr/0183-remove-src-cft.md) による製品対応終了前の記録です。RC造・S造に共通する検証範囲は引き継ぎます。各記録が引用した旧算定式は[対応終了前の製品文書](https://github.com/hrntsm/SEPIKA/tree/f91585c230c838048dcbd7b156d692e74f25ec30/docs)に残っています。
 
+山形鋼に固有の検証は [ADR 0356](../adr/0356-remove-steel-angle.md) による断面種別の廃止前の記録です。[主軸・有効座屈長さの照合](圧縮山形鋼の主軸と有効座屈長さ_Issue935_確認記録.md)と[当時の断面算定式](https://github.com/hrntsm/SEPIKA/blob/5ecadf8fa6aafb8b81e511b0eebaedf2db1a1eb1/docs/theory/sections/angle.md)を参照してください。
+
 MCP・GUI 外部 AI 接続は [ADR 0140](../adr/0140-remove-mcp-and-local-ai.md)、設計案比較は [ADR 0260](../adr/0260-single-project-model.md) で廃止しました。
 その他の適用範囲は[設計判断](../adr/README.md)で確認してください。[P9 の仕様乖離](pending_items.md)は訂正履歴を含む過去の記録です。
