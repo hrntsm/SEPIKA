@@ -40,8 +40,11 @@ fn public_entry_and_csv_report_all_missing_adoption_conditions_for_both_rank_mod
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        for output in [&reason, &csv, &gui] {
+            assert!(!output.contains("Ai/Qun外力分布"), "{output}");
+            assert!(!output.contains("Qun分布への変更"), "{output}");
+        }
         for condition in [
-            "Ai/Qun外力分布",
             "全体・部分・局部崩壊形",
             "非崩壊階の別途Ds応力",
             "壁せん断破壊時のβu",
