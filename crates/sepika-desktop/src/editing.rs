@@ -20,6 +20,7 @@ pub mod edge;
 pub mod floors;
 pub mod foundation;
 pub mod frame;
+pub mod girder_run;
 pub mod layout;
 pub mod levels;
 pub mod loads;
@@ -43,6 +44,7 @@ pub enum Tool {
     Materials,
     Repair,
     Crossing,
+    GirderRun,
     Attachment(usize),
     Attribute(Property),
     Column,
@@ -87,6 +89,7 @@ impl Tool {
             }
             Self::Attribute(p) => p.name(),
             Self::Crossing => "交差部の接続",
+            Self::GirderRun => "大梁の一本材",
             Self::Attachment(_) => "取付位置",
             Self::Repair => "未接続端の修正",
             Self::Column => "柱",
@@ -4648,6 +4651,244 @@ mod tests {
         }
     }
 
+    fn run_example() -> State {
+        use crate::state::Selection;
+        let mut s = State::default();
+        s.load(frame("4000,4000 / 6000 / 3500", 0).unwrap());
+        let column = s
+            .project
+            .members
+            .iter()
+            .find(|m| m.kind == "柱" && m.reference[0][0] == 4000. && m.reference[0][1] == 0.)
+            .unwrap()
+            .element
+            .unwrap();
+        s.project
+            .commit(
+                vec![Box::new(DeleteMember {
+                    id: ElemId(column as u32),
+                })],
+                "中間柱を除く",
+            )
+            .unwrap();
+        omit_plates(&mut s);
+        let ids = s
+            .project
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                (m.kind == "大梁" && m.reference.iter().all(|p| p[1] == 0. && p[2] == 3500.))
+                    .then_some(i)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 2);
+        s.select(ids, Selection::Replace);
+        s
+    }
+    #[test]
+    fn 一本材の軸別指定は元の値を保護して分離と保存履歴を往復する() {
+        let mut s = run_example();
+        let ids = transform::members(&s).unwrap();
+        let edits = ids
+            .iter()
+            .map(|&elem| {
+                Box::new(SetSteelDesignAttr {
+                    attr: SteelDesignAttr {
+                        elem,
+                        lb_direct: None,
+                        lateral_brace_count: None,
+                        lk_y_direct: None,
+                        lk_z_direct: Some(4000.),
+                        shear_areas_mm2: [None; 2],
+                        column_lateral_buckling_end_supports: None,
+                    },
+                }) as Edit
+            })
+            .collect();
+        s.project.commit(edits, "座屈長さ").unwrap();
+        assert!(girder_run::preview(&s, false, "").is_err());
+        assert!(girder_run::preview(&s, false, "full,-").is_err());
+        assert!(girder_run::preview(&s, false, "full,0").is_err());
+        assert!(girder_run::preview(&s, false, "-,full").is_ok());
+        let d = girder_run::preview(&s, false, "-,6300").unwrap();
+        assert_eq!(d.lines.len(), 2);
+        let before = s.project.model().elements.clone();
+        s.project.commit(d.ops, "一本材").unwrap();
+        assert_eq!(s.project.model().elements, before);
+        s.project.history(false).unwrap();
+        assert!(s.project.model().girder_runs.is_empty());
+        s.project.history(true).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("sepika-girder-run-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        s.project = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let m = s.project.model();
+        assert_eq!(m.girder_runs[0].buckling_mm, [None, Some(6300.)]);
+        assert_eq!(m.girder_runs[0].node_span_mm(m), Some(8000.));
+        let d = girder_run::preview(&s, true, "").unwrap();
+        s.project.commit(d.ops, "分離").unwrap();
+        assert!(s.project.model().girder_runs.is_empty());
+        for id in ids {
+            assert_eq!(
+                s.project
+                    .model()
+                    .steel_design_attrs
+                    .iter()
+                    .find(|a| a.elem == id)
+                    .unwrap()
+                    .lk_z_direct,
+                Some(4000.)
+            );
+        }
+    }
+
+    #[test]
+    fn 一本材は解析上二本のまま各材三点を検定し端部断面は両外端だけに適用する() {
+        let mut s = run_example();
+        let d = girder_run::preview(&s, false, "").unwrap();
+        s.project.commit(d.ops, "一本材").unwrap();
+        let ids = s.project.model().girder_runs[0].members.clone();
+        let left = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.element == Some(ids[0].index()))
+            .unwrap();
+        s.select([left], crate::state::Selection::Replace);
+        let (d, _) = profile::edit(&s, 0, false, 0, "1/10 300 650,200,10,16,13").unwrap();
+        s.project.commit(d.ops, "ハンチ").unwrap();
+        let ends = s.project.model().resolve_girder_profiles().unwrap();
+        assert_eq!(ends[&ids[0]][0].unwrap().constant_mm, 800.);
+        assert!(ends[&ids[0]][1].is_none());
+        assert!(!ends.contains_key(&ids[1]));
+        let linear = s.project.session.linear_preview_task("DL".into())().unwrap();
+        let v = s.project.session.ratio_preview_task()().unwrap();
+        for id in ids {
+            assert_eq!(linear.single.response.members[&id].len(), 1);
+            for period in [&v.long, &v.short] {
+                assert!(period.failures.is_empty(), "{:?}", period.failures);
+                let m = &period.members[&id];
+                assert_eq!(
+                    m.stations.iter().map(|p| p.xi).collect::<Vec<_>>(),
+                    [0., 0.5, 1.]
+                );
+            }
+        }
+    }
+    #[test]
+    fn 一本材のハンチ内の材中央と分割点は実寸で照査し中央断面の剛性を維持する() {
+        let mut s = run_example();
+        let d = girder_run::preview(&s, false, "").unwrap();
+        s.project.commit(d.ops, "一本材").unwrap();
+        let ids = s.project.model().girder_runs[0].members.clone();
+        let left = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.element == Some(ids[0].index()))
+            .unwrap();
+        s.select([left], crate::state::Selection::Replace);
+        let (d, _) = profile::edit(&s, 0, false, 0, "1/8 1/2 650,200,10,16,13").unwrap();
+        s.project.commit(d.ops, "ハンチ").unwrap();
+        let mut model = s.project.model().clone();
+        let center = model.elements[ids[0].index()].section.unwrap();
+        model.prepare_girder_profiles().unwrap();
+        model
+            .prepare_run_checks(&[(ids[1], vec![0.125])].into())
+            .unwrap();
+        let [a, b] = [ids[0], ids[1]].map(|id| {
+            model.girder_run_checks[&id]
+                .iter()
+                .map(|p| p.1)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(a[2], b[0]);
+        assert!(matches!(
+            model.section(b[1]).unwrap().shape,
+            Some(SectionShape::SteelH { height: 518.75, .. })
+        ));
+        assert_eq!([b[2], b[3]], [center; 2]);
+        for (id, h) in a.into_iter().zip([650., 612.5, 537.5]) {
+            let section = model.section(id).unwrap();
+            assert!(matches!(section.shape,Some(SectionShape::SteelH{height,..}) if height==h));
+            assert!(
+                (section.resolved_area().unwrap()
+                    - model.section(center).unwrap().resolved_area().unwrap()
+                    - (h - 500.) * 10.)
+                    .abs()
+                    < 1e-6
+            );
+        }
+        for &id in &ids {
+            assert_eq!(model.elements[id.index()].section, Some(center));
+        }
+        let v = s.project.session.ratio_preview_task()().unwrap();
+        for period in [&v.long, &v.short] {
+            assert!(period.failures.is_empty(), "{:?}", period.failures);
+            for id in &ids {
+                let stations = &period.members[id].stations;
+                assert_eq!(stations.len(), 3);
+                for station in stations {
+                    assert!(
+                        station.cases.iter().any(|c| c.ratio.is_some()
+                            && c.detail.contains("照査断面")
+                            && c.detail.contains("補剛区間 [0.000, 8000.000]")),
+                        "{:?}",
+                        station.peak
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn 一本材は異なる端部構成と両端の重なりを拒否し板厚の異なるハンチの算定を止める() {
+        let mut s = run_example();
+        let d = girder_run::preview(&s, false, "").unwrap();
+        s.project.commit(d.ops, "一本材").unwrap();
+        let id = s.project.model().girder_runs[0].members[0];
+        let mut invalid = s.project.model().clone();
+        invalid.set_member_end_sections(id, [invalid.elements[id.index()].section, None]);
+        assert!(
+            invalid
+                .validate_frame_connections()
+                .unwrap_err()
+                .contains("断面構成")
+        );
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.element == Some(id.index()))
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        assert!(profile::edit(&s, 2, false, 0, "1/4 1/4 650,200,10,16,13").is_err());
+        let (d, _) = profile::edit(&s, 0, false, 0, "1/8 1/2 650,200,12,16,13").unwrap();
+        s.project.commit(d.ops, "板厚変更").unwrap();
+        let err = s.project.session.ratio_preview_task()().unwrap_err();
+        assert!(err.contains("板厚"), "{err}");
+    }
+    #[test]
+    fn 一本材は同じ梁符号でも柱をまたげない() {
+        let mut s = State::default();
+        s.load(frame("4000,4000 / 6000 / 3500", 0).unwrap());
+        let ids = s
+            .project
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                (m.kind == "大梁" && m.reference.iter().all(|p| p[1] == 0. && p[2] == 3500.))
+                    .then_some(i)
+            })
+            .collect::<Vec<_>>();
+        s.select(ids, crate::state::Selection::Replace);
+        let err = girder_run::preview(&s, false, "").err().unwrap();
+        assert!(err.to_string().contains("柱"), "{err}");
+        assert!(s.project.model().girder_runs.is_empty());
+    }
     fn bay() -> State {
         let mut s = State::default();
         s.load(frame("9000 / 6000 / 3500", 0).unwrap());

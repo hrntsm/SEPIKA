@@ -138,10 +138,19 @@ impl Model {
 
     /// i 端・j 端の明示指定を返す。未指定端は `None`。
     pub fn member_end_sections(&self, id: ElemId) -> [Option<SectionId>; 2] {
-        self.member_end_sections
+        let mut ends = self
+            .member_end_sections
             .iter()
             .find(|attr| attr.elem == id)
-            .map_or([None; 2], |attr| attr.sections)
+            .map_or([None; 2], |attr| attr.sections);
+        if let Some(r) = self.girder_run(id) {
+            for (k, outer) in r.outer_ends(id).into_iter().enumerate() {
+                if !outer {
+                    ends[k] = None;
+                }
+            }
+        }
+        ends
     }
 
     /// 両端とも未指定にすると個別指定を解除する。

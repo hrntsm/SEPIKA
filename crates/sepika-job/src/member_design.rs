@@ -80,6 +80,7 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
             }
         }
     }
+    work.prepare_run_checks(&stations)?;
     let rows = check_frames_at(
         &work,
         settings,

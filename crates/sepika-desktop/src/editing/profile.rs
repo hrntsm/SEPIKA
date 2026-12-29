@@ -47,7 +47,19 @@ fn target(s: &State, mode: usize) -> Result<(ElemId, StoryId, &str, Vec<GirderEn
                 .get(n - 3)
                 .ok_or_else(|| anyhow!("通りがありません"))?;
             ensure!(
-                axis.contains(m.reference[0]) != axis.contains(m.reference[1]),
+                {
+                    let model = s.project.model();
+                    let [a, b] = if let Some(run) = model.girder_run(id) {
+                        let outer = |i: usize, j: usize| {
+                            model.nodes[model.elements[run.members[i].index()].nodes[j].index()]
+                                .coord
+                        };
+                        [outer(0, 0), outer(run.members.len() - 1, 1)]
+                    } else {
+                        [m.reference[0], m.reference[1]]
+                    };
+                    axis.contains(a) != axis.contains(b)
+                },
                 "通り側を特定できません"
             );
             vec![GirderEnd::Axis(axis.name.clone())]
@@ -173,6 +185,7 @@ pub fn edit(
     let resolved = candidate
         .resolve_girder_profiles()
         .map_err(anyhow::Error::msg)?;
+    let preview_ends = candidate.girder_profile_span(id, &resolved).ends;
     let rules = candidate.girder_profiles;
     let mut d = Draft::default();
     let affected = |elem| {
@@ -236,7 +249,7 @@ pub fn edit(
     Ok((
         d,
         Preview {
-            ends: resolved.get(&id).copied().unwrap_or_default(),
+            ends: preview_ends,
             rules,
         },
     ))

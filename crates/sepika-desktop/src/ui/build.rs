@@ -254,6 +254,7 @@ impl Editor {
             self.tool,
             Some(
                 Tool::Assign
+                    | Tool::GirderRun
                     | Tool::Ends
                     | Tool::Offset
                     | Tool::Delete
@@ -1341,6 +1342,8 @@ impl Shell {
                         return Err(err);
                     }
                 }
+            } else if t == Tool::GirderRun {
+                editing::girder_run::preview(&self.state, e.mode == 1, &self.command)?
             } else if t == Tool::Repair {
                 connections::repair(&self.state.project, &e.repairs)?
             } else if t == Tool::Crossing {
@@ -1956,6 +1959,9 @@ impl Controls<'_, '_> {
         }
         let help = match t {
             Tool::Sections => "符号、用途、形状を指定してください。",
+            Tool::GirderRun => {
+                "同階・同符号の連続した大梁を選択。柱をまたげません。解析材ごとに3点を照査し、端部形状は全長の両端だけに適用します。"
+            }
             Tool::Edge => {
                 "平面形状、仕上げ、積載（大梁用・地震用）、先端を順に入力します。床板の自重は選択断面から自動計算します。"
             }
@@ -2049,6 +2055,22 @@ impl Controls<'_, '_> {
                     .map(|(i, n)| btn(n, Choice(i), i == e.mode).flex_1()),
             )
         };
+        if t == Tool::GirderRun {
+            box_ = box_
+                .child(choices(&["一本材に指定", "分離"]))
+                .child(bold("元の軸圧縮座屈長さ"));
+            for line in editing::girder_run::details(s) {
+                box_ = box_.child(tip(&line));
+            }
+            if e.mode == 0 {
+                box_=box_.child(bold("一本材の強軸,弱軸（mm）")).child(tip("コマンド欄に全長は full、直接値は数値を入力。例 full,4000。元の指定がない軸は - でも全長です。"))
+                .child(tip(input));
+            } else {
+                box_ = box_.child(tip(
+                    "選択した一本材を全て分離し、元の指定を再び使用します。",
+                ));
+            }
+        }
         if matches!(t, Tool::Weight(_)) {
             box_ = box_.child(self.weight_fields(input));
         }

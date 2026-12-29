@@ -14,6 +14,19 @@ pub struct SetSteelDesignAttr {
 
 impl EditCommand for SetSteelDesignAttr {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if model.girder_run(self.attr.elem).is_some() {
+            let current = model
+                .steel_design_attrs
+                .iter()
+                .find(|a| a.elem == self.attr.elem);
+            if current.and_then(|v| v.lk_y_direct) != self.attr.lk_y_direct
+                || current.and_then(|v| v.lk_z_direct) != self.attr.lk_z_direct
+            {
+                return Box::new(RejectedEdit(
+                    "分割材の座屈長さは一本材を分離してから変更してください".into(),
+                ));
+            }
+        }
         if crate::refs::element_at_id(model, self.attr.elem).is_none() {
             return Box::new(Noop);
         }
@@ -55,6 +68,14 @@ impl EditCommand for RemoveSteelDesignAttr {
             .iter()
             .position(|a| a.elem == self.elem)
         {
+            let attr = &model.steel_design_attrs[pos];
+            if model.girder_run(self.elem).is_some()
+                && (attr.lk_y_direct.is_some() || attr.lk_z_direct.is_some())
+            {
+                return Box::new(RejectedEdit(
+                    "分割材の座屈長さは一本材を分離してから変更してください".into(),
+                ));
+            }
             let old = model.steel_design_attrs.remove(pos);
             Box::new(SetSteelDesignAttr { attr: old })
         } else {

@@ -1182,6 +1182,11 @@ impl Controls<'_, '_> {
                     "検定範囲",
                     if m.element.is_none() {
                         "主架構外"
+                    } else if m
+                        .element
+                        .is_some_and(|j| p.model().girder_run(p.model().elements[j].id).is_some())
+                    {
+                        "一本材 ／ 各材3点"
                     } else if segments.len() > 1 {
                         "元の一本"
                     } else {
@@ -1192,6 +1197,38 @@ impl Controls<'_, '_> {
                 (s.check_period(), s.check_summary(i)),
             ],
         };
+        if s.tab == 2
+            && let Some(el) = m.element.and_then(|j| p.model().elements.get(j))
+            && p.model().is_girder(el.id)
+        {
+            box_ = box_.child(
+                self.button(
+                    "一本材の指定・分離",
+                    Action::Build(Build::Begin(Tool::GirderRun)),
+                    false,
+                )
+                .w_full(),
+            );
+            if let Some(run) = p.model().girder_run(el.id) {
+                let span = run.node_span_mm(p.model()).unwrap_or(0.);
+                fields.push((
+                    "一本材",
+                    format!(
+                        "{} 本 ／ {:.1} mm",
+                        run.members.len(),
+                        run.length_mm(p.model())
+                    ),
+                ));
+                fields.push((
+                    "強軸",
+                    format!("{:.1} mm", run.buckling_mm[0].unwrap_or(span)),
+                ));
+                fields.push((
+                    "弱軸",
+                    format!("{:.1} mm", run.buckling_mm[1].unwrap_or(span)),
+                ));
+            }
+        }
         if s.tab == 0
             && let [a, b] = m.actual[..]
         {

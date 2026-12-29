@@ -31,7 +31,7 @@ fn inline(p: &Project, m: &Member, pos: usize) -> Option<usize> {
     if pos == 1 {
         return None;
     }
-    let end = p.profile_ends(m)[pos / 2]?;
+    let end = p.profile_ends(p.profile_member(m, pos))[pos / 2]?;
     p.model().girder_profiles[end.rule].shape.as_ref()?;
     Some(end.rule)
 }
@@ -40,13 +40,22 @@ pub fn specification<'a>(p: &'a Project, m: &Member, pos: usize) -> Option<&'a s
     if let Some(rule) = inline(p, m, pos) {
         return p.model().girder_profiles[rule].splice.as_deref();
     }
-    p.model().splice_specification(m.sections[pos]?)
+    p.model()
+        .splice_specification(p.profile_member(m, pos).sections[pos]?)
 }
 
 fn location(p: &Project, m: &Member, x_mm: f64) -> Result<usize, &'static str> {
-    let len_mm = dist(m.actual[0], m.actual[1]);
+    let (len_mm, x_mm) = if let Some(i) = m.element {
+        let id = p.model().elements[i].id;
+        let span = p.model().girder_profile_span(id, &p.profiles);
+        (span.length_mm, span.start_mm + x_mm)
+    } else {
+        (dist(m.actual[0], m.actual[1]), x_mm)
+    };
     let mut pos = 1;
-    for (side, end) in p.profile_ends(m).into_iter().enumerate() {
+    for side in 0..2 {
+        let m = p.profile_member(m, side * 2);
+        let end = p.profile_ends(m)[side];
         let d = if side == 0 { x_mm } else { len_mm - x_mm };
         let at = 2 * side;
         if d.abs() < 1e-6 {
@@ -199,6 +208,7 @@ pub fn edit(s: &State, mode: usize, text: &str) -> Result<Draft> {
     if (1..=3).contains(&mode) {
         let (m, _) = selected_member(s)?;
         let pos = mode - 1;
+        let m = p.profile_member(m, pos);
         let value = (!clear).then_some(input);
         ensure!(
             value != specification(p, m, pos),

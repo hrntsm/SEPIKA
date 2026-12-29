@@ -1354,6 +1354,68 @@ fn run_member_design_checks_impl(
 
     let empty_member_forces = MemberForces { at: Vec::new() };
     let duplicate_column_reason = "RC柱の解析内力が重複し、一意の断面力を確認できません";
+    let mut run_spans = HashMap::new();
+    let mut run_forces = HashMap::new();
+    if !model.girder_runs.is_empty() {
+        run_forces.extend(member_forces.iter().map(|(id, mf)| (*id, mf)));
+    }
+    for run in &model.girder_runs {
+        let result = (|| -> Result<_, String> {
+            let mut parts = Vec::new();
+            let mut braced_nodes = Vec::new();
+            let mut braced_end = false;
+            for &id in &run.members {
+                let elem = model.element(id).ok_or("一本材の大梁がありません")?;
+                let mf = run_forces
+                    .get(&id)
+                    .copied()
+                    .ok_or("一本材の断面力が不足しています")?;
+                let mut stations = HashSet::new();
+                if force_rows.get(&id) != Some(&1)
+                    || mf
+                        .at
+                        .iter()
+                        .any(|(x, _)| !stations.insert(if *x == 0. { 0 } else { x.to_bits() }))
+                {
+                    return Err("一本材の断面力が重複しています".into());
+                }
+                let input = match &confirmed_responses {
+                    Some(Ok(responses)) => BendingInput::Confirmed(responses.member(id)?),
+                    Some(Err(reason)) => return Err((*reason).into()),
+                    None => {
+                        BendingInput::Saved(beam_span_loads.as_ref().map_err(|&reason| reason)?, mf)
+                    }
+                };
+                let positions = girder_bracing.get(&id).map_or(&[][..], Vec::as_slice);
+                if !parts.is_empty() {
+                    braced_nodes.push(braced_end || positions.contains(&0.));
+                }
+                braced_end = positions.contains(&1.);
+                parts.push(steel_beam_span::bending_span(
+                    input,
+                    model,
+                    frame_adjacency,
+                    elem,
+                    positions,
+                    model.member_length(elem),
+                )?);
+            }
+            steel_beam_span::join_intervals(&mut parts, &braced_nodes)?;
+            Ok(parts)
+        })();
+        match result {
+            Ok(parts) => {
+                for (&id, part) in run.members.iter().zip(parts) {
+                    run_spans.insert(id, Ok(part));
+                }
+            }
+            Err(reason) => {
+                for &id in &run.members {
+                    run_spans.insert(id, Err(reason.clone()));
+                }
+            }
+        }
+    }
     for (elem_id, mf) in member_forces
         .iter()
         .chain(&missing_column_rows)
@@ -1839,9 +1901,11 @@ fn run_member_design_checks_impl(
                 && rc_beam_qd1.is_some()
                 && (has_wall || model.has_member_end_sections(elem)))
             .then(|| crate::rc::beam_end_yield_nmm(model, elem)),
-            has_member_end_sections: model.has_member_end_sections(elem),
+            has_member_end_sections: model.has_member_end_sections(elem)
+                || model.girder_run_checks.contains_key(elem_id),
             steel_buckling_section: (structure == StructureKind::S
-                && model.has_member_end_sections(elem))
+                && (model.has_member_end_sections(elem)
+                    || model.girder_run_checks.contains_key(elem_id)))
             .then(|| Box::new((sec.clone(), mat.clone()))),
             rc_beam_qd1_slab_unverified: !has_wall
                 && slab_moments_nmm.is_none()
@@ -1896,6 +1960,11 @@ fn run_member_design_checks_impl(
             HashSet::new()
         };
         let beam_span = steel_beam.then(|| {
+            if model.girder_run(*elem_id).is_some() {
+                return run_spans
+                    .remove(elem_id)
+                    .unwrap_or_else(|| Err("一本材の補剛区間が取得できません".into()));
+            }
             if !repeated_stations.is_empty() {
                 return Err(
                     "同一の評価位置で解析断面力が重複し、強軸曲げ分布を確認できません".into(),
@@ -2662,7 +2731,7 @@ fn run_member_design_checks_impl(
             }
             if let Some(interval) = interval {
                 ctx.lb = Some(
-                    (interval.bounds_mm[1] - interval.bounds_mm[0])
+                    (interval.bracing_mm[1] - interval.bracing_mm[0])
                         * if interval.cantilever { 2. } else { 1. },
                 );
                 ctx.steel_beam_moment_diagram = interval.diagram;
@@ -2999,15 +3068,32 @@ fn run_member_design_checks_impl(
                     incomplete = combine_incomplete_reasons(incomplete, Some(reason));
                 }
             }
+            if model.girder_run_checks.contains_key(elem_id) {
+                if let (Some(shape), CheckOutcome::Checked(result)) = (&sec.shape, &mut outcome) {
+                    let label = format!(", 照査断面 {}", shape.dimension_label());
+                    result.detail.push_str(&label);
+                    for component in &mut result.components {
+                        component.detail.push_str(&label);
+                    }
+                }
+            }
             if let Some(interval) = interval {
-                let [lo, hi] = interval.bounds_mm;
+                let [lo, hi] = interval.bracing_mm;
                 let label = if interval.cantilever {
                     format!("片持ち梁の根元で横移動・ねじれ拘束を仮定、全長 {hi:.3} mm の2倍・区間内最大の係数を準用")
                 } else {
                     format!("補剛区間 [{lo:.3}, {hi:.3}] mm")
                 };
                 match &mut outcome {
-                    CheckOutcome::Checked(result) => result.detail.push_str(&format!(", {label}")),
+                    CheckOutcome::Checked(result) => {
+                        let suffix = format!(", {label}");
+                        result.detail.push_str(&suffix);
+                        if model.girder_run(*elem_id).is_some() {
+                            for component in &mut result.components {
+                                component.detail.push_str(&suffix);
+                            }
+                        }
+                    }
                     CheckOutcome::Skipped { reason } => {
                         reason.insert_str(0, &format!("{label}。"));
                     }

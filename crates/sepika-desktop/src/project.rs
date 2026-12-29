@@ -701,6 +701,22 @@ impl Project {
             .and_then(|id| self.model().materials.get(id.index()))
             .map_or("—", |m| &m.name)
     }
+    pub fn profile_member<'a>(&'a self, m: &'a Member, j: usize) -> &'a Member {
+        let run = m
+            .element
+            .and_then(|i| self.model().girder_run(self.model().elements[i].id));
+        run.filter(|_| j != 1)
+            .and_then(|r| {
+                let id = if j == 0 {
+                    r.members.first()?
+                } else {
+                    r.members.last()?
+                };
+                self.members.iter().find(|v| v.element == Some(id.index()))
+            })
+            .unwrap_or(m)
+    }
+
     pub fn profile_ends(&self, m: &Member) -> crate::editing::profile::Ends {
         match m.support {
             Some(SupportMemberId::Primary(id)) => {

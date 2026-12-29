@@ -1237,6 +1237,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "new" => Action::Build(Build::Begin(Tool::New)),
         "column" => Action::Build(Build::Begin(Tool::Column)),
         "girder" => Action::Build(Build::Begin(Tool::Girder)),
+        "一本材" | "girderrun" => Action::Build(Build::Begin(Tool::GirderRun)),
         "brace" => Action::Build(Build::Begin(Tool::Brace)),
         "beam" | "joist" => Action::Build(Build::Begin(Tool::Beam)),
         "解析条件" | "frame" => Action::Build(Build::Begin(Tool::Frame(
