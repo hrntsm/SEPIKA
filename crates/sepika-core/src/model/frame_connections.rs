@@ -560,6 +560,18 @@ impl Model {
         self.validate_layout()?;
         self.validate_post_distances()?;
         self.resolve_girder_profiles()?;
+        for run in &self.girder_runs {
+            let mut assignments = run.members.iter().map(|&id| {
+                self.member_end_sections
+                    .iter()
+                    .find(|a| a.elem == id)
+                    .map(|a| a.sections)
+            });
+            let first = assignments.next().unwrap();
+            if assignments.any(|ends| ends != first) {
+                return Err("一本材の端部の断面構成をそろえてください".into());
+            }
+        }
         if self.frame_connections.is_empty() {
             return Ok(());
         }
@@ -568,6 +580,9 @@ impl Model {
 
     /// 分割区間を従来の独立部材として計算すると荷重・材端条件・検定長が変わるため止める。
     pub fn check_frame_analysis(&self) -> Result<(), String> {
+        if !self.girder_runs.is_empty() {
+            return Err("一本材は区間対応の線形応力解析・断面算定を使用してください".into());
+        }
         if !self.elastic_members.is_empty() {
             return Err(
                 "個別の回転条件・剛性倍率は区間対応の線形応力解析を使用してください".into(),

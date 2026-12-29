@@ -68,6 +68,8 @@ pub(super) fn bending_span(
         .zip(boundaries.windows(2))
         .map(|(span, bounds)| SteelBeamInterval {
             bounds_mm: [bounds[0], bounds[1]],
+            bracing_mm: [bounds[0], bounds[1]],
+            monotonic_ends: span.monotonic.then_some(span.end_moments_nmm),
             cantilever,
             diagram: if cantilever && span.unverified_distribution.is_none() {
                 SteelBeamMomentDiagram::InteriorMaximum
@@ -94,6 +96,121 @@ fn beam_diagram(span: &FrameStrongBendingSpan) -> SteelBeamMomentDiagram {
 pub(super) struct SteelBeamInterval {
     pub cantilever: bool,
     pub bounds_mm: [f64; 2],
+    pub bracing_mm: [f64; 2],
+    monotonic_ends: Option<[f64; 2]>,
     pub diagram: SteelBeamMomentDiagram,
     pub issue: Option<&'static str>,
+}
+
+/// 分割材の照査位置は各材の座標に残し、補剛区間と曲げ分布を一本材で共有する。
+pub(super) fn join_intervals(
+    parts: &mut [Vec<SteelBeamInterval>],
+    braced_nodes: &[bool],
+) -> Result<(), String> {
+    let mut flat = Vec::new();
+    let mut breaks = vec![0];
+    let mut offset = 0.;
+    for (index, part) in parts.iter_mut().enumerate() {
+        let length = part.last().ok_or("一本材の補剛区間がありません")?.bounds_mm[1];
+        for (k, section) in part.iter_mut().enumerate() {
+            if section.cantilever {
+                return Err("一本材の外端で横補剛の支持条件を確認できません".into());
+            }
+            if k > 0 || index > 0 && braced_nodes[index - 1] {
+                breaks.push(flat.len())
+            }
+            section.bracing_mm = section.bounds_mm.map(|x| x + offset);
+            flat.push(section);
+        }
+        offset += length;
+    }
+    breaks.push(flat.len());
+    for pair in breaks.windows(2) {
+        let spans = &mut flat[pair[0]..pair[1]];
+        if spans.len() == 1 {
+            continue;
+        }
+        let bounds = [spans[0].bracing_mm[0], spans.last().unwrap().bracing_mm[1]];
+        let issue = spans.iter().find_map(|v| v.issue);
+        let mut up = true;
+        let mut down = true;
+        let mut ends = None;
+        for part in spans.iter() {
+            let Some([a, b]) = part.monotonic_ends else {
+                up = false;
+                down = false;
+                break;
+            };
+            let [first, last] = ends.unwrap_or([a, a]);
+            up &= last <= a && a <= b;
+            down &= last >= a && a >= b;
+            ends = Some([first, b]);
+        }
+        let diagram = if issue.is_some() {
+            SteelBeamMomentDiagram::Unverified
+        } else if up || down {
+            SteelBeamMomentDiagram::Monotonic(ends.unwrap())
+        } else {
+            SteelBeamMomentDiagram::InteriorMaximum
+        };
+        for part in spans {
+            part.bracing_mm = bounds;
+            part.diagram = diagram;
+            part.issue = issue;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn interval(bounds_mm: [f64; 2], moments: [f64; 2]) -> SteelBeamInterval {
+        SteelBeamInterval {
+            bounds_mm,
+            bracing_mm: bounds_mm,
+            cantilever: false,
+            monotonic_ends: Some(moments),
+            diagram: SteelBeamMomentDiagram::Monotonic(moments),
+            issue: None,
+        }
+    }
+    #[test]
+    fn 一本材は分割点で曲げ分布を切らず実際の補剛だけで区切る() {
+        let mut parts = [
+            vec![interval([0., 4000.], [2., 1.])],
+            vec![interval([0., 4000.], [1., -3.])],
+        ];
+        join_intervals(&mut parts, &[false]).unwrap();
+        for p in parts.iter().flatten() {
+            assert_eq!(p.bounds_mm, [0., 4000.]);
+            assert_eq!(p.bracing_mm, [0., 8000.]);
+            assert!(matches!(
+                p.diagram,
+                SteelBeamMomentDiagram::Monotonic([2., -3.])
+            ));
+        }
+        let mut parts = [
+            vec![
+                interval([0., 1000.], [0., 1.]),
+                interval([1000., 4000.], [1., 4.]),
+            ],
+            vec![
+                interval([0., 2500.], [3., 0.]),
+                interval([2500., 4000.], [0., 1.]),
+            ],
+        ];
+        join_intervals(&mut parts, &[false]).unwrap();
+        for p in [&parts[0][1], &parts[1][0]] {
+            assert_eq!(p.bracing_mm, [1000., 6500.]);
+            assert!(matches!(p.diagram, SteelBeamMomentDiagram::InteriorMaximum));
+        }
+        let mut parts = [
+            vec![interval([0., 4000.], [2., 1.])],
+            vec![interval([0., 4000.], [1., -3.])],
+        ];
+        join_intervals(&mut parts, &[true]).unwrap();
+        assert_eq!(parts[0][0].bracing_mm, [0., 4000.]);
+        assert_eq!(parts[1][0].bracing_mm, [4000., 8000.]);
+    }
 }

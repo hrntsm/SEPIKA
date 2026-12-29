@@ -61,6 +61,10 @@ impl<'a> CheckPositions<'a> {
     /// 検定位置 ξ に有効な断面。一般RC大梁の中間点は内法の四分点で区分し、他の中間点は中央断面とする。
     pub fn section_at(&self, id: ElemId, xi: f64) -> Option<&'a Section> {
         let elem = self.model.element(id)?;
+        if let Some(checks) = self.model.girder_run_checks.get(&id) {
+            let (_, section) = checks.iter().find(|(x, _)| *x == xi)?;
+            return self.model.section(*section);
+        }
         if !self.model.has_member_end_sections(elem) {
             return self.model.element_section(elem);
         }
@@ -201,6 +205,9 @@ pub fn design_positions(elem: &ElementData, geom_len: f64) -> Vec<f64> {
     nominal_design_positions(elem, geom_len, false).0
 }
 
+/// 一本材でも各分割材で保持する大梁の基本照査位置 ξ。
+pub const GIRDER_STATIONS: [f64; 3] = [0., 0.5, 1.];
+
 pub(crate) fn normal_design_positions(
     model: &Model,
     elem: &ElementData,
@@ -213,7 +220,7 @@ pub(crate) fn normal_design_positions(
     if !steel_girder {
         return design_positions(elem, length_mm);
     }
-    vec![0.0, 0.5, 1.0]
+    GIRDER_STATIONS.to_vec()
 }
 
 pub(crate) fn nominal_design_positions(

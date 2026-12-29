@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use sepika_core::model::{MemberLoadKind, MemberPosition, ResolvedGirderEnd};
+use sepika_core::model::{GirderProfileSpan, MemberLoadKind};
 use sepika_core::section_shape::SectionShape;
 
 use super::geom::{dist3, is_vertical_pair};
@@ -355,8 +355,12 @@ pub(crate) fn enumerate_self_weight(
                 }
                 let center = intensity(model, elem, area_mm2, extras_per_length)?;
                 let design_per_length = center.design_n_mm;
-                if let Some(ends) = profiles.get(&elem.id).filter(|_| !is_concrete) {
-                    girder_weights(model, elem_idx, *ends, load_cfg, center, &mut items)?;
+                let span = (!is_concrete
+                    && !profiles.is_empty()
+                    && (profiles.contains_key(&elem.id) || model.girder_run(elem.id).is_some()))
+                .then(|| model.girder_profile_span(elem.id, &profiles));
+                if let Some(span) = span.filter(|s| s.ends != [None; 2]) {
+                    girder_weights(model, elem_idx, span, load_cfg, center, &mut items)?;
                 } else {
                     let load = if let Some(weight) = girder_weight {
                         weight.body_weight_n - weight.slab_overlap_weight_n
@@ -471,15 +475,18 @@ fn intensity(
 fn girder_weights(
     model: &Model,
     elem_idx: usize,
-    ends: [Option<ResolvedGirderEnd>; 2],
+    span: GirderProfileSpan,
     cfg: &LoadCfg,
     center: Intensity,
     items: &mut Vec<SelfWeightItem>,
 ) -> Result<(), String> {
     let elem = &model.elements[elem_idx];
-    let length_mm = model.member_length(elem);
-    let end_intensity = |position| -> Result<Intensity, String> {
-        let at = model.member_at_position(elem, position);
+    let ends = span.ends;
+    let length_mm = span.length_mm;
+    let local_mm = model.member_length(elem);
+    let end_intensity = |side: usize| -> Result<Intensity, String> {
+        let mut at = elem.clone();
+        at.section = model.member_end_sections(span.outer[side])[side].or(elem.section);
         let area_mm2 = model
             .element_section(&at)
             .ok_or("端部断面がありません")?
@@ -489,27 +496,20 @@ fn girder_weights(
         intensity(model, &at, area_mm2, extras)
     };
     let mut push = |a: f64, b: f64, i: Intensity, j: Intensity| {
-        if b <= a {
-            return;
+        if let Some(item) = girder_load_segment(elem_idx, [span.start_mm, local_mm], [a, b], i, j) {
+            items.push(item)
         }
-        let line = |w1, w2| MemberLoadKind::Distributed { a, b, w1, w2 };
-        items.push(SelfWeightItem::Girder {
-            elem_idx,
-            design: line(i.design_n_mm, j.design_n_mm),
-            physical: line(i.physical_n_mm, j.physical_n_mm),
-            body: line(i.body_n_mm, j.body_n_mm),
-        });
     };
     let mut lo = 0.;
     if let Some(e) = ends[0] {
-        let i = end_intensity(MemberPosition::I)?;
+        let i = end_intensity(0)?;
         let knee = e.origin_mm + e.constant_mm;
         lo = e.extent_mm();
         push(0., knee, i, i);
         push(knee, lo, i, center);
     }
     if let Some(e) = ends[1] {
-        let j = end_intensity(MemberPosition::J)?;
+        let j = end_intensity(1)?;
         let hi = length_mm - e.extent_mm();
         let knee = length_mm - (e.origin_mm + e.constant_mm);
         push(lo, hi, center, center);
@@ -519,4 +519,78 @@ fn girder_weights(
         push(lo, length_mm, center, center);
     }
     Ok(())
+}
+
+fn girder_load_segment(
+    elem_idx: usize,
+    [start_mm, local_mm]: [f64; 2],
+    [a, b]: [f64; 2],
+    i: Intensity,
+    j: Intensity,
+) -> Option<SelfWeightItem> {
+    let lo = a.max(start_mm);
+    let hi = b.min(start_mm + local_mm);
+    if hi <= lo {
+        return None;
+    }
+    let line = |w1: f64, w2: f64| {
+        let value = |x| {
+            if x == a {
+                w1
+            } else if x == b {
+                w2
+            } else {
+                w1 + (w2 - w1) * ((x - a) / (b - a))
+            }
+        };
+        MemberLoadKind::Distributed {
+            a: lo - start_mm,
+            b: (hi - start_mm).min(local_mm),
+            w1: value(lo),
+            w2: value(hi),
+        }
+    };
+    Some(SelfWeightItem::Girder {
+        elem_idx,
+        design: line(i.design_n_mm, j.design_n_mm),
+        physical: line(i.physical_n_mm, j.physical_n_mm),
+        body: line(i.body_n_mm, j.body_n_mm),
+    })
+}
+
+#[test]
+fn 一本材のハンチ自重を分割点で切り両側に同じ線重量を渡す() {
+    let intensity = |v| Intensity {
+        design_n_mm: v,
+        physical_n_mm: v,
+        body_n_mm: v,
+        mass_t_mm: 0.,
+    };
+    let clip = |start| {
+        girder_load_segment(
+            0,
+            [start, 4000.],
+            [1000., 5000.],
+            intensity(6.),
+            intensity(2.),
+        )
+    };
+    for (start, expected) in [(0., [1000., 4000., 6., 3.]), (4000., [0., 1000., 3., 2.])] {
+        let Some(SelfWeightItem::Girder {
+            design,
+            physical,
+            body,
+            ..
+        }) = clip(start)
+        else {
+            panic!()
+        };
+        for load in [design, physical, body] {
+            let MemberLoadKind::Distributed { a, b, w1, w2 } = load else {
+                panic!()
+            };
+            assert_eq!([a, b, w1, w2], expected);
+        }
+    }
+    assert!(clip(5000.).is_none());
 }

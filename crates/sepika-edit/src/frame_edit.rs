@@ -16,7 +16,25 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Point = [f64; 3];
 
+mod placement;
+pub use placement::PlacementDirection;
+
 pub enum EditFrameMembers {
+    /// 既存階の範囲に直交架構を追加する。新規節点の支点は未指定。
+    Extend {
+        origin_mm: [f64; 2],
+        x_spans_mm: Vec<f64>,
+        y_spans_mm: Vec<f64>,
+        levels: [sepika_core::ids::StoryId; 2],
+        marks: [String; 2],
+        keep_existing: bool,
+    },
+    /// 格子上の独立した柱・大梁を一括配置する。座標は全体座標系 [mm]。
+    Place {
+        corners_mm: [Point; 2],
+        direction: PlacementDirection,
+        section: Option<sepika_core::ids::SectionId>,
+    },
     Layout(crate::LayoutEdit),
     /// 指定した節点の移動先 [mm]。取付節点は元材の変更に追従する場合だけ指定できる。
     Move(BTreeMap<NodeId, Point>),
@@ -34,6 +52,8 @@ impl EditCommand for EditFrameMembers {
     }
     fn label(&self) -> &str {
         match self {
+            Self::Extend { .. } => "架構追加",
+            Self::Place { .. } => "範囲一括配置",
             Self::Layout(_) => "通り芯・作図拘束",
             Self::Move(_) => "主架構の節点移動",
             Self::Copy { .. } => "主架構の複写",
@@ -52,6 +72,27 @@ impl EditFrameMembers {
     fn candidate(&self, before: &Model) -> Result<Model, String> {
         let mut m = before.clone();
         match self {
+            Self::Extend {
+                origin_mm,
+                x_spans_mm,
+                y_spans_mm,
+                levels,
+                marks,
+                keep_existing,
+            } => placement::extend(
+                &mut m,
+                *origin_mm,
+                x_spans_mm,
+                y_spans_mm,
+                *levels,
+                marks,
+                *keep_existing,
+            )?,
+            Self::Place {
+                corners_mm,
+                direction,
+                section,
+            } => placement::range(&mut m, *corners_mm, *direction, *section)?,
             Self::Layout(edit) => {
                 let targets = edit.prepare(&mut m)?;
                 relocate(before, &mut m, &targets, true)?;
@@ -179,7 +220,7 @@ fn relocate(
 
 fn destination(m: &mut Model, coord: Point) -> Result<NodeId, String> {
     if !coord.into_iter().all(f64::is_finite) {
-        return Err("複写先が有限座標ではありません".into());
+        return Err("配置先が有限座標ではありません".into());
     }
     let mut hits = m.nodes.iter().filter(|n| dist(n.coord, coord) <= 1.);
     if let Some(n) = hits.next() {
@@ -191,7 +232,7 @@ fn destination(m: &mut Model, coord: Point) -> Result<NodeId, String> {
                 .any(|e| e.kind == ElementKind::NodalSpring && e.nodes.contains(&n.id))
         {
             return Err(format!(
-                "複写先の節点 #{} に近接・重複または特殊な接続があります",
+                "配置先の節点 #{} に近接・重複または特殊な接続があります",
                 n.id.0
             ));
         }

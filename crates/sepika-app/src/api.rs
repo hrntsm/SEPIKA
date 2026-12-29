@@ -127,7 +127,6 @@ pub mod design {
 }
 pub mod edit {
     pub use sepika_edit::grid_member::{beam_command, SnapPoint};
-    pub use sepika_edit::EditFrameMembers;
     pub use sepika_edit::{
         AddCatalogSection, AddDamper, AddDamperDef, AddMaterial, AddMember, AddNode,
         AddSectionShape, AddStory, ApplySlabSpec, AssignSlabToFloorPlateRegion,
@@ -135,23 +134,24 @@ pub mod edit {
         CopyStoryReport, CopyTargets, DeleteCombination, DeleteMaterial, DeleteMember,
         DeleteMemberLoad, DeleteNodalLoad, DeleteNode, DeleteSecondaryMember, DeleteSection,
         DeleteSlab, DeleteStory, DeleteWallPlate, DetectPlacementRegions,
-        DuplicateSectionForMember, EditCatalogSection, EditCommand, EditLevels, EditManualLoad,
-        EditSectionShape, IdChange, ImportMaterial, LevelScope, LevelValue, LoadEditTarget,
-        ManualLoadInput, MaterialField, MemberLoadDirection, MemberLoading, PlaceSecondaryMember,
-        RemoveDamperDef, RemoveSteelDesignAttr, RenameAxis, ResetSectionShearArea, SectionField,
-        SectionMaterialRole, SetBoxShearArea, SetColumnBases, SetColumnFinishAreaWeight,
-        SetCombinationDisplayOnly, SetCombinationTerms, SetDamperProps, SetElasticMembers,
-        SetElementSection, SetFixedSlabReinforcement, SetFloorLoadSet, SetFloorPlateRegionNoPlate,
-        SetFloorRegionName, SetFoundations, SetFrameConnections, SetGirderTorsion, SetIrregularity,
-        SetLoadCaseKind, SetLoadCaseName, SetLoadCfg, SetLumpedSkeletonIntervals,
-        SetMaterialCategory, SetMaterialField, SetMaterialName, SetMaterialPlan,
-        SetMemberEndOffsets, SetMemberEndSections, SetMemberForceRegime, SetMemberHysteresis,
-        SetMemberHysteresisTh, SetMemberRcBeamLongShearCracking, SetMemberRcBeamReference,
-        SetMemberRigidZone, SetMultiOpeningMode, SetNodalLoad, SetNodeCoord, SetNodeRestraint,
-        SetNodeSupportSpring, SetPanelOverrides, SetPanelZoneMode, SetPostDesignInput,
-        SetPostGravityEndShares, SetRcColumnRankMethod, SetRcColumnShearMethod,
-        SetRcFrameStiffness, SetRcMemberCutoff, SetRcWingShearMethod, SetRigidZones,
-        SetSecondaryBeamBolts, SetSecondaryBeamLateralBracingExclusions, SetSecondaryLineWeights,
+        DuplicateSectionForMember, EditCatalogSection, EditCommand, EditGirderRun, EditLevels,
+        EditManualLoad, EditSectionShape, IdChange, ImportMaterial, LevelScope, LevelValue,
+        LoadEditTarget, ManualLoadInput, MaterialField, MemberLoadDirection, MemberLoading,
+        PlaceSecondaryMember, RemoveDamperDef, RemoveSteelDesignAttr, RenameAxis,
+        ResetSectionShearArea, RunLength, SectionField, SectionMaterialRole, SetBoxShearArea,
+        SetColumnBases, SetColumnFinishAreaWeight, SetCombinationDisplayOnly, SetCombinationTerms,
+        SetDamperProps, SetElasticMembers, SetElementSection, SetFixedSlabReinforcement,
+        SetFloorLoadSet, SetFloorPlateRegionNoPlate, SetFloorRegionName, SetFoundations,
+        SetFrameConnections, SetGirderTorsion, SetIrregularity, SetLoadCaseKind, SetLoadCaseName,
+        SetLoadCfg, SetLumpedSkeletonIntervals, SetMaterialCategory, SetMaterialField,
+        SetMaterialName, SetMaterialPlan, SetMemberEndOffsets, SetMemberEndSections,
+        SetMemberForceRegime, SetMemberHysteresis, SetMemberHysteresisTh,
+        SetMemberRcBeamLongShearCracking, SetMemberRcBeamReference, SetMemberRigidZone,
+        SetMultiOpeningMode, SetNodalLoad, SetNodeCoord, SetNodeRestraint, SetNodeSupportSpring,
+        SetPanelOverrides, SetPanelZoneMode, SetPostDesignInput, SetPostGravityEndShares,
+        SetRcColumnRankMethod, SetRcColumnShearMethod, SetRcFrameStiffness, SetRcMemberCutoff,
+        SetRcWingShearMethod, SetRigidZones, SetSecondaryBeamBolts,
+        SetSecondaryBeamLateralBracingExclusions, SetSecondaryLineWeights,
         SetSecondaryMemberEndSupport, SetSecondaryMemberSection, SetSectionField,
         SetSectionMaterial, SetSectionName, SetSectionSurfaceRadius, SetSlabAttachment,
         SetSlabDatum, SetSlabLoads, SetSlabOneWay, SetSlabPlacement, SetSlabSection,
@@ -164,6 +164,7 @@ pub mod edit {
     };
     pub use sepika_edit::{AxisFollowers, LayoutEdit};
     pub use sepika_edit::{EditBeamLayout, SetEdgeSlabs};
+    pub use sepika_edit::{EditFrameMembers, PlacementDirection};
     pub use sepika_edit::{SetBraceJoints, SetGirderProfiles, SetMemberSplices, SetSectionSplices};
 }
 pub mod analysis {

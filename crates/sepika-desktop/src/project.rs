@@ -1,7 +1,7 @@
 use anyhow::{Result, bail};
 use sepika_app::{
     app::App,
-    geometry::{Frame, FrameSpec, FrameTarget, build_frame, frame_model, vec3::dist},
+    geometry::{Frame, FrameSpec, FrameTarget, build_frame, vec3::dist},
     ids::{SectionId, SlabId, StoryId, WallPlateId},
     model::{ElementKind, MemberPosition, Model, Section, SupportMemberId},
 };
@@ -103,16 +103,15 @@ impl Project {
     }
 
     pub fn example() -> Self {
-        let mut model = Self::frame_input(
+        let mut model = sepika_app::frame_input::initial::new_frame(
             FrameSpec {
                 x_spans: vec![6000., 9000., 6000.],
                 y_spans: vec![6000., 6000.],
                 story_heights: vec![3600.; 3],
                 story_names: ["1階", "2階", "3階", "R階"].map(String::from).to_vec(),
-                with_slabs: false,
                 ..Default::default()
             },
-            false,
+            sepika_app::frame_input::initial::InitialFrame::Frame,
         )
         .expect("表示例の架構");
         for r in &mut model.floor_assignment_regions.regions {
@@ -126,156 +125,7 @@ impl Project {
         p.created = false;
         p
     }
-    pub fn create(spec: FrameSpec, grid_only: bool) -> Result<Self> {
-        Self::from_frame(Self::frame_input(spec, grid_only)?)
-    }
-    fn frame_input(spec: FrameSpec, grid_only: bool) -> Result<Model> {
-        use sepika_app::{
-            ids::MaterialId,
-            model::{FrameSectionUse, SectionShape, material_presets},
-        };
-
-        use sepika_app::model::{StandardRebar, WallBar, WallBars};
-        let mut model = frame_model(&spec).map_err(anyhow::Error::msg)?;
-        if grid_only {
-            model.elements.clear();
-        }
-
-        let presets = material_presets();
-        for (id, grade, mark, usage, shape) in [
-            (
-                0,
-                "SN490",
-                "G1",
-                FrameSectionUse::Girder,
-                SectionShape::SteelH {
-                    height: 500.,
-                    width: 200.,
-                    web_thick: 10.,
-                    flange_thick: 16.,
-                    root_r: Some(13.),
-                },
-            ),
-            (
-                1,
-                "BCR295",
-                "C1",
-                FrameSectionUse::Column,
-                SectionShape::SteelBox {
-                    height: 400.,
-                    width: 400.,
-                    thick: 16.,
-                    horizontal_thick: 16.,
-                    corner_r: Some(40.),
-                },
-            ),
-            (
-                2,
-                "SN400",
-                "B1",
-                FrameSectionUse::Beam,
-                SectionShape::SteelH {
-                    height: 300.,
-                    width: 150.,
-                    web_thick: 6.5,
-                    flange_thick: 9.,
-                    root_r: Some(13.),
-                },
-            ),
-            (
-                3,
-                "STKR400",
-                "P1",
-                FrameSectionUse::Post,
-                SectionShape::SteelBox {
-                    height: 200.,
-                    width: 200.,
-                    thick: 9.,
-                    horizontal_thick: 9.,
-                    corner_r: Some(22.5),
-                },
-            ),
-            (
-                4,
-                "SS400",
-                "BR1",
-                FrameSectionUse::Brace,
-                SectionShape::SteelH {
-                    height: 200.,
-                    width: 100.,
-                    web_thick: 5.5,
-                    flange_thick: 8.,
-                    root_r: Some(11.),
-                },
-            ),
-            (
-                5,
-                "Fc21",
-                "S1",
-                FrameSectionUse::Slab,
-                SectionShape::RcSlab { thickness: 150. },
-            ),
-            (
-                6,
-                "Fc21",
-                "EW1",
-                FrameSectionUse::Wall,
-                SectionShape::rc_wall(
-                    180.,
-                    WallBars::both(WallBar::single(StandardRebar::D10, 200.)),
-                ),
-            ),
-            (
-                7,
-                "Fc21",
-                "W1",
-                FrameSectionUse::Wall,
-                SectionShape::rc_wall(
-                    150.,
-                    WallBars::both(WallBar::single(StandardRebar::D10, 200.)),
-                ),
-            ),
-        ] {
-            let mut register = |grade: &str| -> Result<MaterialId> {
-                if let Some(m) = model.materials.iter().find(|m| m.name == grade) {
-                    return Ok(m.id);
-                }
-                let id = MaterialId(model.materials.len() as u32);
-                let preset = presets
-                    .iter()
-                    .find(|p| p.name == grade)
-                    .ok_or_else(|| anyhow::anyhow!("標準材料 {grade} が見つかりません"))?;
-                model
-                    .materials
-                    .push(crate::editing::materials::standard(preset, id));
-                Ok(id)
-            };
-            let mut section = shape
-                .input_section(SectionId(id), mark.into())
-                .map_err(anyhow::Error::msg)?;
-            section.material = Some(register(grade)?);
-            if usage == FrameSectionUse::Wall {
-                let bar = register("SD295")?;
-                section.rebar_material = Some(bar);
-                section.shear_rebar_material = Some(bar);
-            }
-            section.frame_use = Some(usage);
-            model.sections.push(section);
-        }
-        let mut horizontal = model.sections[4].clone();
-        horizontal.id = SectionId(model.sections.len() as u32);
-        horizontal.name = "HBR1".into();
-        model.sections.push(horizontal);
-        for e in &mut model.elements {
-            let z = |i: usize| model.nodes[e.nodes[i].index()].coord[2];
-            e.section = Some(SectionId(u32::from(z(0) != z(1))));
-        }
-        model
-            .rebuild_assignment_regions()
-            .map_err(anyhow::Error::msg)?;
-        Ok(model)
-    }
-    fn from_frame(model: Model) -> Result<Self> {
+    pub fn from_frame(model: Model) -> Result<Self> {
         let mut app = Box::<App>::default();
         if !app.load_model(model) {
             bail!(
@@ -695,6 +545,22 @@ impl Project {
             .and_then(|id| self.model().materials.get(id.index()))
             .map_or("—", |m| &m.name)
     }
+    pub fn profile_member<'a>(&'a self, m: &'a Member, j: usize) -> &'a Member {
+        let run = m
+            .element
+            .and_then(|i| self.model().girder_run(self.model().elements[i].id));
+        run.filter(|_| j != 1)
+            .and_then(|r| {
+                let id = if j == 0 {
+                    r.members.first()?
+                } else {
+                    r.members.last()?
+                };
+                self.members.iter().find(|v| v.element == Some(id.index()))
+            })
+            .unwrap_or(m)
+    }
+
     pub fn profile_ends(&self, m: &Member) -> crate::editing::profile::Ends {
         match m.support {
             Some(SupportMemberId::Primary(id)) => {

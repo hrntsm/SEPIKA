@@ -4,6 +4,89 @@ use super::*;
 use sepika_core::ids::*;
 use sepika_core::model::FrameConnection;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RunLength {
+    #[default]
+    Unset,
+    Full,
+    DirectMm(f64),
+}
+
+pub enum EditGirderRun {
+    Join {
+        members: Vec<ElemId>,
+        lengths: [RunLength; 2],
+    },
+    Separate(ElemId),
+}
+
+impl EditCommand for EditGirderRun {
+    fn label(&self) -> &str {
+        "大梁の検定範囲"
+    }
+    fn apply(&self, m: &mut Model) -> Box<dyn EditCommand> {
+        let mut runs = m.girder_runs.clone();
+        match self {
+            Self::Separate(id) => {
+                let Some(index) = runs.iter().position(|r| r.members.contains(id)) else {
+                    return Box::new(RejectedEdit("一本材を選択してください".into()));
+                };
+                runs.remove(index);
+            }
+            Self::Join { members, lengths } => {
+                let ordered = match m.order_girders(members) {
+                    Ok(ids) => ids,
+                    Err(e) => return Box::new(RejectedEdit(e)),
+                };
+                let mut values = [None; 2];
+                for &id in &ordered {
+                    if m.girder_run(id).is_some() {
+                        return Box::new(RejectedEdit(format!(
+                            "#{} は一本材です。変更前に分離してください",
+                            id.0
+                        )));
+                    }
+                    if let Some(attr) = m.steel_design_attrs.iter().find(|a| a.elem == id) {
+                        for (k, old) in [attr.lk_y_direct, attr.lk_z_direct].into_iter().enumerate()
+                        {
+                            if old.is_some() && lengths[k] == RunLength::Unset {
+                                return Box::new(RejectedEdit(format!(
+                                    "{}の元の指定を確認し、全長または直接値を選んでください",
+                                    ["強軸", "弱軸"][k]
+                                )));
+                            }
+                        }
+                    }
+                }
+                for (k, v) in lengths.iter().enumerate() {
+                    if let RunLength::DirectMm(mm) = v {
+                        values[k] = Some(*mm)
+                    }
+                }
+                runs.push(sepika_core::model::GirderRun {
+                    members: ordered,
+                    buckling_mm: values,
+                });
+            }
+        }
+        RestoreRuns(runs).apply(m)
+    }
+}
+struct RestoreRuns(Vec<sepika_core::model::GirderRun>);
+impl EditCommand for RestoreRuns {
+    fn label(&self) -> &str {
+        "大梁の検定範囲"
+    }
+    fn apply(&self, m: &mut Model) -> Box<dyn EditCommand> {
+        let old = std::mem::replace(&mut m.girder_runs, self.0.clone());
+        if let Err(reason) = m.validate_frame_connections() {
+            m.girder_runs = old;
+            return Box::new(RejectedEdit(reason));
+        }
+        Box::new(Self(old))
+    }
+}
+
 pub struct SetFrameConnections(pub Vec<FrameConnection>);
 
 impl EditCommand for SetFrameConnections {
@@ -782,6 +865,9 @@ impl EditCommand for DeleteMember {
             return Box::new(RejectedEdit(reason));
         }
         let idx = self.id.index();
+        if model.girder_run(self.id).is_some() {
+            return Box::new(RejectedEdit("削除前に一本材を分離してください".into()));
+        }
         if model.layout_rules.iter().any(|r| matches!(r,sepika_core::model::LayoutRule::Direction {reference,target,..} if *reference==self.id || *target==self.id)) {
             return Box::new(RejectedEdit(format!("部材 #{} の方向拘束を解除してください",self.id.0)));
         }

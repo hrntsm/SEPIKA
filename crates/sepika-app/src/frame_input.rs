@@ -1,10 +1,23 @@
-//! 建物入力で確認する元材の準備計算結果。
+//! 新規物件の初期設定と建物入力で確認する元材の計算結果。
+pub mod initial;
 use sepika_core::{
     ids::ElemId,
     model::{Model, RigidZone},
 };
 use sepika_element::frame::beam;
 use sepika_element::frame::beam::TorsionReleaseSkip;
+
+/// 一本材の軸圧縮座屈長さ [mm]。強軸・弱軸の順で検定時の採用値を返す。
+pub fn girder_run_lengths_mm(model: &Model, id: ElemId) -> Option<(f64, f64)> {
+    model.girder_run(id)?;
+    Some(sepika_design_jp::steel::frame_buckling_lengths(
+        model,
+        model.element(id)?,
+        sepika_design_jp::MemberKind::Girder,
+        None,
+    ))
+}
+
 pub fn slab_attachment_candidate(
     m: &Model,
     id: ElemId,

@@ -53,6 +53,12 @@ pub struct SetMemberEndSections {
 
 impl EditCommand for SetMemberEndSections {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if model.girder_run(self.elem).is_some() {
+            return Box::new(RejectedEdit(
+                "一本材の端部断面は符号単位で指定してください。個別割当は分離後に変更できます"
+                    .into(),
+            ));
+        }
         let sections = model.member_end_sections(self.elem);
         if sections == self.sections || model.element(self.elem).is_none() {
             return Box::new(Noop);

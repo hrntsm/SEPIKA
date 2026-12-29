@@ -236,6 +236,7 @@ impl App {
                     .values()
                     .any(|parts| parts.len() > 1);
             if split
+                || !model.girder_runs.is_empty()
                 || !model.elastic_members.is_empty()
                 || model.has_column_base_springs()
                 || model.needs_wall_segments()

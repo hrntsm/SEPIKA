@@ -28,7 +28,12 @@ fn schedule(model: &Model, html: &mut String) -> Result<(), String> {
         if !matches!(e.kind, ElementKind::Beam | ElementKind::Brace) {
             continue;
         }
-        let ends = profiles.get(&e.id).copied().unwrap_or_default();
+        let run = model.girder_run(e.id);
+        if run.is_some_and(|r| r.members[0] != e.id) {
+            continue;
+        }
+        let span = model.girder_profile_span(e.id, &profiles);
+        let ends = span.ends;
         let story = model
             .input_member_story(e, &stories)
             .and_then(|id| model.stories.get(id.index()))
@@ -49,7 +54,12 @@ fn schedule(model: &Model, html: &mut String) -> Result<(), String> {
             ends[i]
                 .and_then(|v| model.girder_profiles[v.rule].shape.as_ref())
                 .map_or_else(
-                    || label(model.member_section_at(e, MemberPosition::end(i))),
+                    || {
+                        label(model.member_section_at(
+                            &model.elements[span.outer[i].index()],
+                            MemberPosition::end(i),
+                        ))
+                    },
                     |v| v.dimension_label(),
                 )
         };
@@ -67,7 +77,19 @@ fn schedule(model: &Model, html: &mut String) -> Result<(), String> {
         html.push_str("<tr>");
         for v in [
             story.to_string(),
-            format!("#{}", e.id.0),
+            run.map_or_else(
+                || format!("#{}", e.id.0),
+                |r| {
+                    format!(
+                        "一本材 {}",
+                        r.members
+                            .iter()
+                            .map(|id| format!("#{}", id.0))
+                            .collect::<Vec<_>>()
+                            .join("・")
+                    )
+                },
+            ),
             section.map_or("—", |s| &s.name).to_string(),
             end(0),
             label(section),

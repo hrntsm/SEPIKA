@@ -160,22 +160,6 @@ impl Form {
     }
 }
 
-pub fn standard(p: &MaterialPreset, id: MaterialId) -> Material {
-    Material {
-        id,
-        name: p.name.into(),
-        category: p.category,
-        young: p.young,
-        poisson: p.poisson,
-        density: p.density,
-        shear: None,
-        fc: p.fc,
-        fy: p.fy,
-        concrete_class: Default::default(),
-        approved_rebar: Default::default(),
-        strength_factor: None,
-    }
-}
 pub fn summary(v: &Material) -> String {
     let strength =
         v.fc.map(|x| format!("Fc {x}"))
@@ -432,7 +416,7 @@ pub fn edit(s: &State, f: &Form, input: &str) -> Result<Draft> {
     let (op, mut text) = match f.page {
         Page::Library => {
             let material = match f.choice {
-                Choice::Preset(i) => standard(
+                Choice::Preset(i) => sepika_app::frame_input::initial::standard_material(
                     material_presets()
                         .get(i)
                         .ok_or_else(|| anyhow!("標準材料を選んでください"))?,
