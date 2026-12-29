@@ -212,12 +212,12 @@ impl<'a> Grouped<'a> {
 
     pub(super) fn routes(&self, c: &mut Chapter) {
         if self.columns > 0 {
-            c.note(format!("{COLUMN_BEAM_ROUTE_NOTICE}（{}件）。各階・方向の耐力と個別の未算定理由は第7章を参照してください。", self.columns));
+            c.list([format!("{COLUMN_BEAM_ROUTE_NOTICE}（{}件）。各階・方向の耐力と個別の未算定理由は第7章を参照してください。", self.columns)]);
         }
         for (notice, count) in &self.walls {
-            c.note(format!(
+            c.list([format!(
                 "RC壁の短期安全性照査（{count}件・未検定）　{notice}。"
-            ));
+            )]);
         }
     }
 
@@ -228,9 +228,10 @@ impl<'a> Grouped<'a> {
 
     pub(super) fn joints(&self, c: &mut Chapter) {
         if self.reviews.values().any(|r| !r.reasons.is_empty()) {
-            c.note(
-                "Warn　面内せん断の検定比は1以下でOK、1を超えるとNGです。面内がOKでも、記載の事項は別途照査してください。",
-            );
+            c.list([
+                "Warn　面内せん断の検定比は1以下でOK、1を超えるとNGです。",
+                "面内がOKでも、記載の事項は別途照査してください。",
+            ]);
             let t = c.table(
                 "RC柱梁接合部の面内検定と警告",
                 &["節点・最大検定比", "照査事項と対象荷重"],

@@ -83,9 +83,7 @@ pub(super) fn page(
                     let open = if f.expanded { " open" } else { "" };
                     writeln!(out,r#"<details class="figure" id="{}"{open}><summary>{}　{}</summary><a href="../{}">SVGを開く</a>　<a href="../data/figures.json">図面索引</a><div class="scroll">{}</div></details>"#,f.id,f.id,escape(&f.title),f.file,super::svg::render(f,index,"../")).unwrap();
                 }
-                Block::Equation(terms) => {
-                    writeln!(out, "{}\n", super::markup::equation(terms, true)).unwrap()
-                }
+                Block::List(items) => list(&mut out, items.iter().map(String::as_str)),
                 Block::Note(s) => writeln!(out, "<p>{}</p>", escape(s)).unwrap(),
                 Block::Table(t) => table(&mut out, t, index, header.pages),
             }
@@ -114,6 +112,14 @@ fn pdf_link(out: &mut String, pages: &super::pdf::Pages<'_>, loc: &super::pdf::L
         loc.page, loc.volume, loc.printed_page
     )
     .unwrap();
+}
+
+fn list<'a>(out: &mut String, items: impl Iterator<Item = &'a str>) {
+    out.push_str("<ul>");
+    for item in items {
+        write!(out, "<li>{}</li>", escape(item)).unwrap();
+    }
+    out.push_str("</ul>");
 }
 
 fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::pdf::Pages<'_>>) {
@@ -158,6 +164,10 @@ fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::p
                     escape(cell)
                 )
                 .unwrap();
+            } else if row.list_column == Some(i) {
+                out.push_str("<td>");
+                list(out, cell.lines());
+                out.push_str("</td>");
             } else if t.is_findings && i == 1 {
                 out.push_str("<td>");
                 for part in cell

@@ -145,7 +145,7 @@ impl Report<'_> {
                 .iter()
                 .map(|r| (r.metric.name.as_str(), r.metric.rigidity_cases.as_ref())),
         ) {
-            c.note(warning);
+            c.list(warning.split_inclusive('。'));
         }
     }
 
@@ -200,13 +200,13 @@ impl Report<'_> {
             } else {
                 "静的検定の対象外です"
             };
-            c.note(format!("RC柱梁接合部の終局検定は{status}。Ds算定時の保証設計は保有水平耐力の検討で確認してください。"));
+            c.list([format!("RC柱梁接合部の終局検定は{status}。Ds算定時の保証設計は保有水平耐力の検討で確認してください。")]);
         } else if self
             .saved_diagnostics
             .iter()
             .any(has_static_ultimate_notice)
         {
-            c.note("保存時の静的検定ではRC柱梁接合部の終局検定は対象外です。");
+            c.list(["保存時の静的検定ではRC柱梁接合部の終局検定は対象外です。"]);
         }
         grouped.routes(c);
         let t = c.table("記録の不足と既知の超過・参考値", &["対象", "記録"]);
@@ -660,7 +660,11 @@ impl Report<'_> {
     }
 
     pub(super) fn floor(&self, c: &mut Chapter) {
-        c.note("床板・小梁・間柱の検定時の記録。床板IDは所属領域の代表または分配代表です。端部反力は下向き荷重に対して正です。");
+        c.list([
+            "床板・小梁・間柱の検定時の記録。",
+            "床板IDは所属領域の代表または分配代表です。",
+            "端部反力は下向き荷重に対して正です。",
+        ]);
         c.note("二次部材の伏図の M は曲げ、たはたわみ、Q はウェブせん断の検定比です。部材中央の注記は最大値の発生位置を示しません。");
         self.floor_drawings(c);
         self.floor_evidence(c);
@@ -737,7 +741,10 @@ impl Report<'_> {
             .source(self.checks.source_id.as_ref())
             .flag(!s.ok || s.unchecked);
         }
-        c.note("代表等分布荷重は表示用です。たわみ検定比だけでは使用上の支障の検討対象・変形増大係数・制限値を確認できません。");
+        c.list([
+            "代表等分布荷重は表示用です。",
+            "たわみ検定比だけでは使用上の支障の検討対象・変形増大係数・制限値を確認できません。",
+        ]);
         let t = c.table(
             "小梁の応力度・たわみ",
             &[
@@ -843,18 +850,31 @@ impl Report<'_> {
         use sepika_design_jp::floor::BeamCheckTarget;
         use sepika_design_jp::floor::{PrimaryReceiver, SupportAt};
         if self.checks.slabs.iter().any(|(_, s)| s.flexure.is_ok()) {
-            c.note("周辺固定の長方形床の長期曲げ略算。面荷重は固定荷重と床用積載荷重の合計で、等分布とします。曲げの算定式はRC規準2024 第10条2項によります。境界の第1点が始端、第2点へX、第4点へY。端部帯は低減しません。");
-            c.note("伏図の両矢印は採用スパンの短手方向です。同寸法ならXを短手とします。");
-            c.note("外側中心30 mm、上端は短手筋、下端は長手筋が外側。交互は各径が指定間隔の2倍。長期許容引張応力度195 N/mm²、応力中心距離は有効せいの7/8。検定比は必要量÷指定量。");
-            c.note("M は単位幅曲げ（N·mm/mm）、j は応力中心距離（mm）、A は指定鉄筋量（mm²/m）、R は検定比です。");
-            c.equation("R = 1000 × |M| / 195jA");
-            c.note("固定度不足では中央曲げを過小評価し、中心距離が想定より大きい場合や許容応力度が低い場合は耐力を過大評価します。最小鉄筋量・間隔・定着・せん断・たわみは別途確認してください。");
+            c.list([
+                "周辺固定の長方形床の長期曲げはRC規準2024 第10条2項により略算します。",
+                "固定荷重と床用積載荷重の合計を等分布とし、端部帯は低減しません。",
+                "境界の第1点を始端、第2点への方向をX、第4点への方向をYとします。",
+                "伏図の両矢印は採用スパンの短手方向です。同寸法ならXを短手とします。",
+                "外側の鉄筋中心は引張縁から30 mmです。上端は短手筋、下端は長手筋を外側とします。",
+                "交互配筋では各径の間隔を指定間隔の2倍とします。",
+                "長期許容引張応力度は195 N/mm²、応力中心距離は有効せいの7/8とします。",
+                "検定比は指定鉄筋量に対する必要鉄筋量の割合です。",
+                "固定度が不足すると中央曲げを過小評価します。鉄筋中心までの距離が想定より大きい場合や許容応力度が低い場合は耐力を過大評価します。",
+                "最小鉄筋量・間隔・定着・せん断・たわみは別途確認してください。",
+            ]);
         }
         for (i, (id, s)) in self.checks.slabs.iter().enumerate() {
             match &s.flexure {
                 Ok(f) => {
                     let [x, y] = f.spans_mm;
-                    c.note(format!("床板 #{}　{} X {x:.1} mm、Y {y:.1} mm　短手 {}　面荷重 {:.3} kN/m²　厚さ {:.1} mm",id.0,f.span_basis.label(),f.short_axis_label(),sepika_core::units::to_display::area_load_kn_per_m2(s.w),s.thickness));
+                    c.list([format!(
+                        "床板 #{}　{} X {x:.1} mm、Y {y:.1} mm　短手 {}　面荷重 {:.3} kN/m²　厚さ {:.1} mm",
+                        id.0,
+                        f.span_basis.label(),
+                        f.short_axis_label(),
+                        sepika_core::units::to_display::area_load_kn_per_m2(s.w),
+                        s.thickness
+                    )]);
                     let t = c.table(
                         "床配筋の長期曲げ（略算）",
                         &[
@@ -1071,30 +1091,18 @@ impl Report<'_> {
         }
     }
 
-    pub(super) fn method_equation(&self, c: &mut Chapter, id: &str) {
-        let method = &self.methods["methods"][id];
-        let expression = method["expression"].as_str().unwrap();
-        if id == "story-drift" {
-            let (selection, note) = method["selection"]
-                .as_str()
-                .unwrap()
-                .split_once('。')
-                .unwrap();
-            c.equation(&format!(
-                "{expression} = {}",
-                selection.trim_start_matches("θ = ")
-            ));
-            c.note(note);
-        } else {
-            c.equation(expression);
-        }
+    pub(super) fn method_list(&self, c: &mut Chapter, id: &str) {
+        let items = self.methods["methods"][id]["items"].as_array().unwrap();
+        c.list(items.iter().map(|item| item.as_str().unwrap()));
     }
 
     pub(super) fn drifts(&self, c: &mut Chapter) {
-        let method = &self.methods["methods"]["story-drift"];
-        c.note(method["condition"].as_str().unwrap_or_default());
-        self.method_equation(c, "story-drift");
-        c.note("層間変形角の分母は整数に丸めています。1/200 rad との比較は解析時の記録です。別途照査の有無は理由欄で確認してください。");
+        self.method_list(c, "story-drift");
+        c.list([
+            "層間変形角の分母は整数に丸めています。",
+            "1/200 rad との比較は解析時の記録です。",
+            "別途照査の有無は理由欄で確認してください。",
+        ]);
         let t = c.table(
             "層間変形角（柱・耐震壁端の最大値）",
             &[
@@ -1185,13 +1193,11 @@ impl Report<'_> {
     }
 
     pub(super) fn story_metrics(&self, c: &mut Chapter) {
-        c.note(
-            self.methods["methods"]["story-metrics"]["drift"]
-                .as_str()
-                .unwrap_or_default(),
-        );
-        self.method_equation(c, "story-metrics");
-        c.note("Rs・Re の判定は計算時の比較結果です。参考値は判定に使いません。");
+        self.method_list(c, "story-metrics");
+        c.list([
+            "Rs・Re の判定は計算時の比較結果です。",
+            "参考値は判定に使いません。",
+        ]);
         self.eccentricity_warning(c);
         let t = c.table(
             "層指標",
@@ -1391,9 +1397,17 @@ impl Report<'_> {
                 None => "判定保留",
             }
         ));
-        c.note("非崩壊階のQuは先行破壊まで又は変形制限までに確認した層せん断力の絶対値です。全階でQu＞Qunが必要です。非崩壊S造階の自動判定は群種別とβuの成立範囲を参照してください。初回崩壊時の分担だけでDsを求める場合、追加載荷で必要耐力が増えるおそれがあります。");
-        c.note(sepika_job::holding::CONNECTION_ASSUMPTION);
-        c.note("鉄骨柱脚の詳細未入力時は必要な応力を伝達できると仮定します。柱脚の耐力・定着、接合詳細、崩壊形・保証設計を含む建物全体の採否は別途確認してください。");
+        c.list([
+            "非崩壊階のQuは先行破壊まで又は変形制限までに確認した層せん断力の絶対値です。",
+            "総合判定では、全階でQuがQunを上回ることを確認します。",
+            "非崩壊S造階の自動判定は群種別とβuの成立範囲を参照してください。",
+            "初回崩壊時の分担だけでDsを求める場合、追加載荷で必要耐力が増えるおそれがあります。",
+        ]);
+        c.list(sepika_job::holding::CONNECTION_ASSUMPTION.split_inclusive('。'));
+        c.list([
+            "鉄骨柱脚の詳細未入力時は必要な応力を伝達できると仮定します。",
+            "柱脚の耐力・定着、接合詳細、崩壊形・保証設計を含む建物全体の採否は別途確認してください。",
+        ]);
         let t = c.table(
             "地上各階の確認耐力と必要耐力",
             &[
@@ -1463,15 +1477,14 @@ impl Report<'_> {
     }
 
     pub(super) fn capacity(&self, c: &mut Chapter) {
-        self.method_equation(c, "holding");
+        self.method_list(c, "holding");
         self.verified_summary(c);
-        c.note(
-            self.methods["methods"]["holding"]["drift"]
-                .as_str()
-                .unwrap_or_default(),
-        );
         c.note("層番号は下から1始まり（JSONの layer は0始まり）。評価点の比較結果と設計採用を分けて示します。");
-        c.note("上層外力は切断面より上の合計です。各階の載荷値とは区別してください。ヒンジ図は当該ステップの事象です。同じ材端が複数の確定ステップで閾値を超える場合があります。過去の発生履歴から評価点の塑性状態を推定しません。");
+        c.list([
+            "上層外力は切断面より上の合計です。各階の載荷値とは区別してください。",
+            "ヒンジ図は当該ステップの事象です。同じ材端が複数の確定ステップで閾値を超える場合があります。",
+            "過去の発生履歴から評価点の塑性状態を推定しません。",
+        ]);
         let mut number = 0;
         for record in self.holding.iter().filter_map(|h| h.record) {
             record.story_curves(c, &mut number);
@@ -1528,7 +1541,12 @@ impl Report<'_> {
             }
             if let Some(e) = &r.details.evaluation {
                 if !e.through_bar_results.is_empty() {
-                    c.note("RC規準2024年版16条　全長同一の一段配筋を全数通し筋・両端降伏として、主筋の強度上昇を考慮。梁はあばら筋2肢を算入。打切り筋がある場合や割裂面を横切る補強筋が少ない場合には再検討が必要です。");
+                    c.list([
+                        "RC付着割裂の検定はRC規準2024年版第16条によります。",
+                        "全長同一の一段配筋を全数通し筋・両端降伏として、主筋の強度上昇を考慮します。",
+                        "梁はあばら筋2肢を算入します。",
+                        "打切り筋がある場合や割裂面を横切る補強筋が少ない場合には再検討が必要です。",
+                    ]);
                     let t = c.table(
                         format!("{label}　RC付着割裂の検定"),
                         &[
@@ -1604,9 +1622,19 @@ impl Report<'_> {
                     ])
                     .link(&r.evidence_id);
                 }
-                c.note("各層の力は加力方向の符号を含みます。非崩壊階にも同時点の応答を示します。設計用の採否は層別の比較と確認事項を参照してください。");
+                c.list([
+                    "各層の力は加力方向の符号を含みます。",
+                    "非崩壊階にも同時点の応答を示します。",
+                    "設計用の採否は層別の比較と確認事項を参照してください。",
+                ]);
                 if let Some(ds) = e.groups.iter().find_map(|g| g.invariant_ds) {
-                    c.note(format!("RC造の壁群Dでβuが0.7を超える場合は、柱梁群A～Dの全列でDs＝{}です。壁面内の側柱は壁の一部として扱い、直交方向では柱として判定します。",display::fixed(ds,2)));
+                    c.list([
+                        format!(
+                            "RC造の壁群Dでβuが0.7を超える場合は、柱梁群A～Dの全列でDs＝{}です。",
+                            display::fixed(ds, 2)
+                        ),
+                        "壁面内の側柱は壁の一部として扱い、直交方向では柱として判定します。".into(),
+                    ]);
                 }
                 let t = c.table(
                     "評価点",
@@ -1799,9 +1827,9 @@ impl Report<'_> {
                         }
                     }
                 }
-                c.note(format!("Ds判定用の崩壊形　{:?}", e.ds_mechanism));
+                c.list([format!("Ds判定用の崩壊形　{:?}", e.ds_mechanism)]);
                 if let Some(rank) = e.manual_rank {
-                    c.note(format!("Ds判定用の指定部材種別　{rank:?}"));
+                    c.list([format!("Ds判定用の指定部材種別　{rank:?}")]);
                 }
                 for (j, g) in e.groups.iter().enumerate() {
                     let id = format!("ds-group-{}-{j}", r.evidence_id);
@@ -1885,10 +1913,10 @@ impl Report<'_> {
                     )
                     .link(&r.evidence_id);
                     if let Some(range) = &g.steel_range {
-                        c.note(format!(
+                        c.list([format!(
                             "{target}　{}",
                             crate::summary::steel_range_description(range)
-                        ));
+                        )]);
                     }
                     for req in ["U03", "U11"] {
                         let d = c.listing(
@@ -2075,7 +2103,11 @@ impl Report<'_> {
                             peaks
                         });
                     if !peaks.is_empty() {
-                        c.note("屋上の二軸仕口パネルは下柱の軸力全量を用い、主軸の全塑性耐力を半径とする円形降伏面、二次勾配ゼロとしました。初降伏比は増分解析の材料強度による同一ステップの二軸モーメントの大きさを初降伏耐力で除した値です。全塑性の欄は塑性変形が進んだ最初のステップです。");
+                        c.list([
+                            "屋上の二軸仕口パネルは下柱の軸力全量を用い、主軸の全塑性耐力を半径とする円形降伏面、二次勾配ゼロとしました。",
+                            "初降伏比は増分解析の材料強度による同一ステップの二軸モーメントの大きさを初降伏耐力で除した値です。",
+                            "全塑性の欄は塑性変形が進んだ最初のステップです。",
+                        ]);
                         let t = c.table(
                             format!("{label}　屋上仕口パネルの最大初降伏比と全塑性"),
                             &[
@@ -2153,8 +2185,8 @@ impl Report<'_> {
                 c.note("応答履歴と評価時の部材座標が未記録です。");
             }
             r.holding_drawings(c, evaluation, &mut number);
-            for note in &r.notes {
-                c.note(note);
+            if !r.notes.is_empty() {
+                c.list(&r.notes);
             }
         }
     }
