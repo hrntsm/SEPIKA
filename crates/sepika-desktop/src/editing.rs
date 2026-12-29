@@ -10,6 +10,7 @@ use sepika_app::{
     model::*,
 };
 
+pub mod arrangement;
 pub mod attributes;
 pub mod batch;
 pub mod brace;
@@ -200,7 +201,7 @@ pub fn frame(input: &str, mode: usize) -> Result<Project> {
             with_slabs: false,
             ..Default::default()
         },
-        mode == 2,
+        mode,
     )
 }
 impl Project {

@@ -112,7 +112,7 @@ impl Project {
                 with_slabs: false,
                 ..Default::default()
             },
-            false,
+            0,
         )
         .expect("表示例の架構");
         for r in &mut model.floor_assignment_regions.regions {
@@ -126,10 +126,10 @@ impl Project {
         p.created = false;
         p
     }
-    pub fn create(spec: FrameSpec, grid_only: bool) -> Result<Self> {
-        Self::from_frame(Self::frame_input(spec, grid_only)?)
+    pub fn create(spec: FrameSpec, mode: usize) -> Result<Self> {
+        Self::from_frame(Self::frame_input(spec, mode)?)
     }
-    fn frame_input(spec: FrameSpec, grid_only: bool) -> Result<Model> {
+    fn frame_input(spec: FrameSpec, mode: usize) -> Result<Model> {
         use sepika_app::{
             ids::MaterialId,
             model::{FrameSectionUse, SectionShape, material_presets},
@@ -137,8 +137,14 @@ impl Project {
 
         use sepika_app::model::{StandardRebar, WallBar, WallBars};
         let mut model = frame_model(&spec).map_err(anyhow::Error::msg)?;
-        if grid_only {
+        if mode >= 2 {
             model.elements.clear();
+        }
+        if mode == 3 {
+            model.nodes.clear();
+            for axis in model.axes.iter_mut().flat_map(|g| &mut g.axes) {
+                axis.nodes.clear();
+            }
         }
 
         let presets = material_presets();

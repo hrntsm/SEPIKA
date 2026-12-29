@@ -287,9 +287,8 @@ impl Editor {
                 .filter(|sec| sec.floor.as_deref().is_none_or(|name| name == floor))
                 .min_by_key(|sec| {
                     (
+                        self.tool == Some(Tool::Brace) && !s.brace_marks.matches(s.view, &sec.name),
                         sec.floor.is_none(),
-                        self.tool == Some(Tool::Brace)
-                            && sec.name.starts_with("HBR") != (s.view == View::Plan),
                     )
                 })
                 .map(|s| s.id)
@@ -1169,6 +1168,9 @@ impl Shell {
                 }
             }
             Choice(i) => {
+                if self.editor.tool == Some(Tool::New) && (self.editor.mode >= 4) != (i >= 4) {
+                    self.command.clear();
+                }
                 if self.editor.tool == Some(Tool::Edge) {
                     self.editor.edge_whole = false;
                     self.editor.edge_vertex = None;
@@ -1238,7 +1240,7 @@ impl Shell {
         if t == Tool::Sections {
             return self.submit_section();
         }
-        if t == Tool::New {
+        if t == Tool::New && self.editor.mode < 4 {
             let p = editing::frame(&self.command, self.editor.mode)?;
             if self.state.project.unsaved() {
                 self.ask(Guard::New(Box::new(p)), cx);
@@ -1255,6 +1257,18 @@ impl Shell {
         if t.line() && !self.command.is_empty() {
             let model = self.state.project.model();
             let raw = self.command.trim();
+            if t == Tool::Brace && raw.split_whitespace().next() == Some("marks") {
+                ensure!(
+                    !self.editor.in_progress(),
+                    "配置の確定または取消後に符号を変更してください"
+                );
+                self.state.brace_marks = editing::brace::Marks::parse(raw)?;
+                self.editor.set_section_for_story(&self.state);
+                self.command.clear();
+                return Ok(
+                    "この物件のブレース符号を変更しました。登録済みの符号は維持します".into(),
+                );
+            }
             if matches!(raw.split_whitespace().next(), Some("plane" | "snap")) {
                 let text = raw.to_owned();
                 let result = self.cad_command(&text)?;
@@ -1265,7 +1279,10 @@ impl Shell {
                 self.editor.face_side.is_none(),
                 "基準になる線材をクリックしてください"
             );
-            if raw.contains(':') && matches!(t, Tool::Girder | Tool::Brace) {
+            if raw.contains(':')
+                && matches!(t, Tool::Girder | Tool::Brace)
+                && editing::arrangement::direction(t, self.editor.mode).is_none()
+            {
                 let (q, binding) = connections::reference(model, raw)?;
                 self.command.clear();
                 return self.draw_point(q, self.state.view, Some(binding));
@@ -1311,7 +1328,9 @@ impl Shell {
                 !t.line() && (!t.area() || t == Tool::Beam && e.floors.action != 0),
                 "図面で配置位置を指定してください"
             );
-            let draft = if t == Tool::Beam {
+            let draft = if t == Tool::New {
+                editing::arrangement::extend(&self.state.project, &self.command, e.mode == 5)?
+            } else if t == Tool::Beam {
                 e.floors
                     .beam(&self.state, None, e.section, e.mode, &self.command)?
             } else if t == Tool::Geometry {
@@ -1477,6 +1496,7 @@ impl Shell {
         if matches!(
             t,
             Tool::Move
+                | Tool::New
                 | Tool::Geometry
                 | Tool::Transform(_)
                 | Tool::Girder
@@ -1548,7 +1568,8 @@ impl Shell {
             e.draft.ops.is_empty(),
             "Enter で確定するか、入力点を解除してください"
         );
-        let (a, b) = if t == Tool::Column && view == View::Plan {
+        let range = editing::arrangement::direction(t, e.mode).is_some();
+        let (a, b) = if t == Tool::Column && !range && view == View::Plan {
             (editing::below(&self.state, q)?, q)
         } else if let Some(a) = e.first {
             (a, q)
@@ -1564,7 +1585,15 @@ impl Shell {
             .into());
         };
         let explicit = [e.binding.is_some(), binding.is_some()];
-        let mut draft = if t == Tool::Brace && e.mode == 1 {
+        let mut draft = if range {
+            ensure!(
+                binding.is_none() && e.binding.is_none(),
+                "範囲は取付位置ではなく通り芯の交点で指定してください"
+            );
+            let d = editing::arrangement::range(&self.state, t, e.mode, [a.mm, b.mm], e.section)?;
+            e.continuous = false;
+            d
+        } else if t == Tool::Brace && e.mode == 1 {
             editing::brace::cross(
                 &self.state.project,
                 [(a, e.binding.clone()), (b, binding)],
@@ -1958,6 +1987,9 @@ impl Controls<'_, '_> {
             Tool::Weight(_) => "荷重ケースの手入力分は別途加算されます。重複に注意してください。",
             Tool::Loads(k) => k.help(),
             Tool::Attribute(a) => a.help(),
+            Tool::New if e.mode >= 4 => {
+                "現在の物件に柱と大梁を追加。原点とスパンは mm、階は現在の階名で指定。既存材の断面や支点は変更しません。"
+            }
             Tool::New => {
                 "下のコマンド欄に Xスパン / Yスパン / 階高 を mm で入力。複数はカンマ区切り。Ctrl＋A で入力を消去。"
             }
@@ -2467,7 +2499,12 @@ impl Controls<'_, '_> {
             }
         }
         if t == Tool::Brace {
-            box_ = box_.child(choices(&["単独", "X形", "V形", "逆V形"]));
+            box_ = box_
+                .child(tip(&format!(
+                    "鉛直 {} ／ 水平 {}　変更例 marks BR HBR　新規登録時に採番",
+                    s.brace_marks.vertical, s.brace_marks.horizontal
+                )))
+                .child(choices(&["単独", "X形", "V形", "逆V形"]));
             box_ =
                 box_.child(
                     row().children(editing::brace::SHAPES[2..].iter().enumerate().map(
@@ -2528,8 +2565,23 @@ impl Controls<'_, '_> {
         if matches!(t, Tool::Girder | Tool::Brace) {
             box_ = box_.child(tip("材内は比率を保持。例 #12:i2400 ／ #12:1/3 ／ #12:X2"));
         }
+        if t == Tool::Column {
+            box_ = box_.child(choices(&["単独", "範囲一括"]));
+        }
+        if editing::arrangement::direction(t, e.mode).is_some() {
+            box_ = box_.child(tip(
+                "通り芯の交点で対角2点を指定。両端階を含み、柱は上端階で指定。新規節点は支点なし。",
+            ));
+        }
         if t == Tool::Girder {
-            box_ = box_.child(choices(&["単独", "通り一括"]));
+            box_ = box_.child(choices(&["単独", "通り一括"])).child(
+                row().children(
+                    ["範囲 X", "範囲 Y", "範囲 XY"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, n)| btn(n, Choice(i + 2), e.mode == i + 2).flex_1()),
+                ),
+            );
             if e.mode == 1 {
                 box_ = box_.child(tip(
                     "同じ高さの既存節点を2点指定。間にある各節点で区切り、別々の梁を作ります。",
@@ -2538,12 +2590,35 @@ impl Controls<'_, '_> {
         }
         if t == Tool::New {
             box_ = box_
-              .child(choices(&["柱＋梁", "柱のみ", "格子"]))
-              .child(bold("スパン・階高（mm）"))
-              .child(tip(input))
-              .child(btn("入力を消去",Clear,false))
-              .child(tip("各階 ΔSL 0 mm、最下階 FL 0 mm、最下階支点ピン。床・壁は未配置です。"))
-              .child(tip("見本断面は鋼材、S1（Fc21・150 mm）、EW1（Fc21・180 mm、縦横 SD295 D10@200 単筋）です。"));
+                .child(bold("新規物件"))
+                .child(choices(&["柱＋梁", "柱のみ", "格子", "空の建物"]))
+                .child(btn("＋ 現物件に架構を追加", Choice(4), e.mode >= 4).w_full());
+            if e.mode >= 4 {
+                box_ = box_
+                    .child(
+                        row()
+                            .child(btn("重複で停止", Choice(4), e.mode == 4).flex_1())
+                            .child(btn("既存材を除外", Choice(5), e.mode == 5).flex_1()),
+                    )
+                    .child(tip(
+                        "原点X,Y / Xスパン / Yスパン / 下階,上階 / 柱符号,大梁符号",
+                    ))
+                    .child(tip("例 6000,0 / 4000 / 6000 / 1F,2F / C1,G1"))
+                    .child(tip("未割当は - 。下階の梁も作成。新規支点は作成しません。"))
+                    .child(tip(input));
+            } else {
+                let note = if e.mode == 3 {
+                    "階・通り芯・見本断面のみ。節点と支点はありません。作図後に基礎・支点を設定してください。"
+                } else {
+                    "各階 ΔSL 0 mm、最下階 FL 0 mm、最下階支点ピン。床・壁は未配置です。"
+                };
+                box_ = box_
+                    .child(bold("スパン・階高（mm）"))
+                    .child(tip(input))
+                    .child(btn("入力を消去",Clear,false))
+                    .child(tip(note))
+                    .child(tip("見本断面は鋼材、S1（Fc21・150 mm）、EW1（Fc21・180 mm、縦横 SD295 D10@200 単筋）です。"));
+            }
         }
         if matches!(t, Tool::Slab | Tool::Wall) {
             box_ = box_.child(choices(&["割当", "版なし", "未設定"]));
@@ -2759,7 +2834,7 @@ impl Controls<'_, '_> {
             "対象を決定　Enter"
         } else if t == Tool::Repair && e.repairs.is_empty() {
             "候補を検索"
-        } else if t == Tool::New {
+        } else if t == Tool::New && e.mode < 4 {
             "作成"
         } else if e.draft.ops.is_empty() {
             "プレビュー"
@@ -2832,6 +2907,29 @@ impl Controls<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ブレース符号の候補と新規採番は伏図と軸組図で切り替わる() {
+        let mut s = State::default();
+        let mut e = Editor {
+            tool: Some(Tool::Brace),
+            ..Default::default()
+        };
+        for (view, mark, next) in [
+            (View::Plan, "HBR1", "HBR2"),
+            (View::Elevation, "BR1", "BR2"),
+        ] {
+            s.view = view;
+            e.set_section_for_story(&s);
+            assert_eq!(
+                s.project.model().section(e.section.unwrap()).unwrap().name,
+                mark
+            );
+            assert_eq!(sections::Form::new(&s, e.usage(&s)).name, next);
+        }
+        s.brace_marks = editing::brace::Marks::parse("marks VB HB").unwrap();
+        assert_eq!(sections::Form::new(&s, e.usage(&s)).name, "VB1");
+        assert!(editing::brace::Marks::parse("marks BR BR").is_err());
+    }
     #[test]
     fn ハンチ長だけを再入力しても端部断面長と断面寸法を維持する() {
         let mut editor = Editor {

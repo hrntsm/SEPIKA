@@ -127,7 +127,6 @@ pub mod design {
 }
 pub mod edit {
     pub use sepika_edit::grid_member::{beam_command, SnapPoint};
-    pub use sepika_edit::EditFrameMembers;
     pub use sepika_edit::{
         AddCatalogSection, AddDamper, AddDamperDef, AddMaterial, AddMember, AddNode,
         AddSectionShape, AddStory, ApplySlabSpec, AssignSlabToFloorPlateRegion,
@@ -164,6 +163,7 @@ pub mod edit {
     };
     pub use sepika_edit::{AxisFollowers, LayoutEdit};
     pub use sepika_edit::{EditBeamLayout, SetEdgeSlabs};
+    pub use sepika_edit::{EditFrameMembers, PlacementDirection};
     pub use sepika_edit::{SetBraceJoints, SetGirderProfiles, SetMemberSplices, SetSectionSplices};
 }
 pub mod analysis {
