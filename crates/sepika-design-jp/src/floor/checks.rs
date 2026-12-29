@@ -177,7 +177,13 @@ pub fn floor_design_checks(model: &Model) -> Result<FloorDesignChecks, String> {
                             .ok_or_else(|| {
                                 "床板のコンクリート材料と密度を確認してください".to_owned()
                             })
-                            .and_then(|_| sepika_load::floor::slab_clear_spans_mm(model, slab))
+                            .and_then(|_| {
+                                sepika_load::floor::slab_design_spans_mm(
+                                    model,
+                                    slab,
+                                    layout.span_basis,
+                                )
+                            })
                             .and_then(|spans| {
                                 super::FixedSlabCheck::calculate(spans, thickness, w, layout)
                             })

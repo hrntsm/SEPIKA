@@ -10,6 +10,32 @@ fn style(ok: Option<bool>) -> (Ink, &'static str) {
     }
 }
 
+fn short_span_arrow(f: &mut Figure, pts: &[Point], center: Point, short: usize) -> Point {
+    let [along, across] = if short == 0 { [1, 3] } else { [3, 1] };
+    let edge = |i: usize| [pts[i][0] - pts[0][0], pts[i][1] - pts[0][1]];
+    let [dx, dy] = edge(along);
+    let side = edge(across);
+    let mid: Point = std::array::from_fn(|i| center[i] + 0.24 * side[i]);
+    let at = |u: f64, v: f64| [mid[0] + u * dx - v * dy, mid[1] + u * dy + v * dx];
+    f.path(vec![at(-0.27, 0.), at(0.27, 0.)], Ink::Panel);
+    for sign in [-1., 1.] {
+        f.path(
+            vec![
+                at(0.235 * sign, 0.018),
+                at(0.27 * sign, 0.),
+                at(0.235 * sign, -0.018),
+            ],
+            Ink::Panel,
+        );
+    }
+    // 縦の矢印では左右の端部検定比と同じ高さに注記を置かない。
+    if dy.abs() > dx.abs() {
+        at(0.11, 0.)
+    } else {
+        mid
+    }
+}
+
 impl Report<'_> {
     pub(in crate::app::report) fn floor_drawings(&self, c: &mut Chapter) {
         let checks = &self.checks;
@@ -48,6 +74,9 @@ impl Report<'_> {
                 let p = frames::center(&pts);
                 pts.push(pts[0]);
                 if let Ok(flex) = &s.flexure {
+                    if pts.len() != 5 {
+                        continue;
+                    }
                     let target = |n: usize| Some(format!("floor-slab-{j}-bar-{n}"));
                     let (k, max) = flex.governing();
                     let (ink, mark) = style(Some(max.ok));
@@ -68,6 +97,21 @@ impl Report<'_> {
                         target(k),
                     );
                     f.caption([0.; 2], vec![label]);
+                    let short = flex.short_axis();
+                    let anchor = short_span_arrow(&mut f, &pts, p, short);
+                    let direction = format!(
+                        "短手 {}　{}",
+                        flex.short_axis_label(),
+                        flex.span_basis.label()
+                    );
+                    f.item(
+                        Some(anchor),
+                        Ink::Panel,
+                        direction.clone(),
+                        format!("床板 #{}　{direction} {:.1} mm", id.0, flex.spans_mm[short]),
+                        target(short * 3 + 1),
+                    );
+                    f.caption([0.; 2], vec![direction]);
                     for (n, check) in flex.checks.iter().enumerate() {
                         let point = if let Some(edge) =
                             [Some(3), None, Some(1), Some(0), None, Some(2)][n]

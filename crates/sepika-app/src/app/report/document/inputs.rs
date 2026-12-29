@@ -557,7 +557,7 @@ impl Report<'_> {
         {
             let t = c.table(
                 "床配筋の指定（周辺固定・等分布荷重）",
-                &["床板", "位置", "配筋"],
+                &["床板", "検定スパン", "位置", "配筋"],
             );
             for s in &self.model.slabs {
                 if let Some(layout) = s.plate.fixed_reinforcement {
@@ -565,8 +565,13 @@ impl Report<'_> {
                         .into_iter()
                         .zip(layout.bars)
                     {
-                        t.row(cells![s.id.0, name, bars.to_string()])
-                            .link(format!("slab-input-{}", s.id.0));
+                        t.row(cells![
+                            s.id.0,
+                            layout.span_basis.label(),
+                            name,
+                            bars.to_string()
+                        ])
+                        .link(format!("slab-input-{}", s.id.0));
                     }
                 }
             }

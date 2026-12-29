@@ -27,6 +27,16 @@ pub(crate) fn boundary_coords(model: &Model, slab: &Slab) -> Option<Vec<[f64; 3]
 /// 矩形床の支持材の内面間距離 [mm]。境界頂点 0→1、0→3 の順。
 /// 単一の支持面を定められない場合は理由を返す。
 pub fn slab_clear_spans_mm(model: &Model, slab: &Slab) -> Result<[f64; 2], String> {
+    slab_design_spans_mm(model, slab, sepika_core::model::SlabSpanBasis::Clear)
+}
+
+/// 矩形床の梁芯間または内法 [mm] を境界頂点 0→1、0→3 の順で返す。
+/// どちらも支持材の配置と正の内法を確認できる場合に限る。
+pub fn slab_design_spans_mm(
+    model: &Model,
+    slab: &Slab,
+    basis: sepika_core::model::SlabSpanBasis,
+) -> Result<[f64; 2], String> {
     use sepika_core::geom::{vec3, MEMBER_AXIS_TOL_MM as TOL};
     use sepika_core::model::SupportMemberId;
     let p = model.resolved_slab_placement(slab.id)?;
@@ -34,6 +44,7 @@ pub fn slab_clear_spans_mm(model: &Model, slab: &Slab) -> Result<[f64; 2], Strin
     slab_dimensions_of(pts).ok_or("四辺のある矩形床に限ります")?;
     let axis = |i| vec3::unit_from(pts[0], pts[i]).ok_or("床板の方向が不明です");
     let axes = [axis(1)?, axis(3)?];
+    let mut centers = [[0.; 2]; 2];
     let mut faces = [[0.; 2]; 2];
     let mut extents = [[[0.; 2]; 2]; 2];
     for (k, edges) in [[3, 1], [0, 2]].into_iter().enumerate() {
@@ -64,7 +75,8 @@ pub fn slab_clear_spans_mm(model: &Model, slab: &Slab) -> Result<[f64; 2], Strin
             if range[1] - range[0] <= TOL {
                 return Err("支持材の幅を特定できません".into());
             }
-            faces[k][side] = vec3::dot(vec3::sub(a, pts[0]), normal) + range[1 - side];
+            centers[k][side] = vec3::dot(vec3::sub(a, pts[0]), normal);
+            faces[k][side] = centers[k][side] + range[1 - side];
             let [u, v] = [a, b].map(|q| vec3::dot(vec3::sub(q, pts[0]), axes[1 - k]));
             extents[1 - k][side] = [u.min(v), u.max(v)];
         }
@@ -77,7 +89,15 @@ pub fn slab_clear_spans_mm(model: &Model, slab: &Slab) -> Result<[f64; 2], Strin
             return Err("正の内法または支持材の有効範囲を確認できません".into());
         }
     }
-    Ok(faces.map(|[lo, hi]| hi - lo))
+    let limits = match basis {
+        sepika_core::model::SlabSpanBasis::BeamCenter => centers,
+        sepika_core::model::SlabSpanBasis::Clear => faces,
+    };
+    let spans_mm = limits.map(|[lo, hi]| hi - lo);
+    if spans_mm.iter().any(|s| !s.is_finite() || *s <= TOL) {
+        return Err(format!("正の{}スパンを確認できません", basis.label()));
+    }
+    Ok(spans_mm)
 }
 
 /// 2 点間の距離 [mm]。算定の情報源は `sepika-core` に置く。

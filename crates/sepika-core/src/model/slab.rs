@@ -78,9 +78,33 @@ impl std::fmt::Display for SlabBars {
     }
 }
 
+/// 床配筋の長期曲げで両方向に共通して使うスパンの定義。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SlabSpanBasis {
+    #[default]
+    BeamCenter,
+    Clear,
+}
+
+impl SlabSpanBasis {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BeamCenter => "梁芯間",
+            Self::Clear => "内法",
+        }
+    }
+
+    /// スパン選択のない保存済みの床配筋は内法で入力されている。
+    pub fn before_span_selection() -> Self {
+        Self::Clear
+    }
+}
+
 /// 周辺固定・等分布荷重と指定した長方形床の曲げ照合用配筋。境界の第1点を始端とする。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FixedSlabReinforcement {
+    #[serde(default = "SlabSpanBasis::before_span_selection")]
+    pub span_basis: SlabSpanBasis,
     /// X（第1→2点）、Y（第1→4点）の順。各方向は始端上・中央下・終端上。
     pub bars: [SlabBars; 6],
 }
@@ -795,6 +819,24 @@ mod tests {
                 "床用=小梁用≥大梁用≥地震用: {u:?}"
             );
         }
+    }
+
+    #[test]
+    fn 床配筋の新規指定は梁芯間でスパン選択前の保存データは内法を保つ() {
+        let layout = FixedSlabReinforcement {
+            span_basis: SlabSpanBasis::default(),
+            bars: [SlabBars::choices().next().unwrap(); 6],
+        };
+        assert_eq!(layout.span_basis, SlabSpanBasis::BeamCenter);
+        let mut data = serde_json::to_value(layout).unwrap();
+        assert_eq!(
+            serde_json::from_value::<FixedSlabReinforcement>(data.clone()).unwrap(),
+            layout
+        );
+        data.as_object_mut().unwrap().remove("span_basis");
+        let previous: FixedSlabReinforcement = serde_json::from_value(data).unwrap();
+        assert_eq!(previous.span_basis, SlabSpanBasis::Clear);
+        assert_eq!(previous.bars, layout.bars);
     }
 
     #[test]

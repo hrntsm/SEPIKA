@@ -47,7 +47,7 @@ pub mod model {
         RcFrameStiffness, RcWallShearMethod, RcWingShearMethod, SecondaryBeamBoltConnection,
         SecondaryLineWeight, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
         SecondaryMemberKind, SecondaryParent, Section, SectionBase, Slab, SlabAttachment, SlabBars,
-        SlabPlate, SlabStraightBar, SlabTopReinforcement, SlabUsage, SlitStiffness,
+        SlabPlate, SlabSpanBasis, SlabStraightBar, SlabTopReinforcement, SlabUsage, SlitStiffness,
         StandardFloorLoad, SteelDesignAttr, SteelShearCombination, Story, StoryLevelKind,
         StoryPlan, StoryStructure, SupportMemberId, SupportSpec, VibrationThDir, WallAlignment,
         WallDiagram, WallDlSupport, WallLayout, WallOpening, WallPlate, WallShearAreaMethod,

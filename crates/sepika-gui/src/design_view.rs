@@ -1737,10 +1737,10 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App, r: &crate::app::ResultsBun
                 }
                 Ok(f) => f,
             };
-            let [x, y] = f.clear_spans_mm;
+            let [x, y] = f.spans_mm;
             let (k, max) = f.governing();
             let names = sepika_app::model::FixedSlabReinforcement::POSITIONS;
-            ui.collapsing(format!("床板 #{}　内法 X {x:.1} / Y {y:.1} mm　最大 {} {:.4} {}",id.0,names[k],max.ratio,verdict_label(Some(max.ok))), |ui| {
+            ui.collapsing(format!("床板 #{}　{} X {x:.1} / Y {y:.1} mm　短手 {}　最大 {} {:.4} {}",id.0,f.span_basis.label(),f.short_axis_label(),names[k],max.ratio,verdict_label(Some(max.ok))), |ui| {
                 for (name,v) in names.into_iter().zip(&f.checks) {
                     ui.label(format!("{name}　{}　M {:.3} kN·m/m　d {:.1} mm　必要 {:.1} / 指定 {:.1} mm²/m　比 {:.4} {}",v.bars,moment_kn_m_per_m(v.moment_nmm_per_mm),v.depth_mm,v.required_mm2_per_m,v.provided_mm2_per_m,v.ratio,verdict_label(Some(v.ok))));
                 }

@@ -913,16 +913,27 @@ fn slab_bar_form(
     slab: &sepika_app::model::Slab,
 ) -> Option<sepika_app::edit::SetFixedSlabReinforcement> {
     use sepika_app::edit::SetFixedSlabReinforcement;
-    use sepika_app::model::{FixedSlabReinforcement, SlabBars};
+    use sepika_app::model::{FixedSlabReinforcement, SlabBars, SlabSpanBasis};
 
     let id = ui.id().with("draft");
     let source = slab.plate.fixed_reinforcement;
-    let mut bars = ui
-        .data(|d| d.get_temp::<(Option<FixedSlabReinforcement>, [Option<SlabBars>; 6])>(id))
-        .filter(|(old, _)| *old == source)
-        .map(|(_, b)| b)
-        .or_else(|| source.map(|l| l.bars.map(Some)))
+    type Draft = (
+        Option<FixedSlabReinforcement>,
+        SlabSpanBasis,
+        [Option<SlabBars>; 6],
+    );
+    let (_, mut span_basis, mut bars) = ui
+        .data(|d| d.get_temp::<Draft>(id))
+        .filter(|(old, _, _)| *old == source)
+        .or_else(|| source.map(|l| (source, l.span_basis, l.bars.map(Some))))
         .unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label("検定スパン");
+        for basis in [SlabSpanBasis::BeamCenter, SlabSpanBasis::Clear] {
+            ui.selectable_value(&mut span_basis, basis, basis.label());
+        }
+    });
+    ui.label("採用スパンで短手を決定（同寸法はX）。RC規準は内法、梁芯間は略算です。");
     egui::ComboBox::from_id_salt("all")
         .selected_text("全箇所に指定")
         .show_ui(ui, |ui| {
@@ -950,10 +961,12 @@ fn slab_bar_form(
         Some(SetFixedSlabReinforcement {
             id: slab.id,
             layout: Some(FixedSlabReinforcement {
+                span_basis,
                 bars: bars.map(Option::unwrap),
             }),
         })
     } else if ui.button("未指定に戻す").clicked() {
+        span_basis = SlabSpanBasis::default();
         bars.fill(None);
         Some(SetFixedSlabReinforcement {
             id: slab.id,
@@ -962,7 +975,7 @@ fn slab_bar_form(
     } else {
         None
     };
-    ui.data_mut(|d| d.insert_temp(id, (source, bars)));
+    ui.data_mut(|d| d.insert_temp(id, (source, span_basis, bars)));
     edit
 }
 

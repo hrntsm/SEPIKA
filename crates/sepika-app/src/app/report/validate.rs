@@ -343,7 +343,7 @@ impl Report<'_> {
         }
         for (_, s) in self.checks.slabs {
             if let Ok(f) = &s.flexure {
-                finite("床板の内法", &f.clear_spans_mm.map(Some))?;
+                finite("床板の検定スパン", &f.spans_mm.map(Some))?;
                 for v in &f.checks {
                     finite(
                         "床配筋の長期曲げ",

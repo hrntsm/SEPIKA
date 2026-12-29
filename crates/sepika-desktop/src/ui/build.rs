@@ -13,7 +13,7 @@ use crate::editing::materials;
 mod foundation_panel;
 mod weights_panel;
 use anyhow::{Result, anyhow, bail, ensure};
-use sepika_app::model::{FixedSlabReinforcement, FrameConnection, SlabBars};
+use sepika_app::model::{FixedSlabReinforcement, FrameConnection, SlabBars, SlabSpanBasis};
 use sepika_app::{
     edit::SnapPoint,
     ids::{NodeId, SectionId},
@@ -48,6 +48,7 @@ pub(super) enum Command {
     Save(bool),
     History(bool),
     Section(Option<SectionId>),
+    FloorSpan(SlabSpanBasis),
     FloorPreset(SlabBars),
     Choice(usize),
     Direction(bool),
@@ -896,6 +897,7 @@ impl Shell {
                 return Ok("入力点を解除しました".into());
             }
             Section(id) => self.editor.section = id,
+            FloorSpan(basis) => self.editor.fields.slab_span = basis,
             FloorPreset(bars) => {
                 let f = &mut self.editor.fields;
                 if self.editor.mode == 6 {
@@ -1904,6 +1906,15 @@ impl Controls<'_, '_> {
                     .w_full(),
                 );
                 if fixed {
+                    box_ = box_.child(row().children(
+                        [SlabSpanBasis::BeamCenter, SlabSpanBasis::Clear].map(|basis| {
+                            btn(basis.label(), FloorSpan(basis), basis == e.fields.slab_span)
+                                .flex_1()
+                        }),
+                    ));
+                    box_ = box_.child(tip(
+                        "検定スパンで短手を決定（同寸法はX）。RC規準は内法、梁芯間は略算です。",
+                    ));
                     box_ = box_.child(btn("全箇所", Choice(6), e.mode == 6).w_full());
                     for (i, name) in FixedSlabReinforcement::POSITIONS.iter().enumerate() {
                         let bars = e.fields.slab_bars[i]

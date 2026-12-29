@@ -1,29 +1,46 @@
 use super::{SlabBarCheck, SLAB_DEFAULT_COVER};
-use sepika_core::model::FixedSlabReinforcement;
+use sepika_core::model::{FixedSlabReinforcement, SlabSpanBasis};
 
 /// 等分布荷重を受ける周辺固定の矩形床。位置の順序は入力配筋と同じ。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FixedSlabCheck {
-    pub clear_spans_mm: [f64; 2],
+    #[serde(default = "SlabSpanBasis::before_span_selection")]
+    pub span_basis: SlabSpanBasis,
+    /// 採用したX、Y方向のスパン [mm]。
+    #[serde(alias = "clear_spans_mm")]
+    pub spans_mm: [f64; 2],
     pub checks: [SlabBarCheck; 6],
 }
 
+fn short_axis([x_mm, y_mm]: [f64; 2]) -> usize {
+    usize::from(x_mm > y_mm)
+}
+
 impl FixedSlabCheck {
+    /// 採用スパンで決めた短手方向。床のXが0、Yが1、正方形はX。
+    pub fn short_axis(&self) -> usize {
+        short_axis(self.spans_mm)
+    }
+
+    pub fn short_axis_label(&self) -> &'static str {
+        ["X", "Y"][self.short_axis()]
+    }
+
     pub(super) fn calculate(
-        clear_spans_mm: [f64; 2],
+        spans_mm: [f64; 2],
         thickness_mm: f64,
         w_n_per_mm2: f64,
         layout: FixedSlabReinforcement,
     ) -> Result<Self, String> {
         if !w_n_per_mm2.is_finite()
             || w_n_per_mm2 < 0.
-            || clear_spans_mm.iter().any(|v| !v.is_finite() || *v <= 0.)
+            || spans_mm.iter().any(|v| !v.is_finite() || *v <= 0.)
         {
-            return Err("正の内法と非負の等分布荷重が必要です".into());
+            return Err("正のスパンと非負の等分布荷重が必要です".into());
         }
-        let short = usize::from(clear_spans_mm[0] > clear_spans_mm[1]);
-        let lx_mm = clear_spans_mm[short];
-        let ly_mm = clear_spans_mm[1 - short];
+        let short = short_axis(spans_mm);
+        let lx_mm = spans_mm[short];
+        let ly_mm = spans_mm[1 - short];
         let w_lx2 = w_n_per_mm2 * lx_mm * lx_mm;
         let wx_lx2 = w_lx2 / (1. + (lx_mm / ly_mm).powi(4));
         let diameter_mm = layout.bars.map(|b| {
@@ -68,7 +85,8 @@ impl FixedSlabCheck {
                 .ok_or("必要鉄筋量を算定できません")
         };
         Ok(Self {
-            clear_spans_mm,
+            span_basis: layout.span_basis,
+            spans_mm,
             checks: [
                 position(0)?,
                 position(1)?,
@@ -98,6 +116,7 @@ mod tests {
 
     fn layout() -> FixedSlabReinforcement {
         FixedSlabReinforcement {
+            span_basis: SlabSpanBasis::Clear,
             bars: [SlabBars::choices().nth(2).unwrap(); 6],
         }
     }
@@ -106,6 +125,7 @@ mod tests {
     fn 長手は全荷重と短辺内法で算定し短手の上下関係を維持する() {
         for (spans, x, y) in [([3000., 6000.], 0, 3), ([6000., 3000.], 3, 0)] {
             let r = FixedSlabCheck::calculate(spans, 150., 0.005, layout()).unwrap();
+            assert_eq!(r.short_axis(), x / 3);
             let c = r.checks;
             assert!((c[x].moment_nmm_per_mm + 3529.411765).abs() < 1e-6);
             assert!((c[x + 1].moment_nmm_per_mm - 2352.941176).abs() < 1e-6);
@@ -135,6 +155,7 @@ mod tests {
             r.checks.map(|c| c.ok),
             [true, true, false, false, true, false]
         );
+        assert_eq!(r.short_axis_label(), "X");
         assert_eq!(r.governing().0, 3);
         assert_eq!(r.checks[3].moment_nmm_per_mm, -7500.);
     }

@@ -57,8 +57,12 @@ pub(super) fn records(project: &Project, m: &Member, c: Colors) -> Div {
         match &r.flexure {
             Err(reason) => area = area.child(div().child(format!("未検定　{reason}"))),
             Ok(f) => {
-                let [x, y] = f.clear_spans_mm;
-                area = area.child(div().child(format!("内法 X {x:.1} / Y {y:.1} mm")));
+                let [x, y] = f.spans_mm;
+                area = area.child(div().child(format!(
+                    "{} X {x:.1} / Y {y:.1} mm　短手 {}",
+                    f.span_basis.label(),
+                    f.short_axis_label()
+                )));
                 for (name, v) in sepika_app::model::FixedSlabReinforcement::POSITIONS
                     .into_iter()
                     .zip(&f.checks)

@@ -272,6 +272,7 @@ impl Property {
                 let id = m.slab.ok_or_else(|| anyhow!("床板を選択してください"))?;
                 if let Some(layout) = model.slabs[id.index()].plate.fixed_reinforcement {
                     f.checked[0] = true;
+                    f.slab_span = layout.span_basis;
                     f.slab_bars = layout.bars.map(Some);
                 }
                 f.mode = 6;
@@ -305,6 +306,7 @@ const DIRECTIONS: [Option<OneWayDir>; 4] = [
 
 #[derive(Default)]
 pub struct Fields {
+    pub slab_span: SlabSpanBasis,
     pub slab_bars: [Option<SlabBars>; 6],
     pub checked: [bool; 8],
     pub labels: Vec<String>,
@@ -363,6 +365,7 @@ pub fn edit_floor_bars(s: &State, fields: &Fields) -> Result<Draft> {
             "6か所すべての配筋を選択してください"
         );
         Some(FixedSlabReinforcement {
+            span_basis: fields.slab_span,
             bars: fields.slab_bars.map(Option::unwrap),
         })
     } else {
@@ -370,11 +373,17 @@ pub fn edit_floor_bars(s: &State, fields: &Fields) -> Result<Draft> {
     };
     ensure!(
         layout != slab.plate.fixed_reinforcement,
-        "周辺固定の指定または配筋の変更が必要です"
+        "周辺固定の指定またはスパン・配筋の変更が必要です"
     );
     let detail = layout.map_or_else(
         || "指定解除".into(),
-        |l| format!("周辺固定　{}", l.bars.map(|b| b.to_string()).join(" / ")),
+        |l| {
+            format!(
+                "周辺固定　{}　{}",
+                l.span_basis.label(),
+                l.bars.map(|b| b.to_string()).join(" / ")
+            )
+        },
     );
     Ok(Draft {
         select: vec![m.key.clone()],

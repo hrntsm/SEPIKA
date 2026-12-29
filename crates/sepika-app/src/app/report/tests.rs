@@ -273,6 +273,10 @@ fn 未実行でも一式が閉じて診断の文字列を表やリンクとし�
 }
 
 fn three_story_frame() -> App {
+    three_story_frame_with(|_| {})
+}
+
+fn three_story_frame_with(configure: impl FnOnce(&mut sepika_core::model::Model)) -> App {
     use crate::geometry::{frame_model, BaseSupport, FrameSpec};
     let mut app = App::default();
     let mut model = frame_model(&FrameSpec {
@@ -296,6 +300,7 @@ fn three_story_frame() -> App {
         let [a, b] = [e.nodes[0], e.nodes[1]].map(|id| model.nodes[id.index()].coord[2]);
         e.section = Some(model.sections[1 + usize::from(a == b)].id);
     }
+    configure(&mut model);
     assert!(app.load_model(model));
     app.run_preparation();
     app.sync_seismic_load_cases_action();
@@ -2998,17 +3003,49 @@ fn ルート二の割増し記録だけで告示全体を適合としない() {
 
 fn reinforced_example() -> App {
     use sepika_core::model::{FixedSlabReinforcement, SlabBars};
-    let mut app = three_story_frame();
+    let mut app = three_story_frame_with(|model| {
+        use sepika_core::model::SupportMemberId;
+        use sepika_core::section_shape::SectionShape;
+        let sid = sepika_core::ids::SectionId(model.sections.len() as u32);
+        let mut wide = SectionShape::SteelH {
+            height: 400.,
+            width: 400.,
+            web_thick: 13.,
+            flange_thick: 21.,
+            root_r: Some(22.),
+        }
+        .to_section(sid, "梁 H-400x400x13x21".into());
+        wide.frame_use = model.sections[2].frame_use;
+        wide.material = model.sections[2].material;
+        model.sections.push(wide);
+        for i in 0..2 {
+            let p = model.resolved_slab_placement(model.slabs[i].id).unwrap();
+            for edge in [0, 2] {
+                let SupportMemberId::Primary(id) = p.support_boundary[edge].support else {
+                    panic!()
+                };
+                model.elements[id.index()].section = Some(sid);
+            }
+        }
+    });
     let mut bars = [SlabBars::choices().nth(2).unwrap(); 6];
     bars[0] = SlabBars::choices().nth(3).unwrap();
     bars[3] = SlabBars::choices().last().unwrap();
-    let id = app.core.model.slabs[0].id;
-    assert!(
-        app.apply_model_edit(Box::new(sepika_edit::SetFixedSlabReinforcement {
-            id,
-            layout: Some(FixedSlabReinforcement { bars })
-        }))
-    );
+    for (i, span_basis) in [
+        sepika_core::model::SlabSpanBasis::default(),
+        sepika_core::model::SlabSpanBasis::Clear,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = app.core.model.slabs[i].id;
+        assert!(
+            app.apply_model_edit(Box::new(sepika_edit::SetFixedSlabReinforcement {
+                id,
+                layout: Some(FixedSlabReinforcement { span_basis, bars })
+            }))
+        );
+    }
     app.run_design_check();
     assert_eq!(app.core.scoped.last_error, None);
     app
@@ -3016,8 +3053,9 @@ fn reinforced_example() -> App {
 
 #[test]
 fn 床配筋の内法は支持材の偏心と回転に追随し離れた支持材を拒む() {
+    use sepika_core::model::SlabSpanBasis::BeamCenter;
     use sepika_core::model::SupportMemberId;
-    use sepika_load::floor::slab_clear_spans_mm;
+    use sepika_load::floor::{slab_clear_spans_mm, slab_design_spans_mm};
     let mut model = three_story_frame().core.model.clone();
     let slab = model.slabs[0].clone();
     let p = model.resolved_slab_placement(slab.id).unwrap();
@@ -3026,6 +3064,10 @@ fn 床配筋の内法は支持材の偏心と回転に追随し離れた支持�
     };
     let [a, b] = [p.top_boundary[0], p.top_boundary[1]];
     model.elements[id.index()].end_offsets_mm = [std::array::from_fn(|i| (b[i] - a[i]) / 120.); 2];
+    assert_eq!(
+        slab_design_spans_mm(&model, &slab, BeamCenter).unwrap(),
+        [5950., 6000.]
+    );
     assert_eq!(slab_clear_spans_mm(&model, &slab).unwrap(), [5750., 5800.]);
     let rotate = |[x, y, z]: [f64; 3]| [0.6 * x - 0.8 * y, 0.8 * x + 0.6 * y, z];
     for n in &mut model.nodes {
@@ -3037,6 +3079,7 @@ fn 床配筋の内法は支持材の偏心と回転に追随し離れた支持�
     let [x, y] = slab_clear_spans_mm(&model, &slab).unwrap();
     assert!((x - 5750.).abs() < 1e-6 && (y - 5800.).abs() < 1e-6);
     model.elements[id.index()].end_offsets_mm = [[0., 0., -1000.]; 2];
+    assert!(slab_design_spans_mm(&model, &slab, BeamCenter).is_err());
     assert!(slab_clear_spans_mm(&model, &slab).is_err());
 }
 
@@ -3047,13 +3090,14 @@ fn 床配筋で小梁両側の内法を求め一方向伝達は未検定にす�
     let model = &mut app.core.model;
     for slab in &mut model.slabs {
         slab.plate.fixed_reinforcement = Some(FixedSlabReinforcement {
+            span_basis: sepika_core::model::SlabSpanBasis::Clear,
             bars: [SlabBars::choices().next().unwrap(); 6],
         });
     }
     let (_, slabs, _) = sepika_design_jp::floor::floor_design_checks(model).unwrap();
     assert_eq!(slabs.len(), 2);
     for (_, s) in slabs {
-        let mut spans = s.flexure.unwrap().clear_spans_mm;
+        let mut spans = s.flexure.unwrap().spans_mm;
         spans.sort_by(f64::total_cmp);
         assert_eq!(spans, [1800., 3800.]);
     }
@@ -3069,8 +3113,18 @@ fn 床配筋の六位置を伏図と明細に出力し再読込後の変更で�
     let slabs = &app.core.scoped.results.as_ref().unwrap().slab_checks;
     let (id, s) = &slabs[0];
     let id = *id;
-    assert_eq!(s.flexure.as_ref().unwrap().clear_spans_mm, [5800.; 2]);
-    assert!(slabs[1].1.flexure.is_err());
+    let center = s.flexure.as_ref().unwrap();
+    let clear = slabs[1].1.flexure.as_ref().unwrap();
+    assert_eq!(center.spans_mm, [6000.; 2]);
+    assert_eq!(clear.spans_mm, [5800., 5600.]);
+    assert_eq!(center.short_axis_label(), "X");
+    assert_eq!(clear.short_axis_label(), "Y");
+    assert_eq!(center.checks[0].depth_mm, 120.);
+    assert_eq!(clear.checks[0].depth_mm, 103.);
+    assert_eq!(clear.checks[3].depth_mm, 120.);
+    assert!((center.checks[0].moment_nmm_per_mm + 9750.).abs() < 1e-6);
+    assert!((clear.checks[0].moment_nmm_per_mm + 8493.333333).abs() < 1e-6);
+    assert!(slabs[2].1.flexure.is_err());
     let files = Report::collect(&app).unwrap().files().unwrap();
     let plan = files
         .iter()
@@ -3083,6 +3137,11 @@ fn 床配筋の六位置を伏図と明細に出力し再読込後の変更で�
     for name in sepika_core::model::FixedSlabReinforcement::POSITIONS {
         assert!(plan.contains(name) && html.contains(name), "{name}");
     }
+    assert!(html.contains("梁芯間 X 6000.0") && html.contains("内法 X 5800.0"));
+    let second = &files["figures/slab-plan/slab-plan-002.svg"];
+    assert!(second.contains("短手 Y") && second.contains("内法"));
+    assert!(!files["figures/slab-plan/slab-plan-003.svg"].contains("短手"));
+    assert!(plan.contains("短手 X") && plan.contains("梁芯間"));
     assert!(html.contains("D10・D13交互@100") && html.contains("D16@200"));
     assert!(plan.contains("#floor-slab-0-bar-5") && html.contains("<mfrac>"));
     let path = std::env::temp_dir().join(format!("sepika-slab-bars-{}.ovika", std::process::id()));
@@ -3095,14 +3154,35 @@ fn 床配筋の六位置を伏図と明細に出力し再読込後の変更で�
         loaded.core.model.slabs[0].plate.fixed_reinforcement,
         app.core.model.slabs[0].plate.fixed_reinforcement
     );
+    let mut layout = loaded.core.model.slabs[0]
+        .plate
+        .fixed_reinforcement
+        .unwrap();
+    assert_eq!(
+        layout.span_basis,
+        sepika_core::model::SlabSpanBasis::BeamCenter
+    );
+    assert_eq!(
+        loaded.core.model.slabs[1]
+            .plate
+            .fixed_reinforcement
+            .unwrap()
+            .span_basis,
+        sepika_core::model::SlabSpanBasis::Clear
+    );
+    layout.span_basis = sepika_core::model::SlabSpanBasis::Clear;
     assert!(
         loaded.apply_model_edit(Box::new(sepika_edit::SetFixedSlabReinforcement {
             id,
-            layout: None
+            layout: Some(layout)
         }))
     );
     assert!(loaded.require_design_input().is_err());
     assert!(!loaded.core.scoped.staleness.results_stale);
+    loaded.run_design_check();
+    loaded.require_design_input().unwrap();
+    let checked = &loaded.core.scoped.results.as_ref().unwrap().slab_checks;
+    assert_eq!(checked[0].1.flexure, checked[1].1.flexure);
 }
 
 fn floor_example() -> App {

@@ -1340,6 +1340,7 @@ mod tests {
             .unwrap();
         s.select([i], crate::state::Selection::Replace);
         let mut f = Property::FloorBars.fields(&s, 0).unwrap();
+        assert_eq!(f.slab_span, SlabSpanBasis::BeamCenter);
         assert!(!f.checked[0]);
         f.checked[0] = true;
         assert!(attributes::edit_floor_bars(&s, &f).is_err());
@@ -1350,6 +1351,18 @@ mod tests {
         assert_eq!(
             Property::FloorBars.fields(&s, 0).unwrap().slab_bars,
             f.slab_bars
+        );
+        f.slab_span = SlabSpanBasis::Clear;
+        let d = attributes::edit_floor_bars(&s, &f).unwrap();
+        s.project.commit(d.ops, "内法に変更").unwrap();
+        assert_eq!(
+            Property::FloorBars.fields(&s, 0).unwrap().slab_span,
+            SlabSpanBasis::Clear
+        );
+        s.project.history(false).unwrap();
+        assert_eq!(
+            Property::FloorBars.fields(&s, 0).unwrap().slab_span,
+            SlabSpanBasis::BeamCenter
         );
         f.checked[0] = false;
         let d = attributes::edit_floor_bars(&s, &f).unwrap();
