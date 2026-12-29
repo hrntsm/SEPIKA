@@ -9,15 +9,8 @@ ignore = [
     "RUSTSEC-2026-0543", # chrono: unmaintained
     "RUSTSEC-2025-0141", # bincode: unmaintained
     "RUSTSEC-2024-0436", # paste: unmaintained
-    "RUSTSEC-2026-0192", # ttf-parser: unmaintained（winit/eframe 経由、修正版なし）
-    # standalone crate は zbus 6 に統合されたが、eframe の最新版でも
-    # accesskit_unix / atspi が zbus 5 系を要求するため、上流の移行待ち。
-    "RUSTSEC-2026-0370", # zvariant: unmaintained
-    "RUSTSEC-2026-0371", # zbus_names: unmaintained
-    "RUSTSEC-2026-0372", # zvariant_derive: unmaintained
-    # quick-xml の DoS 脆弱性。
-    # wayland-scanner / zbus_xml（eframe 経由の推移的依存）の最新版が
-    # まだ quick-xml ^0.39 を要求しているため、上流の更新待ち。
+    "RUSTSEC-2026-0192", # ttf-parser: unmaintained（PDF 組版の推移的依存）
+    # PDF 組版の citationberg 0.7 が quick-xml 0.38 を要求するため上流の更新待ち。
     "RUSTSEC-2026-0194", # quick-xml: 属性重複チェックの計算量DoS
     "RUSTSEC-2026-0195", # quick-xml: NsReader の無制限メモリ確保DoS
 ]
@@ -37,8 +30,6 @@ allow = [
     "CC0-1.0",
     "BSL-1.0",        # clipboard-win, error-code（Boost License）
     "MPL-2.0",        # option-ext（Mozilla Public License）
-    "OFL-1.1",        # epaint_default_fonts（SIL Open Font License）
-    "Ubuntu-font-1.0", # epaint_default_fonts（Ubuntu Font License）
 ]
 confidence-threshold = 0.8
 

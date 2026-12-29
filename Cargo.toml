@@ -6,7 +6,6 @@ members = [
     "crates/sepika-load", "crates/sepika-solver",
     "crates/sepika-design-jp", "crates/sepika-edit", "crates/sepika-job",
     "crates/sepika-app", "crates/sepika-pdf",
-    "crates/sepika-gui",
     "crates/sepika-desktop",
     "xtask",
 ]
@@ -25,10 +24,6 @@ approx      = "0.5"
 insta       = "1"
 arrow       = "60"
 parquet     = "60.2.0"
-egui        = "0.34"
-eframe      = "0.34"
-egui_extras = "0.34"
-egui_plot   = "0.35"
 bincode     = "1"
 i_overlay   = "8"
 anyhow      = "1"
