@@ -174,6 +174,15 @@ impl Controls<'_, '_> {
                     .child(self.button("部材情報", Action::Detail(false), false))
                     .child(self.button("閉じる", Action::Inspector, false)),
             );
+        if let Some(m) = selected {
+            panel = panel.child(
+                div()
+                    .px(px(6.))
+                    .py(px(5.))
+                    .text_size(px(12.))
+                    .child(s.project.section_summary(m)),
+            );
+        }
         if let Some(m) = selected.filter(|_| super::floor_checks::is_floor_selection(s)) {
             return panel.child(super::floor_checks::records(&s.project, m, c));
         }

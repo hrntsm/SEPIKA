@@ -74,6 +74,7 @@ impl EditCommand for SetGirderProfiles {
 
 /// 選択部材の所属階で同じ中央断面を使う主架構の寸法変更。入力を変えた場合は作り直す。
 pub struct StorySectionEdit {
+    pub target: SectionId,
     pub floor: String,
     pub members: HashSet<ElemId>,
     pub created: bool,
@@ -211,6 +212,7 @@ impl StorySectionEdit {
             }));
         }
         Ok(Self {
+            target,
             floor: floor.clone(),
             members,
             created,

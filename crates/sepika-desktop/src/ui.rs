@@ -301,7 +301,11 @@ impl Shell {
         cx.notify();
     }
     fn choose(&mut self, i: usize, mode: Selection, cx: &mut Context<Self>) {
-        if self.loading || self.editor.guard.is_some() || i >= self.state.project.members.len() {
+        if self.loading
+            || self.editor.tool == Some(Tool::Sections)
+            || self.editor.guard.is_some()
+            || i >= self.state.project.members.len()
+        {
             return;
         }
         self.state.hover = None;
@@ -484,6 +488,28 @@ impl Shell {
                 }
             };
             self.condition_change(action, cx);
+            return;
+        }
+        if self.editor.tool == Some(Tool::Sections)
+            && self.editor.guard.is_none()
+            && !matches!(
+                a,
+                Action::Submit
+                    | Action::Cancel
+                    | Action::Build(
+                        Build::Library(_) | Build::Clear | Build::Cancel | Build::Apply
+                    )
+            )
+        {
+            self.log("断面の入力を確定するか、Esc で元の作業に戻ってください".into());
+            cx.notify();
+            return;
+        }
+        if a == Action::Cancel
+            && self.editor.tool == Some(Tool::Sections)
+            && self.editor.guard.is_none()
+        {
+            self.run(Action::Build(Build::Cancel), cx);
             return;
         }
         if matches!(a, Action::Cancel)
@@ -1056,12 +1082,16 @@ impl Shell {
                             | Tool::Materials
                             | Tool::Levels
                             | Tool::Geometry
+                            | Tool::Sections
                             | Tool::ColumnBase
                     )
                 )
             {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     self.editor.input_changed();
+                    if self.editor.tool == Some(Tool::Sections) {
+                        self.command.clear();
+                    }
                     self.command
                         .extend(text.trim().chars().filter(|c| !c.is_control()).take(2048));
                     self.dirty = true;
@@ -1103,6 +1133,14 @@ impl Shell {
                 if !self.editor.edit_field(&mut self.command, "") {
                     self.command.pop();
                 }
+            }
+            "tab" if self.editor.tool == Some(Tool::Sections) => {
+                self.run(
+                    Action::Build(Build::Library(crate::editing::sections::Pick::Next(
+                        k.modifiers.shift,
+                    ))),
+                    cx,
+                );
             }
             "tab" if self.editor.tool == Some(Tool::Profile) => {
                 if !self.editor.edit_field(&mut self.command, " ") {
@@ -1167,6 +1205,12 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "geometry" | "拘束" | "通り芯" => Action::Build(Build::Begin(Tool::Geometry)),
         "grid" | "表入力" | "一括編集" => Action::Build(Build::Begin(Tool::Grid)),
         "copystory" | "階複製" => Action::Build(Build::Begin(Tool::Copy)),
+        "newsection" | "断面登録" => {
+            Action::Build(Build::Library(crate::editing::sections::Pick::Add))
+        }
+        "editsection" | "断面詳細" => {
+            Action::Build(Build::Library(crate::editing::sections::Pick::Change))
+        }
         "sections" | "断面リスト" => Action::Dock(Dock::Sections),
         "drawing" | "断面図" => Action::SectionView(true),
         "haunch" | "ハンチ" => Action::Build(Build::Begin(Tool::Profile)),
@@ -1298,6 +1342,7 @@ mod ratios;
 mod review;
 mod ribbon;
 mod schedule;
+mod section_figure;
 mod sidebars;
 mod sources;
 mod table;

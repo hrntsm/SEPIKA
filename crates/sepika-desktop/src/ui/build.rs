@@ -3,7 +3,9 @@ use crate::cad::{self, Mode};
 use crate::project::Coord;
 mod drawing;
 mod geometry;
+mod sections_panel;
 use crate::editing::layout;
+use crate::editing::sections;
 mod transform;
 use crate::editing::attributes::{self, Fields, Property};
 use crate::editing::{self, Draft, RegionId, Snap, Tool};
@@ -29,6 +31,7 @@ use sepika_app::{
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Command {
     Geometry(layout::Pick),
+    Library(sections::Pick),
     KeepEnd(usize, Option<bool>),
     Cad(&'static str),
     SnapMode(Mode),
@@ -106,6 +109,8 @@ pub(super) struct Editor {
     pub hover_mode: Option<Mode>,
     transform: editing::transform::Form,
     geometry: layout::Form,
+    library: Option<sections::Form>,
+    suspended: Option<(Box<Editor>, String)>,
     keep_end: [Option<bool>; 2],
     pub handle_drag: Option<(View, [f32; 2])>,
     plane_points: Option<Vec<Coord>>,
@@ -138,6 +143,12 @@ impl Editor {
         form.input
     }
     pub(super) fn edit_field(&mut self, command: &mut String, key: &str) -> bool {
+        if let Some(f) = &mut self.library {
+            if std::mem::take(&mut f.replace) && !key.is_empty() {
+                command.clear();
+            }
+            return false;
+        }
         let Some((index, replace)) = self.profile_field else {
             return false;
         };
@@ -168,6 +179,9 @@ impl Editor {
     }
     pub(super) fn reset_draft(&mut self) {
         self.geometry.failure.clear();
+        if let Some(f) = &mut self.library {
+            f.preview = None;
+        }
         self.transform.clear_points();
         self.handle_drag = None;
         self.transfer.details.clear();
@@ -637,6 +651,16 @@ impl Shell {
         use Command::*;
         ensure!(!self.loading, "ファイル操作中です");
         match action {
+            Library(pick) if self.editor.guard.is_none() => return self.section_action(pick),
+            Library(_) => bail!("確認中の操作を完了してください"),
+            Cancel if self.editor.guard.is_none() && self.editor.library.is_some() => {
+                return self.section_action(sections::Pick::Back);
+            }
+            Clear if self.editor.library.is_some() => {
+                self.editor.reset_draft();
+                self.command.clear();
+                return Ok("入力欄を消去しました".into());
+            }
             Geometry(pick) => {
                 self.editor.reset_draft();
                 self.editor
@@ -1100,6 +1124,9 @@ impl Shell {
             .editor
             .tool
             .ok_or_else(|| anyhow!("作業を選択してください"))?;
+        if t == Tool::Sections {
+            return self.submit_section();
+        }
         if t == Tool::New {
             let p = editing::frame(&self.command, self.editor.mode)?;
             if self.state.project.unsaved() {
@@ -1711,7 +1738,11 @@ impl Controls<'_, '_> {
             };
         }
         let t = e.tool.unwrap();
+        if let Some(f) = &e.library {
+            return box_.child(self.section_fields(f, input));
+        }
         let help = match t {
+            Tool::Sections => "符号、用途、形状を指定してください。",
             Tool::Edge => {
                 "平面形状、仕上げ、積載（大梁用・地震用）、先端を順に入力します。床板の自重は選択断面から自動計算します。"
             }
@@ -2439,6 +2470,11 @@ impl Controls<'_, '_> {
             };
             box_ = box_
                 .child(bold(sec.display_name()))
+                .when(sec.frame_use != Some(FrameSectionUse::Wall), |b| {
+                    b.child(
+                        btn("規格寸法・詳細編集", Library(sections::Pick::Change), false).w_full(),
+                    )
+                })
                 .child(tip(&scope))
                 .child(tip(labels))
                 .child(tip(input))
@@ -2555,6 +2591,13 @@ impl Controls<'_, '_> {
             && !(matches!(t, Tool::Slab | Tool::Wall) && e.mode != 0)
         {
             box_ = box_.child(bold("断面・符号").mt(px(7.)).mb(px(5.)));
+            if u != FrameSectionUse::Wall && e.draft.ops.is_empty() {
+                box_ = box_.child(
+                    btn("＋ 断面を登録", Library(sections::Pick::Add), false)
+                        .w_full()
+                        .mb(px(5.)),
+                );
+            }
             if !(matches!(t, Tool::Slab | Tool::Wall | Tool::Edge)
                 || t == Tool::Post && e.frame_post)
             {

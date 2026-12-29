@@ -23,6 +23,7 @@ pub mod levels;
 pub mod loads;
 pub mod materials;
 pub mod profile;
+pub mod sections;
 pub mod splice;
 pub mod transform;
 pub mod wall;
@@ -62,6 +63,7 @@ pub enum Tool {
     Move,
     Transform(transform::Kind),
     Geometry,
+    Sections,
     Copy,
     Grid,
 }
@@ -104,6 +106,7 @@ impl Tool {
             Self::New => "架構作成",
             Self::Move => "節点移動",
             Self::Transform(k) => k.name(),
+            Self::Sections => "断面登録・詳細編集",
             Self::Geometry => "通り芯・作図拘束",
             Self::Copy => "階複製",
             Self::Grid => "表入力",
