@@ -933,7 +933,7 @@ fn slab_bar_form(
             ui.selectable_value(&mut span_basis, basis, basis.label());
         }
     });
-    ui.label("採用スパンで短手を決定（同寸法はX）。RC規準は内法、梁芯間は略算です。");
+    ui.label("選択したスパンで短手を決めます。同寸法の場合はXが短手です。");
     egui::ComboBox::from_id_salt("all")
         .selected_text("全箇所に指定")
         .show_ui(ui, |ui| {
