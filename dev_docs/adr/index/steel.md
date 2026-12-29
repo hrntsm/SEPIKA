@@ -31,7 +31,7 @@
 | [0211](../0211-derive-girder-bracing-positions-from-secondary-beams.md) | 鋼大梁の横補剛の候補位置を小梁の取付きから求める | — |
 | [0210](../0210-steel-beam-code-lateral-buckling-factor.md) | 鋼梁の横座屈修正係数は補剛区間ごとに規準式で算定する | [0282](../0282-steel-frame-checks.md) |
 | [0196](../0196-steel-column-lateral-buckling-default-c.md) | H形鋼柱の横座屈修正係数が求まらない場合は C=1.0 で算定する | — |
-| [0148](../0148-steel-calculation-sources.md) | S造の算定根拠と座屈長さの既定値・RC増分解析のせん断到達点。SRC・CFT 固有の算定と 0357 の初期弾性解析用 As を除く | [0183](../0183-remove-src-cft.md)・[0357](../0357-steel-elastic-shear-area.md) |
+| [0148](../0148-steel-calculation-sources.md) | S造の算定根拠と座屈長さの既定値・RC増分解析のせん断到達点。SRC・CFT 固有の算定と 0357 の初期弾性解析用 As を除く | [0183](../0183-remove-src-cft.md)、[0357](../0357-steel-elastic-shear-area.md) |
 | [0115](../0115-h-column-weak-axis-combined-stress.md) | 実寸不明のH形鋼柱では弱軸せん断と軸曲げの組合せを未算定とする | [0318](../0318-steel-shear-combination.md) |
 | [0114](../0114-steel-buckling-length-defaults.md) | S部材の直接指定優先と梁・ブレースの既定値。時刻歴の断面検定を除く | [0180](../0180-remove-time-history-section-checks.md)、[0282](../0282-steel-frame-checks.md) |
 | [0112](../0112-flat-bar-shear-unresolved.md) | 平鋼の柱・大梁のせん断に検定不能を適用する | — |
