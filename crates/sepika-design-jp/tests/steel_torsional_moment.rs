@@ -96,9 +96,34 @@ fn assert_skipped(outcome: &CheckOutcome, expected: &str) {
 
 #[test]
 fn analysis_torque_reaches_all_three_public_design_positions() {
-    for mx_nmm in [-100e6_f64, 0.0, 100e6] {
-        let model = pipe_column(mx_nmm);
+    let min_torque_nmm = 4.547_473_508_864_641e-13;
+    let max_torque_nmm = 2.328_306_436_538_696_3e-10;
+    for (mx_nmm, fx_n, excluded) in [
+        (-100e6_f64, 0., true),
+        (0., 0., false),
+        (100e6, 0., true),
+        (-min_torque_nmm, 0., true),
+        (max_torque_nmm, 0., true),
+        (0., 2., false),
+        (max_torque_nmm, 1., true),
+        (max_torque_nmm, 2., false),
+    ] {
+        let mut model = pipe_column(mx_nmm);
+        let moment_y_nmm = if fx_n == 0. { 0. } else { 500. };
+        model.load_cases[0].nodal[0].values[0] = fx_n;
+        model.load_cases[0].nodal[0].values[4] = moment_y_nmm;
         let solved = linear_static_once(&model, LoadCaseId(0)).unwrap();
+        let reaction = solved
+            .support_reactions
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == NodeId(0))
+            .unwrap()
+            .1;
+        assert!((reaction[5] + mx_nmm).abs() <= mx_nmm.abs() * 1e-14);
+        assert!((reaction[4] + moment_y_nmm + fx_n * 3000.).abs() <= 1e-9);
         let (_, forces) = solved
             .member_forces
             .iter()
@@ -107,8 +132,14 @@ fn analysis_torque_reaches_all_three_public_design_positions() {
         for position in POSITIONS {
             let (_, [n, qy, qz, mx, my, mz]) =
                 forces.at.iter().find(|(pos, _)| *pos == position).unwrap();
-            assert!((mx.abs() - mx_nmm.abs()).abs() <= 1e-6);
-            assert_eq!([*n, *qy, *qz, *my, *mz], [0.0; 5]);
+            assert!((*mx - mx_nmm).abs() <= mx_nmm.abs() * 1e-14);
+            if fx_n == 0. {
+                assert_eq!([*n, *qy, *qz, *my, *mz], [0.; 5]);
+            } else {
+                assert_eq!([*n, *qz, *my], [0.; 3]);
+                assert!((*qy + fx_n).abs() <= 1e-12);
+                assert!((*mz - moment_y_nmm - fx_n * 3000. * (1. - position)).abs() <= 1e-9);
+            }
         }
         let report = run_member_design_checks(
             &model,
@@ -126,15 +157,54 @@ fn analysis_torque_reaches_all_three_public_design_positions() {
             if result.basis.contains("9.6") && result.ok()));
         for ((elem, pos, outcome), position) in stresses.iter().zip(POSITIONS) {
             assert_eq!((*elem, *pos), (COLUMN, position));
-            if mx_nmm == 0.0 {
+            if excluded {
+                assert_skipped(outcome, EXCLUDED);
+            } else if fx_n != 0. {
+                assert!(matches!(outcome, CheckOutcome::Skipped { reason }
+                    if reason.contains("式(5.24)の同一点") && !reason.contains("Mx")));
+            } else {
                 let CheckOutcome::Checked(result) = outcome else {
                     panic!("{outcome:?}");
                 };
                 assert_eq!(result.ratio(), 0.0);
                 assert!(result.ok());
-            } else {
-                assert_skipped(outcome, EXCLUDED);
             }
+        }
+    }
+}
+
+#[test]
+fn steel_bending_ratio_is_retained_with_tiny_torque_and_exactly_zero_shear() {
+    use sepika_element::frame::beam::MemberForces;
+
+    // 片持ち柱の先端偶力は各断面で一定。Z = π(100⁴−90⁴)/400 mm³、短期許容曲げ応力度は235 N/mm²。
+    for torque_nmm in [0., 2.328_306_436_538_696_3e-10] {
+        let mut model = pipe_column(torque_nmm);
+        model.load_cases[0].nodal[0].values[4] = 6000.;
+        let at = POSITIONS
+            .map(|xi| (xi, [0., 0., 0., torque_nmm, 0., 6000.]))
+            .to_vec();
+        let report = run_member_design_checks(
+            &model,
+            &[(COLUMN, MemberForces { at })],
+            &[],
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (_, stresses) = report.member_checks.split_last().unwrap();
+        assert_eq!(stresses.len(), POSITIONS.len());
+        for ((id, xi, outcome), position) in stresses.iter().zip(POSITIONS) {
+            assert_eq!((*id, *xi), (COLUMN, position));
+            let CheckOutcome::Checked(result) = outcome else {
+                panic!("{outcome:?}");
+            };
+            assert!(
+                (result.ratio() - 9.452_818_754_104_641e-5).abs() < 1e-14,
+                "{result:?}"
+            );
         }
     }
 }
