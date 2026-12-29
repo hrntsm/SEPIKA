@@ -1020,17 +1020,7 @@ pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
             .ok_or_else(|| anyhow!("柱・大梁・ブレースのいずれかを選んでください"))?;
         let plan = StorySectionEdit::plan(s.project.model(), id, new_shape.clone())
             .map_err(anyhow::Error::msg)?;
-        for m in &s.project.members {
-            if let Some(SupportMemberId::Primary(id)) = m.support
-                && plan.members.contains(&id)
-            {
-                d.lines.push(m.actual.clone());
-            }
-        }
-        ensure!(
-            d.lines.len() == plan.members.len(),
-            "変更対象の全てを図面で確認できません"
-        );
+        d.mark_section_targets(&s.project, sec.id, Some(&plan))?;
         d.text = format!(
             "{} の {}　{} 本のみ　{} → {}　{}",
             plan.floor,
@@ -1045,13 +1035,10 @@ pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
             }
         );
         d.ops.push(Box::new(plan.command));
+        d.preview_section(&s.project, plan.target)?;
         return Ok(d);
     }
-    for m in &s.project.members {
-        if m.sections.contains(&Some(sec.id)) {
-            d.lines.push(m.actual.clone());
-        }
-    }
+    d.mark_section_targets(&s.project, sec.id, None)?;
     d.text = format!(
         "{}　{} → {}　共有 {} 件",
         sec.display_name(),
@@ -1064,6 +1051,7 @@ pub fn resize(s: &State, input: &str, story_only: bool) -> Result<Draft> {
         new_shape,
         frame_use: sec.frame_use,
     }));
+    d.preview_section(&s.project, sec.id)?;
     Ok(d)
 }
 

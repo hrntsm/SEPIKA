@@ -2,6 +2,35 @@
 
 use super::*;
 use sepika_core::ids::*;
+use sepika_core::model::Section;
+use sepika_core::section_shape::SectionShape;
+
+fn validate_shape_input(shape: &SectionShape) -> Result<(), String> {
+    shape.validate_wall_bars()?;
+    shape.validate_corner_radius_input()?;
+    shape.validate_rebar().map_err(|e| e.to_string())
+}
+
+fn refresh_section_materials(model: &Model, candidate: &mut Section) -> Result<(), String> {
+    model.material_plan.refresh(candidate)?;
+    super::plan::validate_material_change(model, candidate)?;
+    model.validate_section_update(candidate)
+}
+
+fn register_section(model: &mut Model, mut section: Section) -> Box<dyn EditCommand> {
+    if let Err(reason) = sepika_core::model::validate_section_geometry(&section)
+        .and_then(|_| section.registered_use())
+    {
+        return Box::new(RejectedEdit(reason));
+    }
+    if sepika_core::model::section_key_taken(&model.sections, section.key(), None) {
+        return Box::new(Noop);
+    }
+    let id = SectionId(model.sections.len() as u32);
+    section.id = id;
+    model.sections.push(section);
+    Box::new(DeleteSection { id })
+}
 
 /// 断面プロパティ変更（名称・A・Iy・Iz・J 等）。
 pub struct SetSectionField {
@@ -102,12 +131,7 @@ impl EditCommand for SetSectionName {
         let mut candidate = model.sections[idx].clone();
         candidate.name = self.name.clone();
         candidate.floor = self.floor.clone();
-        if let Err(e) = model
-            .material_plan
-            .refresh(&mut candidate)
-            .and_then(|_| super::plan::validate_material_change(model, &candidate))
-            .and_then(|_| model.validate_section_update(&candidate))
-        {
+        if let Err(e) = refresh_section_materials(model, &mut candidate) {
             return Box::new(RejectedEdit(e));
         }
         let old = std::mem::replace(&mut model.sections[idx], candidate);
@@ -138,11 +162,7 @@ impl EditCommand for AddSectionShape {
                 self.new_id.0
             )));
         }
-        if let Err(reason) = self
-            .shape
-            .validate_wall_bars()
-            .and_then(|()| self.shape.validate_corner_radius_input())
-        {
+        if let Err(reason) = validate_shape_input(&self.shape) {
             return Box::new(crate::RejectedEdit(reason));
         }
         let mut candidate = match if self.shape.has_unequal_box_thickness() {
@@ -153,23 +173,9 @@ impl EditCommand for AddSectionShape {
             Ok(candidate) => candidate,
             Err(reason) => return Box::new(crate::RejectedEdit(reason)),
         };
-        if let Err(reason) = sepika_core::model::validate_section_geometry(&candidate) {
-            return Box::new(RejectedEdit(reason));
-        }
         candidate.frame_use = self.frame_use;
-        if let Err(reason) = candidate.registered_use() {
-            return Box::new(crate::RejectedEdit(reason));
-        }
-        if sepika_core::model::section_key_taken(
-            &model.sections,
-            (self.name.as_str(), self.floor.as_deref()),
-            None,
-        ) {
-            return Box::new(Noop);
-        }
         candidate.floor = self.floor.clone();
-        model.sections.push(candidate);
-        Box::new(DeleteSection { id: self.new_id })
+        register_section(model, candidate)
     }
 
     fn label(&self) -> &str {
@@ -225,11 +231,7 @@ impl EditCommand for SetSectionSurfaceRadius {
 
 impl EditCommand for EditSectionShape {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        if let Err(reason) = self
-            .new_shape
-            .validate_wall_bars()
-            .and_then(|()| self.new_shape.validate_corner_radius_input())
-        {
+        if let Err(reason) = validate_shape_input(&self.new_shape) {
             return Box::new(crate::RejectedEdit(reason));
         }
         let idx = self.section.index();
@@ -242,9 +244,7 @@ impl EditCommand for EditSectionShape {
             ..model.sections[idx].clone()
         };
         if let Err(reason) = sepika_core::model::validate_section_geometry(&candidate)
-            .and_then(|_| model.material_plan.refresh(&mut candidate))
-            .and_then(|_| super::plan::validate_material_change(model, &candidate))
-            .and_then(|_| model.validate_section_update(&candidate))
+            .and_then(|_| refresh_section_materials(model, &mut candidate))
         {
             return Box::new(crate::RejectedEdit(reason));
         }
@@ -362,27 +362,11 @@ pub struct AddCatalogSection {
 impl EditCommand for AddCatalogSection {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         if let Some(shape) = &self.section.shape {
-            if let Err(reason) = shape
-                .validate_wall_bars()
-                .and_then(|()| shape.validate_corner_radius_input())
-            {
+            if let Err(reason) = validate_shape_input(shape) {
                 return Box::new(crate::RejectedEdit(reason));
             }
         }
-        if let Err(reason) = sepika_core::model::validate_section_geometry(&self.section) {
-            return Box::new(RejectedEdit(reason));
-        }
-        let mut sec = self.section.clone();
-        if let Err(reason) = sec.registered_use() {
-            return Box::new(crate::RejectedEdit(reason));
-        }
-        if sepika_core::model::section_key_taken(&model.sections, sec.key(), None) {
-            return Box::new(Noop);
-        }
-        let new_id = SectionId(model.sections.len() as u32);
-        sec.id = new_id;
-        model.sections.push(sec);
-        Box::new(DeleteSection { id: new_id })
+        register_section(model, self.section.clone())
     }
 
     fn label(&self) -> &str {
@@ -412,7 +396,7 @@ impl EditCommand for EditCatalogSection {
             ));
         }
         if let Some(shape) = &next.shape {
-            if let Err(reason) = shape.validate_corner_radius_input() {
+            if let Err(reason) = validate_shape_input(shape) {
                 return Box::new(RejectedEdit(reason));
             }
         }
@@ -426,9 +410,7 @@ impl EditCommand for EditCatalogSection {
             next.panel_thickness = old.panel_thickness;
         }
         if let Err(reason) = sepika_core::model::validate_section_geometry(&next)
-            .and_then(|_| model.material_plan.refresh(&mut next))
-            .and_then(|_| super::plan::validate_material_change(model, &next))
-            .and_then(|_| model.validate_section_update(&next))
+            .and_then(|_| refresh_section_materials(model, &mut next))
         {
             return Box::new(RejectedEdit(reason));
         }
@@ -761,6 +743,52 @@ mod section_edit_tests {
     use super::*;
     use sepika_core::model::FrameSectionUse;
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize, SectionShape};
+
+    #[test]
+    fn 画面を通さない登録と更新でも断面内に収まらない主筋を拒否する() {
+        let id = SectionId(0);
+        let mut model = Model::default();
+        let usage = Some(FrameSectionUse::Girder);
+        let invalid = SectionShape::RcBeamRect {
+            b: 200.,
+            d: 600.,
+            rebar: RcBeamRebar {
+                main_dia: RebarSize::DiameterMm(25.),
+                top: vec![20],
+                bottom: vec![4],
+                cover: 40.,
+                stirrup: BeamStirrup {
+                    dia: RebarSize::DiameterMm(13.),
+                    pitch: 100.,
+                    legs: 2,
+                },
+            },
+        };
+        let add = AddSectionShape {
+            new_id: id,
+            shape: invalid.clone(),
+            name: "G1".into(),
+            frame_use: usage,
+            floor: None,
+        };
+        assert!(add.apply(&mut model).rejection().is_some());
+        assert!(model.sections.is_empty());
+        let mut valid = invalid.clone();
+        if let SectionShape::RcBeamRect { b, rebar, .. } = &mut valid {
+            *b = 500.;
+            rebar.top = vec![4];
+        }
+        let mut original = valid.to_section(id, "G1".into());
+        original.frame_use = usage;
+        model.sections.push(original.clone());
+        let edit = EditSectionShape {
+            section: id,
+            new_shape: invalid,
+            frame_use: usage,
+        };
+        assert!(edit.apply(&mut model).rejection().is_some());
+        assert_eq!(model.section(id), Some(&original));
+    }
 
     #[test]
     fn 配筋変更は直接指定した断面性能と仕口パネル板厚を維持して取り消せる() {

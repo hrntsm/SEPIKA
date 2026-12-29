@@ -53,6 +53,47 @@ pub struct Form {
     pub replace: bool,
     pub preview: Option<Section>,
 }
+impl Draft {
+    pub(super) fn mark_section_targets(
+        &mut self,
+        p: &Project,
+        source: SectionId,
+        story: Option<&StorySectionEdit>,
+    ) -> Result<Vec<usize>> {
+        let mut affected = Vec::new();
+        for (i, m) in p.members.iter().enumerate() {
+            let included = match story {
+                Some(plan) => {
+                    matches!(m.support,Some(SupportMemberId::Primary(e)) if plan.members.contains(&e))
+                }
+                None => m.sections.contains(&Some(source)),
+            };
+            if included {
+                affected.push(i);
+                self.lines.push(m.actual.clone());
+            }
+        }
+        ensure!(
+            story.is_none_or(|plan| affected.len() == plan.members.len()),
+            "変更対象の全てを図面で確認できません"
+        );
+        Ok(affected)
+    }
+
+    pub(super) fn preview_section(&mut self, p: &Project, id: SectionId) -> Result<Section> {
+        let preview = p
+            .session
+            .preview_section_edits(std::mem::take(&mut self.ops))
+            .map_err(anyhow::Error::msg)?;
+        self.ops = preview.ops;
+        preview
+            .model
+            .section(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("断面を登録できません。形状と用途を確認してください"))
+    }
+}
+
 impl Form {
     pub fn new(s: &State, usage: Option<FrameSectionUse>) -> Self {
         let usage_type = usage.unwrap_or(FrameSectionUse::Girder);
@@ -288,35 +329,15 @@ impl Form {
                     story_resize_member(s).ok_or_else(|| anyhow!("所属階を確認してください"))?;
                 let plan = StorySectionEdit::separate(m, member).map_err(anyhow::Error::msg)?;
                 target = plan.target;
-                for (index, a) in s.project.members.iter().enumerate() {
-                    if matches!(a.support,Some(SupportMemberId::Primary(e)) if plan.members.contains(&e))
-                    {
-                        self.affected.push(index);
-                    }
-                }
-                ensure!(
-                    self.affected.len() == plan.members.len(),
-                    "変更対象を図上で確認できません"
-                );
+                self.affected = d.mark_section_targets(&s.project, src, Some(&plan))?;
                 label = format!("{} のみ", plan.floor);
                 if plan.created {
                     d.ops.push(Box::new(plan.command));
                 }
             } else {
-                self.affected.extend(
-                    s.project
-                        .members
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, a)| a.sections.contains(&Some(src)).then_some(i)),
-                );
+                self.affected = d.mark_section_targets(&s.project, src, None)?;
                 label.push_str("共有先すべて");
             }
-            d.lines.extend(
-                self.affected
-                    .iter()
-                    .map(|&i| s.project.members[i].actual.clone()),
-            );
             id = target;
             if let Some(i) = self.selected {
                 d.select.push(s.project.members[i].key.clone());
@@ -387,10 +408,7 @@ impl Form {
                 }));
             }
         }
-        let after = d.preview(&s.project)?;
-        let section = after
-            .section(id)
-            .ok_or_else(|| anyhow!("断面を登録できません。形状と用途を確認してください"))?;
+        let section = d.preview_section(&s.project, id)?;
         if let Some(src) = self.source {
             let old = m.section(src).unwrap();
             if old.panel_thickness.is_some() && section.panel_thickness.is_none() {
@@ -408,17 +426,13 @@ impl Form {
                 "断面性能と形状に変更がありません"
             );
         }
-        after.validate_section_uses().map_err(|e| anyhow!("{e}"))?;
-        after
-            .validate_frame_connections()
-            .map_err(anyhow::Error::msg)?;
         d.text = format!(
             "{}　{}　{}",
             self.usage.label(),
             section.display_name(),
             label
         );
-        self.preview = Some(section.clone());
+        self.preview = Some(section);
         Ok(d)
     }
 }

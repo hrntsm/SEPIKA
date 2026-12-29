@@ -225,3 +225,26 @@ fn 不正な板厚や半径と過大な主筋本数は登録前に拒否する()
         assert!(f.preview.is_none());
     }
 }
+
+#[test]
+fn 簡易寸法変更と詳細編集で階別と共有の対象と確定結果が一致する() {
+    for story in [true, false] {
+        let mut simple = third();
+        let mut detailed = third();
+        let mut f = Form::change(&detailed).unwrap();
+        f.story_only = story;
+        let draft = f.prepare(&detailed, "600").unwrap();
+        let quick = resize(&simple, "600,200,10,16,13", story).unwrap();
+        assert_eq!(quick.lines, draft.lines);
+        assert_eq!(quick.select, draft.select);
+        simple.project.commit(quick.ops, "簡易").unwrap();
+        detailed.project.commit(draft.ops, "詳細").unwrap();
+        assert_eq!(
+            simple.project.model().sections,
+            detailed.project.model().sections
+        );
+        for (a, b) in simple.project.members.iter().zip(&detailed.project.members) {
+            assert_eq!(a.sections, b.sections);
+        }
+    }
+}
