@@ -144,7 +144,7 @@ pub fn to_section(entry: &CatalogEntry, id: SectionId) -> Section {
 /// `entry.name` の寸法表記から `SectionShape` をベストエフォートで復元する。
 ///
 /// 半径は名称でなくカタログの専用列から設定する。
-/// フラットバーとパース失敗時は `None`。
+/// パース失敗時は `None`。
 fn parse_shape_from_name(shape: CatalogShape, name: &str) -> Option<SectionShape> {
     match shape {
         CatalogShape::H => {
@@ -183,7 +183,12 @@ fn parse_shape_from_name(shape: CatalogShape, name: &str) -> Option<SectionShape
                 thick: dims[1],
             })
         }
-        CatalogShape::Flat => None,
+        CatalogShape::Flat => {
+            let [thick, width] = parse_dims_after_prefix(&name.replace(',', "."), "FL ")?
+                .try_into()
+                .ok()?;
+            Some(SectionShape::SteelFlatBar { width, thick })
+        }
     }
 }
 
@@ -332,6 +337,21 @@ mod tests {
     }
 
     #[test]
+    fn 全規格の実形状と表値を同時に保持する() {
+        for entry in entries() {
+            let s = to_section(entry, SectionId(0));
+            assert!(s.shape.is_some(), "{}", entry.name);
+            assert_eq!(
+                (s.area, s.iy, s.iz, s.as_y, s.as_z, s.j),
+                (entry.area, entry.iy, entry.iz, entry.as_y, entry.as_z, entry.j)
+            );
+            if let Some(SectionShape::SteelFlatBar { width, thick }) = s.shape {
+                assert_eq!((width, thick), (entry.width, entry.depth));
+            }
+        }
+    }
+
+    #[test]
     fn test_parse_shape_from_name_cases() {
         let cases: [(CatalogShape, &str, Option<SectionShape>); 5] = [
             (
@@ -375,7 +395,14 @@ mod tests {
                     thick: 19.0,
                 }),
             ),
-            (CatalogShape::Flat, "FL 12x100", None),
+            (
+                CatalogShape::Flat,
+                "FL 4,5x25",
+                Some(SectionShape::SteelFlatBar {
+                    width: 25.,
+                    thick: 4.5,
+                }),
+            ),
         ];
         for (shape, name, expected) in cases {
             assert_eq!(parse_shape_from_name(shape, name), expected, "{name}");

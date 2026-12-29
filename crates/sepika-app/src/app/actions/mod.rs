@@ -161,6 +161,20 @@ impl App {
         })
     }
 
+    /// 階別断面の作成を含め、変更後の用途と接続条件を一括で検査する。
+    pub fn preview_section_edits(
+        &self,
+        ops: Vec<Box<dyn sepika_edit::EditCommand>>,
+    ) -> Result<EditPreview, String> {
+        let preview = self.preview_edits_preserving_assignments(ops)?;
+        preview
+            .model
+            .validate_section_uses()
+            .map_err(|e| e.to_string())?;
+        preview.model.validate_frame_connections()?;
+        Ok(preview)
+    }
+
     /// 表入力では全行の参照と、節点移動後の局所座標も検査する。
     pub fn preview_table_edits(
         &self,

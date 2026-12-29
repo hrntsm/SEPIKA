@@ -45,7 +45,19 @@ pub(super) fn contents(
                 .bg(rgb(c.rail))
                 .children(cells(headings.map(String::from).to_vec()))
                 .when(dock == Dock::Sections, |d| {
-                    d.child(
+                    d.child(schedule::control(
+                        &entity,
+                        "＋ 断面登録",
+                        Action::Build(Build::Library(crate::editing::sections::Pick::Add)),
+                        c,
+                    ))
+                    .child(schedule::control(
+                        &entity,
+                        "詳細編集",
+                        Action::Build(Build::Library(crate::editing::sections::Pick::Change)),
+                        c,
+                    ))
+                    .child(
                         schedule::control(&entity, "図面形式", Action::SectionView(true), c)
                             .w(px(80.)),
                     )

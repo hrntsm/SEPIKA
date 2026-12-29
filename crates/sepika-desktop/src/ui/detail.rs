@@ -200,7 +200,7 @@ impl Controls<'_, '_> {
         let left = w - f.inspector;
         let width = f.inspector - MARGIN * 2.;
         let height = f.bottom - f.top;
-        let step = ((height - 134.) / 3.).max(if s.show_envelope() { 112. } else { 49. });
+        let step = ((height - 230.) / 3.).max(if s.show_envelope() { 112. } else { 49. });
         let mut panel = at(left, f.top, f.inspector, height)
             .id("member-detail")
             .overflow_y_scroll()
@@ -409,12 +409,15 @@ impl Controls<'_, '_> {
                 .child("図上で読取り　Alt でスナップ解除")
                 .child("j端"),
         );
+        panel = panel.child(
+            at(10., 132. + step * 3., f.inspector - 20., 96.).child(project.section_summary(m)),
+        );
         if s.show_envelope()
             && let Ok(ids) = &preview.single.signed_short
         {
             let mut key = at(
                 10.,
-                132. + step * 3.,
+                228. + step * 3.,
                 f.inspector - 20.,
                 ids.len() as f32 * 22.,
             )

@@ -18,46 +18,7 @@ pub(super) fn control(entity: &Entity<Shell>, label: &str, action: Action, c: Co
         })
 }
 
-#[derive(Clone, Copy)]
-struct Cut {
-    width_mm: f64,
-    depth_mm: f64,
-    web_mm: f64,
-    flange_mm: f64,
-    h_section: bool,
-}
-impl Cut {
-    fn new(shape: &SectionShape) -> Option<Self> {
-        let (width_mm, depth_mm, web_mm, flange_mm, h_section) = match *shape {
-            SectionShape::SteelH {
-                height,
-                width,
-                web_thick,
-                flange_thick,
-                ..
-            } => (width, height, web_thick, flange_thick, true),
-            SectionShape::SteelBox {
-                height,
-                width,
-                thick,
-                horizontal_thick,
-                ..
-            } => (width, height, thick, horizontal_thick, false),
-            SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
-                (b, d, 0., 0., false)
-            }
-            _ => return None,
-        };
-        Some(Self {
-            width_mm,
-            depth_mm,
-            web_mm,
-            flange_mm,
-            h_section,
-        })
-    }
-}
-
+use super::section_figure::Cut;
 use crate::editing::profile::levels;
 fn diagram(
     cuts: [Option<Cut>; 3],
@@ -73,6 +34,23 @@ fn diagram(
             let [x, y] = xy(bounds.origin);
             let w = f32::from(bounds.size.width) as f64;
             let h = f32::from(bounds.size.height) as f64;
+            let scale = cuts
+                .iter()
+                .flatten()
+                .map(|s| (w * 0.26 / s.width_mm).min(h * 0.51 / s.depth_mm))
+                .fold(f64::INFINITY, f64::min);
+            for (i, cut) in cuts.iter().enumerate() {
+                if let Some(cut) = cut {
+                    let mid = w * (i as f64 + 0.5) / 3.;
+                    cut.paint(
+                        window,
+                        [x as f64 + mid, y as f64 + h * 0.715],
+                        scale,
+                        c,
+                        ink,
+                    );
+                }
+            }
             let mut stroke = |a: f64, b: f64, u: f64, v: f64, thickness: f64, color: u32| {
                 let mut path = PathBuilder::stroke(px(thickness.max(1.) as f32));
                 path.move_to(point(px(x + a as f32), px(y + b as f32)));
@@ -81,32 +59,7 @@ fn diagram(
                     window.paint_path(path, rgb(color))
                 }
             };
-            let scale = cuts
-                .iter()
-                .flatten()
-                .map(|s| (w * 0.26 / s.width_mm).min(h * 0.51 / s.depth_mm))
-                .fold(f64::INFINITY, f64::min);
-            for (i, cut) in cuts.iter().enumerate() {
-                let Some(section) = cut else { continue };
-                let mid = w * (i as f64 + 0.5) / 3.;
-                let dx = section.width_mm * scale / 2.;
-                let dy = section.depth_mm * scale / 2.;
-                let t = (section.flange_mm * scale).max(1.);
-                let web = (section.web_mm * scale).max(1.);
-                let cy = h * 0.715;
-                for sign in [-1., 1.] {
-                    let y = cy + sign * (dy - t / 2.);
-                    stroke(mid - dx, y, mid + dx, y, t, ink);
-                    if !section.h_section {
-                        let x = mid + sign * (dx - web / 2.);
-                        stroke(x, cy - dy, x, cy + dy, web, ink);
-                    }
-                }
-                if section.h_section {
-                    stroke(mid, cy - dy, mid, cy + dy, web, ink)
-                }
-            }
-            let [Some(a), Some(center), Some(b)] = cuts else {
+            let [Some(a), Some(center), Some(b)] = &cuts else {
                 return;
             };
             if length_mm <= 0. {
@@ -177,7 +130,15 @@ pub(super) fn drawing(
     let mut bar = row()
         .h(px(29.))
         .bg(rgb(c.rail))
-        .child(button("一覧形式", Action::SectionView(false)));
+        .child(button("一覧形式", Action::SectionView(false)))
+        .child(button(
+            "＋ 断面登録",
+            Action::Build(Build::Library(crate::editing::sections::Pick::Add)),
+        ))
+        .child(button(
+            "詳細編集",
+            Action::Build(Build::Library(crate::editing::sections::Pick::Change)),
+        ));
     let Some(i) = s.selected else {
         return bar.child("部材を選択してください");
     };
@@ -251,7 +212,7 @@ pub(super) fn drawing(
     });
     let align = ends.map(|v| v.map_or(ProfileAlignment::Center, |e| rules[e.rule].alignment));
     for (j, label) in ["i 端", "中央", "j 端"].into_iter().enumerate() {
-        let mut action = Build::Begin(Tool::Resize);
+        let mut action = Build::Library(crate::editing::sections::Pick::Change);
         let description = if j == 1 {
             let clear_mm = length_mm - ends.iter().flatten().map(|e| e.extent_mm()).sum::<f64>();
             if ends == [None; 2] {
