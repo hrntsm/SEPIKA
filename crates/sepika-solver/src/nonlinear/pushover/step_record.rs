@@ -452,7 +452,7 @@ impl<'a> StepRecorder<'a> {
         self.confirmed_history
             .push(super::story_response::ConfirmedStepResponse {
                 run_id: self.run.run_id.clone(),
-                input_generation: None,
+                input_sha256: None,
                 direction: self.dir,
                 sign: self.run.sign,
                 step,
@@ -491,7 +491,7 @@ impl<'a> StepRecorder<'a> {
         step.rc_wall_faces = Some(faces);
         super::rc_wall_shear::RcWallShearStep {
             run_id: step.run_id.clone(),
-            input_generation: step.input_generation.clone(),
+            input_sha256: step.input_sha256,
             direction: step.direction,
             sign: step.sign,
             step: step.step,

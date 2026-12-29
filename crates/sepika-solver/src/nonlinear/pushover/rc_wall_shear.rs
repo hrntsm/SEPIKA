@@ -1,7 +1,5 @@
 use super::step_record::StepRecorder;
-use super::story_response::{
-    wall_cut_group, ConfirmedStepResponse, EvaluationPoint, EvaluationPurpose, StoryCut,
-};
+use super::story_response::{wall_cut_group, ConfirmedStepResponse, StoryCut};
 use super::{PushoverResult, PushoverSign, PushoverTermination};
 use crate::statics::analysis::SeismicDir;
 use sepika_core::ids::ElemId;
@@ -69,7 +67,7 @@ pub struct RcWallShearBreak {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RcWallShearStep {
     pub run_id: String,
-    pub input_generation: Option<Vec<u8>>,
+    pub input_sha256: Option<[u8; 32]>,
     pub direction: SeismicDir,
     pub sign: PushoverSign,
     pub step: u32,
@@ -424,26 +422,10 @@ impl PushoverResult {
         let row = rows
             .next()
             .ok_or("RC耐力壁の指定stepの照査履歴がありません")?;
-        let point = EvaluationPoint {
-            purpose: EvaluationPurpose::Ds,
-            run_id: row.run_id.clone(),
-            input_generation: row
-                .input_generation
-                .clone()
-                .ok_or("RC耐力壁の照査入力が未識別です")?,
-            direction: row.direction,
-            step,
-            selection_reason: "RC耐力壁のせん断照査".into(),
-            member_capacities_n: Vec::new(),
-            use_resisting_forces: false,
-            wall_failure_group_d: false,
-            through_bar_bond: false,
-            verified_story_capacity: false,
-        };
-        let confirmed = self.reference_response(point.direction, point.step)?;
+        let confirmed = self.reference_response(row.direction, row.step)?;
         if rows.next().is_some()
             || row.run_id != confirmed.run_id
-            || row.input_generation != confirmed.input_generation
+            || row.input_sha256 != confirmed.input_sha256
             || row.sign != confirmed.sign
             || !row.checks_unique()
         {
@@ -617,7 +599,7 @@ impl PushoverResult {
 impl RcWallShearStep {
     fn same_run(&self, other: &Self) -> bool {
         self.run_id == other.run_id
-            && self.input_generation == other.input_generation
+            && self.input_sha256 == other.input_sha256
             && self.direction == other.direction
             && self.sign == other.sign
     }
@@ -1347,11 +1329,11 @@ pub(super) mod tests {
                     .push('x')
             },
             |run, step| {
-                run.rc_wall_shear.as_mut().unwrap().checks[step].input_generation = Some(vec![2])
+                run.rc_wall_shear.as_mut().unwrap().checks[step].input_sha256 = Some([2; 32])
             },
             |run, _| {
                 for row in &mut run.rc_wall_shear.as_mut().unwrap().checks {
-                    row.input_generation = Some(vec![2]);
+                    row.input_sha256 = Some([2; 32]);
                 }
             },
             |run, _| {

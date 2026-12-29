@@ -6,6 +6,9 @@ use crate::transform::LocalFrame;
 pub struct FrameForceInterval {
     pub range_mm: [f64; 2],
     pub coefficients_n: [[f64; 3]; 3],
+    /// 区間始端の内側の Mz、My [N·mm]。
+    #[serde(default)]
+    pub start_moment_nmm: Option<[f64; 2]>,
 }
 
 /// 実材軸の範囲内における断面力の区分多項式。軸力も同じ切断面の符号規約を使う。
@@ -237,6 +240,7 @@ impl LoadedFrameSection {
             intervals.push(FrameForceInterval {
                 range_mm: [a, b],
                 coefficients_n,
+                start_moment_nmm: Some([start[5], start[4]]),
             });
             interval_starts.push(start);
         }

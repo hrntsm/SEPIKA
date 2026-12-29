@@ -16,6 +16,7 @@ rayon     = { workspace = true }
 smallvec  = { workspace = true }
 thiserror = { workspace = true }
 serde     = { workspace = true }
+sha2      = { workspace = true }
 
 [dev-dependencies]
 approx = { workspace = true }

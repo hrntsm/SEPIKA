@@ -34,6 +34,9 @@ pub struct EvaluationPoint {
     /// 壁破壊時までの確認耐力を非崩壊階を含む全地上階で比較する設計指定。
     #[serde(default)]
     pub verified_story_capacity: bool,
+    /// 方位・符号別にRC柱の割増しを省き、表全体の最大Dsを採る階（下から0始まり）。
+    #[serde(default)]
+    pub maximum_ds_layers: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -157,7 +160,7 @@ impl From<ConfirmedResponseError> for String {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ConfirmedStepResponse {
     pub run_id: String,
-    pub input_generation: Option<Vec<u8>>,
+    pub input_sha256: Option<[u8; 32]>,
     pub direction: SeismicDir,
     pub sign: PushoverSign,
     pub step: u32,
@@ -330,6 +333,11 @@ impl BalancedStoryCut<'_> {
             beta_u: beta,
         })
     }
+}
+
+pub(super) fn step_input_hash(input: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(input).into()
 }
 
 impl PushoverResult {
@@ -512,6 +520,7 @@ impl PushoverResult {
             wall_failure_group_d: false,
             through_bar_bond: false,
             verified_story_capacity: false,
+            maximum_ds_layers: Vec::new(),
         };
         self.reference_response(direction, step)?;
         Ok(point)
@@ -547,7 +556,7 @@ impl PushoverResult {
             Some("confirmed_step_duplicate")
         } else if record.run_id != run.run_id {
             Some("confirmed_run_mismatch")
-        } else if record.input_generation != run.input_generation {
+        } else if record.input_sha256 != run.input_generation.as_deref().map(step_input_hash) {
             Some("confirmed_generation_mismatch")
         } else if record.direction != direction || record.sign != run.sign {
             Some("confirmed_direction_mismatch")
@@ -1055,7 +1064,7 @@ mod tests {
                 .unwrap()
                 .push(ConfirmedStepResponse {
                     run_id: run_id.into(),
-                    input_generation: Some(vec![42]),
+                    input_sha256: Some(step_input_hash(&[42])),
                     direction: dir,
                     sign: PushoverSign::Positive,
                     step: step as u32,
@@ -1230,6 +1239,27 @@ mod tests {
         assert_ne!(b[0].beta_u, 0.56);
     }
     #[test]
+    fn 入力サイズは確定履歴の保存量に影響せず入力の差し替えを検出する() {
+        let mut po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]]);
+        let before = bincode::serialized_size(&po.confirmed_history).unwrap();
+        po.confirmed_history.as_mut().unwrap()[0].input_sha256 = None;
+        po.wall_run.as_mut().unwrap().input_generation = None;
+        po.identify_wall_input(vec![7; 1_000_000]);
+        assert_eq!(
+            bincode::serialized_size(&po.confirmed_history).unwrap(),
+            before
+        );
+        assert!(po.reference_response(SeismicDir::X, 0).is_ok());
+        po.wall_run
+            .as_mut()
+            .unwrap()
+            .input_generation
+            .as_mut()
+            .unwrap()[123] = 9;
+        assert!(po.reference_response(SeismicDir::X, 0).is_err());
+    }
+
+    #[test]
     fn 同stepでも異目的run世代方向の混合は拒否する() {
         let po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]]);
         let other = result("B", SeismicDir::X, vec![vec![cut(0, 120.0, 84.0)]]);
@@ -1274,7 +1304,7 @@ mod tests {
             let history = invalid.confirmed_history.as_mut().unwrap();
             match kind {
                 0 => history[0].run_id = "B".into(),
-                1 => history[0].input_generation = Some(vec![43]),
+                1 => history[0].input_sha256 = Some([43; 32]),
                 2 => history[0].direction = SeismicDir::Y,
                 3 => history.push(history[0].clone()),
                 _ => history.clear(),
