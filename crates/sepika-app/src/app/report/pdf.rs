@@ -74,6 +74,7 @@ pub(super) fn print_document<'a>(
                 .blocks
                 .iter()
                 .map(|block| match block {
+                    document::Block::Equation(terms) => Block::Equation { terms },
                     document::Block::Note(text) => Block::Note { text },
                     document::Block::Table(t) => Block::Table {
                         title: &t.title,

@@ -37,6 +37,9 @@ pub struct Chapter<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind")]
 pub enum Block<'a> {
+    Equation {
+        terms: &'a [String],
+    },
     Note {
         text: &'a str,
     },

@@ -7,9 +7,11 @@ use super::{
 use serde::Serialize;
 
 mod checks;
+mod floor;
 mod frames;
 mod holding;
 mod loads;
+mod overview;
 mod response;
 mod sections;
 mod stories;
@@ -19,6 +21,14 @@ pub(super) type Point = [f64; 2];
 #[derive(Clone, Copy, Serialize)]
 pub(super) enum Ink {
     Member,
+    Skeleton,
+    MomentMinus,
+    MomentPlus,
+    Good,
+    Caution,
+    Excess,
+    Unrated,
+    Slab,
     Positive,
     Negative,
     Displaced,
@@ -51,6 +61,8 @@ pub(super) struct Item {
     pub target: Option<String>,
     pub ink: Ink,
     pub point_mm: Option<Point>,
+    #[serde(skip)]
+    pub caption: Option<Caption>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -58,20 +70,24 @@ pub(super) struct Item {
 pub(super) enum HorizontalAxis {
     Number(&'static str),
     Drift(&'static str),
+    StoryDrift(&'static str),
     Force(&'static str),
 }
 
 impl HorizontalAxis {
     pub fn format(self, value: f64, number: fn(f64) -> String) -> String {
         match self {
-            Self::Drift(_) => display::drift(value),
+            Self::Drift(_) | Self::StoryDrift(_) => display::drift(value),
             Self::Number(_) | Self::Force(_) => number(value),
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Number(label) | Self::Drift(label) | Self::Force(label) => label,
+            Self::Number(label)
+            | Self::Drift(label)
+            | Self::StoryDrift(label)
+            | Self::Force(label) => label,
         }
     }
 }
@@ -146,12 +162,33 @@ pub(super) struct Figure {
     pub plot: Option<Plot>,
 }
 
+pub(super) struct Caption {
+    pub offset: Point,
+    pub lines: Vec<String>,
+}
+
 pub(super) enum Shape {
     Path(Vec<Point>, Ink, Option<usize>),
     Circle(Point, f64, Ink),
     Ordinate(Point, Point, Ink),
     Grid(usize, f64, String),
     Dimension(usize, f64, f64),
+}
+
+fn member_offset([a, b]: [Point; 2], xi: f64) -> Point {
+    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    let inward = if xi < 0.25 {
+        1.
+    } else if xi > 0.75 {
+        -1.
+    } else {
+        0.
+    };
+    if dx.abs() >= dy.abs() {
+        [dx.signum() * inward * 45., -34.]
+    } else {
+        [48., -dy.signum() * inward * 41.]
+    }
 }
 
 impl Figure {
@@ -238,8 +275,13 @@ impl Figure {
             detail,
             target,
             point_mm: p,
+            caption: None,
             ink,
         });
+    }
+
+    fn caption(&mut self, offset: Point, lines: Vec<String>) {
+        self.items.last_mut().unwrap().caption = Some(Caption { offset, lines });
     }
 
     fn path(&mut self, points: Vec<Point>, ink: Ink) {

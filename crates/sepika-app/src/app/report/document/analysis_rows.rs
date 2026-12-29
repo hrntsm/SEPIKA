@@ -76,6 +76,9 @@ impl Report<'_> {
             .source(Some(&a.source_id))
             .flag(!a.gaps.is_empty());
         }
+        for (i, a) in self.analysis.iter().enumerate() {
+            a.moment_view(c, &self.inputs[&a.snapshot_id].model, i + 1);
+        }
         let mut number = 0;
         for (i, a) in self.analysis.iter().enumerate() {
             let model = &self.inputs[&a.snapshot_id].model;

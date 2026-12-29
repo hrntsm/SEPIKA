@@ -33,6 +33,96 @@ fn segment<'a>(view: &'a Frame<'_>, id: ElemId, model: &Model) -> Option<&'a [Po
 }
 
 impl Analysis<'_> {
+    fn schematic(&self, c: &mut Chapter, model: &Model, view: &Frame<'_>, number: &mut usize) {
+        let mut f = Figure::new(
+            "forces-summary",
+            *number + 1,
+            c,
+            format!("応力図　{}　{}", view.name, self.label),
+            &self.snapshot_id,
+            "局所軸　Mz 曲げ（kNm）　Qy せん断・N 軸力（kN）　支点反力は全体軸（kN）　i → j",
+        );
+        f.sources.push(self.source_id.clone());
+        view.draw(&mut f, model, false);
+        for (id, m) in self.members {
+            let Some(elem) = model.element(*id) else {
+                continue;
+            };
+            let ends = if elem.kind == ElementKind::Wall && view.members.contains_key(id) {
+                sepika_core::model::wall_element_geometry(elem, model).map(|w| {
+                    [w.bottom_center, w.top_center]
+                        .map(|[x, y, z]| [view.horizontal[0] * x + view.horizontal[1] * y, z])
+                })
+            } else {
+                segment(view, *id, model).map(|p| [p[0], p[1]])
+            };
+            let Some([a, b]) = ends else { continue };
+            let axial = matches!(elem.kind, ElementKind::Brace | ElementKind::Damper);
+            for (k, &(xi, values)) in m.at.iter().enumerate() {
+                let mark = match xi {
+                    0. => "i",
+                    0.5 => "中",
+                    1. => "j",
+                    _ => continue,
+                };
+                let [n, qy, qz, mx, my, mz] = display::forces(&values);
+                let p = [a[0] + (b[0] - a[0]) * xi, a[1] + (b[1] - a[1]) * xi];
+                let target = self.sample_id(*id, k);
+                let name = format!("#{} {mark}", id.0);
+                let lines = if axial {
+                    vec![name.clone(), format!("N {n}")]
+                } else if xi == 0.5 {
+                    vec![name.clone(), format!("Mz {mz}"), format!("N {n}")]
+                } else {
+                    vec![name.clone(), format!("Mz {mz}"), format!("Qy {qy}")]
+                };
+                f.item(
+                    Some(p),
+                    Ink::Member,
+                    name,
+                    format!(
+                        "部材 #{}　ξ={xi}　N {n}　Qy {qy}　Qz {qz}　Mx {mx}　My {my}　Mz {mz}",
+                        id.0
+                    ),
+                    Some(target),
+                );
+                f.caption(member_offset([a, b], xi), lines);
+            }
+        }
+        if let Some(support) = &self.reactions {
+            for (id, forces) in &support.nodes {
+                let Some(&p) = view.nodes.get(id) else {
+                    continue;
+                };
+                let [x, y, z, ..] = display::forces(forces);
+                f.item(
+                    Some(p),
+                    Ink::Support,
+                    format!("支点 #{}", id.0),
+                    format!("Fx {x}　Fy {y}　Fz {z}"),
+                    Some(self.reaction_id(id.index())),
+                );
+                f.caption(
+                    [0., 32.],
+                    vec![format!("Fx {x}"), format!("Fy {y}"), format!("Fz {z}")],
+                );
+            }
+        }
+        if f.items.iter().any(|item| item.caption.is_some()) {
+            *number += 1;
+            c.add_figure(f);
+        }
+    }
+
+    fn sample_id(&self, id: ElemId, k: usize) -> String {
+        let member = self.member_id(id);
+        if k == 0 {
+            member
+        } else {
+            format!("{member}-{k}")
+        }
+    }
+
     pub(in crate::app::report) fn draw(
         &self,
         c: &mut Chapter,
@@ -91,6 +181,9 @@ impl Analysis<'_> {
             ] {
                 views.push(Frame::overview(model, dir, caption));
             }
+        }
+        for v in views.iter().filter(|v| !v.plan) {
+            self.schematic(c, model, v, number);
         }
         let mut placed = std::collections::HashSet::new();
         for view in &views {
@@ -237,12 +330,7 @@ impl Analysis<'_> {
                                 ink(v),
                             ));
                         }
-                        let member = self.member_id(id);
-                        let target = if k == 0 {
-                            member
-                        } else {
-                            format!("{member}-{k}")
-                        };
+                        let target = self.sample_id(id, k);
                         let shown = display::component(i, v);
                         f.item(
                             Some(p),

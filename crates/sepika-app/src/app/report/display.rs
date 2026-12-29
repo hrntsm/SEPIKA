@@ -92,6 +92,14 @@ pub(super) fn property(v: f64) -> String {
     fixed(v, places)
 }
 
+pub(super) fn secondary(target: sepika_design_jp::floor::BeamCheckTarget) -> String {
+    use sepika_design_jp::floor::BeamCheckTarget;
+    match target {
+        BeamCheckTarget::SecondaryBeam { member } => format!("小梁 #{}", member.0),
+        BeamCheckTarget::SecondaryPost { member } => format!("間柱 #{}", member.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

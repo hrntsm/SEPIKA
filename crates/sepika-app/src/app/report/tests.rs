@@ -232,6 +232,85 @@ fn 未実行でも一式が閉じて診断の文字列を表やリンクとし�
     assert!(files["data/diagnostics.json"].contains("a|b\\n<script>"));
 }
 
+fn three_story_frame() -> App {
+    use crate::geometry::{frame_model, BaseSupport, FrameSpec};
+    let mut app = App::default();
+    let mut model = frame_model(&FrameSpec {
+        story_names: ["1F", "2F", "3F", "RF"].map(String::from).into(),
+        x_spans: vec![6000.],
+        base_support: BaseSupport::Fixed,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut portal = crate::sample::portal_frame();
+    crate::app::tests::use_standard_two_axis_panel_columns(&mut portal, &[]);
+    let mut steel = portal.materials.remove(0);
+    steel.id = sepika_core::ids::MaterialId(model.materials.len() as u32);
+    for mut section in portal.sections {
+        section.material = Some(steel.id);
+        section.id = sepika_core::ids::SectionId(model.sections.len() as u32);
+        model.sections.push(section);
+    }
+    model.materials.push(steel);
+    for e in &mut model.elements {
+        let [a, b] = [e.nodes[0], e.nodes[1]].map(|id| model.nodes[id.index()].coord[2]);
+        e.section = Some(model.sections[1 + usize::from(a == b)].id);
+    }
+    assert!(app.load_model(model));
+    app.run_preparation();
+    app.sync_seismic_load_cases_action();
+    for dir in [SeismicDir::X, SeismicDir::Y] {
+        app.run_seismic(dir);
+        assert_eq!(app.core.scoped.last_error, None);
+    }
+    app
+}
+
+#[test]
+fn 三階建ては両方向とも屋上までの三層を順に描く() {
+    let app = three_story_frame();
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    for n in [1, 2] {
+        let svg = &files[&format!("figures/drift/drift-{n:03}.svg")];
+        let labels = ["1F-2F", "2F-3F", "3F-RF"];
+        for name in labels {
+            assert!(svg.contains(&format!(">{name}</text>")));
+        }
+        let points: Vec<_> = svg
+            .split("<circle ")
+            .skip(1)
+            .filter_map(|s| s.split_once("<title>")?.1.split_whitespace().next())
+            .collect();
+        assert_eq!(points, labels);
+    }
+}
+
+#[test]
+fn 層別分布は一定の目盛りで限度上と範囲外を区別して算式を組む() {
+    let app = portal();
+    let mut report = Report::collect(&app).unwrap();
+    report.drift[0].angle = Some(0.005);
+    let files = report.files().unwrap();
+    let svg = &files["figures/drift/drift-001.svg"];
+    for tick in ["0", "1/1000", "1/500", "3/1000", "1/250", "1/200"] {
+        assert!(svg.contains(&format!(">{tick}</text>")));
+    }
+    let stories = &app.core.model.stories;
+    assert!(svg.contains(&format!("{}-{}", stories[0].name, stories[1].name)));
+    assert!(!svg.contains("上端階 FL"));
+    assert!(!svg.contains("範囲外 0.005 rad"));
+    let html = &files["html/10_層間変形角.html"];
+    assert!(html.contains("<mfrac>") && html.contains("<msub><mi>u</mi><mi>上</mi>"));
+    assert!(files["markdown/10_層間変形角.md"].contains(r"\frac{\delta}{h}"));
+    assert!(files["html/算出方法.html"].contains("<msub><mi>Q</mi><mi>un</mi>"));
+    report.drift[0].angle = Some(0.006);
+    report.drift[0].ok = Some(false);
+    let files = report.files().unwrap();
+    let svg = &files["figures/drift/drift-001.svg"];
+    assert!(svg.contains("範囲外 0.006 rad"));
+    assert!(svg.contains("× 基準外") && svg.contains(">1/200</text>"));
+}
+
 #[test]
 fn 変位を再集計せず方向ごとに記録と不足を出す() {
     let mut app = portal();
@@ -1909,6 +1988,39 @@ fn portal_with_axes() -> App {
 }
 
 #[test]
+fn 全体パースに続く応力図から材端と支点の記録を辿れる() {
+    let app = portal_with_axes();
+    let report = Report::collect(&app).unwrap();
+    let files = report.files().unwrap();
+    let html = &files["html/06_応力解析.html"];
+    assert!(html.find("応力図 Mz　全体パース").unwrap() < html.find("応力図　Y　Y1通り").unwrap());
+    let svg = &files["figures/moment-view/moment-view-001.svg"];
+    assert!(svg.contains("#1764b4") || svg.contains("#c04c34"));
+    let a = &report.analysis[0];
+    let summary = files
+        .iter()
+        .find(|(path, svg)| path.starts_with("figures/forces-summary/") && svg.contains("Y1通り"))
+        .unwrap()
+        .1;
+    assert!(summary.contains(&format!("#{}", a.member_id(a.members[0].0))));
+    let labels = summary
+        .split("</g>")
+        .find(|g| g.contains(">#0 i</text>"))
+        .unwrap();
+    assert!(labels.contains(">Mz ") && labels.contains(">Qy "));
+    assert!(!summary.contains("括弧はせん断力"));
+    assert!(
+        summary.contains("Fx ")
+            && summary.contains("Fz ")
+            && summary.contains("Qy ")
+            && summary.contains("Mz ")
+    );
+    let page = &files["html/07_断面検定.html"];
+    assert!(page.contains("全体パース") && page.contains("NM 軸＋曲げ"));
+    assert!(page.contains("Q ") && page.contains("ξ="));
+}
+
+#[test]
 fn 架構図と検定比図は同じ通り名を使い通りが未記録の検定は配置しない() {
     let mut app = portal_with_axes();
     app.core.model.axes[0].axes[0].name = "更新後".into();
@@ -2851,6 +2963,30 @@ fn floor_example() -> App {
 }
 
 #[test]
+fn 床の伏図は必要鉄筋量と小梁全体と端部接合の記録を分ける() {
+    let mut app = crate::app::result_contract_tests::direct_secondary_beam_app();
+    app.run_design_check();
+    let results = app.core.scoped.results.as_mut().unwrap();
+    results.slab_checks[0].1.as_req_per_m = 456.78;
+    let beam = &mut results.beam_checks[0].2;
+    beam.bending_ratio = 0.3123;
+    beam.bolts.as_mut().unwrap().ratios = [Some(0.1324), Some(0.4231)];
+    let files = Report::collect(&app).unwrap().files().unwrap();
+    let slab = &files["figures/slab-plan/slab-plan-001.svg"];
+    assert!(slab.contains("456.8 mm²/m") && slab.contains("#floor-slab-0"));
+    let plan = &files["figures/secondary-plan/secondary-plan-001.svg"];
+    for text in [
+        "共通する基準階",
+        "M 0.3123",
+        "i端接合 ○ 0.1324",
+        "j端接合 ○ 0.4231",
+        "#secondary-0",
+    ] {
+        assert!(plan.contains(text), "{text}");
+    }
+}
+
+#[test]
 fn 床板と小梁の検定時の値を再算定せず出力する() {
     let mut app = floor_example();
     let results = app.core.scoped.results.as_mut().unwrap();
@@ -2897,6 +3033,7 @@ fn 代表架構の計算書に床と荷重の照合例を保存する() {
         ("floor", floor_example()),
         ("loads", load_example()),
         ("route", route_two::example()),
+        ("three", three_story_frame()),
     ] {
         for (suffix, format) in [
             ("combined", ReportFormat::Combined),
