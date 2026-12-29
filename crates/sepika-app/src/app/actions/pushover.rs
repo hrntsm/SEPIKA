@@ -112,29 +112,25 @@ impl App {
         &mut self,
         res: Result<sepika_solver::nonlinear::pushover::PushoverResult, String>,
     ) {
-        let input_key = ResultInputKey::Pushover(self.core.analysis_cfg.push_dir);
+        let dir = self.core.analysis_cfg.push_dir;
+        let sign = self.core.analysis_cfg.push_sign;
+        let input_key = ResultInputKey::Pushover(dir);
         let input = self.result_input(&input_key);
-        let scope = DiagnosticScope::Pushover(
-            self.core.analysis_cfg.push_dir,
-            self.core.analysis_cfg.push_sign,
-        );
+        let scope = DiagnosticScope::Pushover(dir, sign);
         self.clear_attempt(&scope);
         match res {
             Ok(mut result) => {
-                if sepika_job::holding::points::holding_run_sign(&result)
-                    != self.core.analysis_cfg.push_sign
-                {
+                if sepika_job::holding::points::holding_run_sign(&result) != sign {
                     self.calculation_error(scope, "増分解析結果の加力符号が実行条件と一致しません");
                     return;
                 }
                 result.identify_wall_input(input.clone());
-                let dir = self.core.analysis_cfg.push_dir;
                 match result.target_qu_evaluation(&self.core.model, dir) {
                     Ok(Some(point)) => result.capacity_evaluation = Some(point),
                     Ok(None) => {}
                     Err(reason) => {
                         result.capacity_evaluation = None;
-                        let sign = self.core.analysis_cfg.push_sign.label();
+                        let sign = sign.label();
                         self.append_analysis_notice(format!("{dir:?}{sign} {reason}"));
                     }
                 }
@@ -144,22 +140,18 @@ impl App {
                         result.termination.describe()
                     ));
                 }
-                self.invalidate_directional_reviews(dir);
+                self.invalidate_pushover_reviews(dir, sign);
                 let mut bundle = self.take_results_for_analysis();
-                bundle
-                    .calculation_records
-                    .forget_holding(dir, self.core.analysis_cfg.push_sign);
+                bundle.calculation_records.forget_holding(dir, sign);
                 bundle.record_scoped_input(input_key, input, self.result_source_reference());
                 let previous = match dir {
                     SeismicDir::X => bundle.pushover_x.replace(result),
                     SeismicDir::Y => bundle.pushover_y.replace(result),
                 };
                 let opposite = &mut bundle.rc_beam_opposite_runs[usize::from(dir == SeismicDir::Y)];
-                if let Some(previous) = previous.filter(|run| {
-                    run.wall_run
-                        .as_ref()
-                        .is_some_and(|r| r.sign != self.core.analysis_cfg.push_sign)
-                }) {
+                if let Some(previous) =
+                    previous.filter(|run| run.wall_run.as_ref().is_some_and(|r| r.sign != sign))
+                {
                     *opposite = self
                         .core
                         .model
@@ -172,10 +164,10 @@ impl App {
                             )
                         })
                         .then(|| Box::new(previous));
-                } else if opposite.as_ref().is_some_and(|run| {
-                    sepika_job::holding::points::holding_run_sign(run)
-                        == self.core.analysis_cfg.push_sign
-                }) {
+                } else if opposite
+                    .as_ref()
+                    .is_some_and(|run| sepika_job::holding::points::holding_run_sign(run) == sign)
+                {
                     *opposite = None;
                 }
                 self.core.scoped.results = Some(bundle);
