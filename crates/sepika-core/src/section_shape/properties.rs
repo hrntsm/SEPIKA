@@ -1,6 +1,6 @@
 //! [`SectionShape`] の基本断面性能（A, Zp, Iy, Iz, J, 軸剛性用断面積）。
 
-use super::geometry::{angle_centroid, plastic_modulus_strips, rect_torsion_j, tee_centroid};
+use super::geometry::{plastic_modulus_strips, rect_torsion_j, tee_centroid};
 use super::types::SectionShape;
 
 /// 矩形断面の図心軸まわりの断面二次モーメント [mm⁴]。depth は軸に直交する寸法 [mm]。
@@ -44,11 +44,6 @@ impl SectionShape {
                 thick,
                 ..
             } => width * height - (width - 2.0 * thick) * (height - 2.0 * thick),
-            SectionShape::SteelAngle {
-                leg_a,
-                leg_b,
-                thick,
-            } => thick * (leg_a + leg_b - thick),
             SectionShape::SteelTee {
                 height,
                 width,
@@ -73,14 +68,8 @@ impl SectionShape {
         }
     }
 
-    /// 鉄骨断面の塑性断面係数 Zp `[mm³]`（強軸）。RC・不明形状は `None`
-    /// を返す（鉄骨梁の全塑性モーメント Mp=Zp·σy の算定に用いる。材料力学）。
-    ///
-    /// H・箱・パイプ・中実丸鋼は閉形式、それ以外は矩形分解から等面積軸まわりで
-    /// 積分する（`plastic_modulus_strips`）。軸は [`calc_iy`](Self::calc_iy) と
-    /// **同一**（山形鋼は図心を通る幾何軸で、主軸ではない。Ze と軸を揃えるため
-    /// 意図的にこの定義を採る。主軸まわりで扱うには断面相乗モーメント Iyz を
-    /// 断面データに持たせて二軸連成を解く必要がある）。
+    /// 鉄骨断面の塑性断面係数 Zp `[mm³]`。軸の向きは [`calc_iy`](Self::calc_iy) と同じ。
+    /// 対象外の形状は `None`、算定不能なら panic。
     pub fn plastic_modulus_strong(&self) -> Option<f64> {
         self.try_plastic_modulus_strong()
             .unwrap_or_else(|error| panic!("{error}"))
@@ -141,14 +130,6 @@ impl SectionShape {
                 (0.0, height - flange_thick, web_thick),
                 (height - flange_thick, height, width),
             ])),
-            SectionShape::SteelAngle {
-                leg_a,
-                leg_b,
-                thick,
-            } => Some(plastic_modulus_strips(&[
-                (0.0, leg_a, thick),
-                (0.0, thick, leg_b - thick),
-            ])),
             _ => None,
         }
     }
@@ -193,20 +174,6 @@ impl SectionShape {
             } => {
                 let hi = height - 2.0 * thick;
                 (width * height.powi(3) - (width - 2.0 * thick) * hi.powi(3)) / 12.0
-            }
-            SectionShape::SteelAngle {
-                leg_a,
-                leg_b,
-                thick,
-            } => {
-                let (_, cy, _) = angle_centroid(leg_a, leg_b, thick);
-                let a1 = leg_a * thick;
-                let y1 = leg_a / 2.0;
-                let a2 = (leg_b - thick) * thick;
-                let y2 = thick / 2.0;
-                let i1 = thick * leg_a.powi(3) / 12.0;
-                let i2 = (leg_b - thick) * thick.powi(3) / 12.0;
-                (i1 + a1 * (y1 - cy).powi(2)) + (i2 + a2 * (y2 - cy).powi(2))
             }
             SectionShape::SteelTee {
                 height,
@@ -275,20 +242,6 @@ impl SectionShape {
             } => {
                 let wi = width - 2.0 * thick;
                 (height * width.powi(3) - (height - 2.0 * thick) * wi.powi(3)) / 12.0
-            }
-            SectionShape::SteelAngle {
-                leg_a,
-                leg_b,
-                thick,
-            } => {
-                let (cx, _, _) = angle_centroid(leg_a, leg_b, thick);
-                let a1 = leg_a * thick;
-                let z1 = thick / 2.0;
-                let a2 = (leg_b - thick) * thick;
-                let z2 = thick + (leg_b - thick) / 2.0;
-                let i1 = leg_a * thick.powi(3) / 12.0;
-                let i2 = thick * (leg_b - thick).powi(3) / 12.0;
-                (i1 + a1 * (z1 - cx).powi(2)) + (i2 + a2 * (z2 - cx).powi(2))
             }
             SectionShape::SteelChannel {
                 height,
@@ -411,11 +364,6 @@ impl SectionShape {
                 let perim = 2.0 * (height + width - 2.0 * thick);
                 4.0 * a0 * a0 * thick / perim
             }
-            SectionShape::SteelAngle {
-                leg_a,
-                leg_b,
-                thick,
-            } => ((leg_a + leg_b - thick) * thick.powi(3)) / 3.0,
             SectionShape::SteelTee {
                 height,
                 width,

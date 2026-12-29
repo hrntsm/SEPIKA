@@ -290,6 +290,11 @@ fn removed_steel_section_variants_fail_model_decode_and_ovika_load() {
     let model = member_model(0, vec![section(0, "H-400x200x8x13")], Some(0));
     for (label, variant, shape) in [
         (
+            "angle",
+            "SteelAngle",
+            json!({"SteelAngle": {"leg_a":100.0, "leg_b":100.0, "thick":10.0}}),
+        ),
+        (
             "different-widths",
             "SteelBuiltH",
             json!({"SteelBuiltH": {

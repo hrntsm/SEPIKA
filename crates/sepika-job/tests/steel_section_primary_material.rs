@@ -262,11 +262,6 @@ fn steel_shapes() -> Vec<SectionShape> {
             web_thick: 6.0,
             flange_thick: 8.0,
         },
-        SectionShape::SteelAngle {
-            leg_a: 100.0,
-            leg_b: 100.0,
-            thick: 10.0,
-        },
         SectionShape::SteelTee {
             height: 300.0,
             width: 200.0,

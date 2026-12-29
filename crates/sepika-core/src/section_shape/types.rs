@@ -27,8 +27,6 @@ pub enum SectionShape {
         /// 角R `[mm]`。None は未知、Some(0) は明示した直角。
         corner_r: Option<f64>,
     },
-    /// Steel L‑angle (山形鋼).
-    SteelAngle { leg_a: f64, leg_b: f64, thick: f64 },
     /// Steel C‑channel (溝形鋼).
     SteelChannel {
         height: f64,
@@ -226,7 +224,6 @@ impl SectionShape {
         match self {
             Self::SteelH { .. }
             | Self::SteelBox { .. }
-            | Self::SteelAngle { .. }
             | Self::SteelChannel { .. }
             | Self::SteelTee { .. }
             | Self::SteelPipe { .. }

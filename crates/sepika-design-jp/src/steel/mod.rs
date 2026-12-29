@@ -101,7 +101,6 @@ fn shape_of(sec: &Section) -> (ShapeCategory, f64, f64) {
                 flange_thick,
                 ..
             } => return (ShapeCategory::Other, flange_thick, web_thick),
-            SectionShape::SteelAngle { thick, .. } => return (ShapeCategory::Other, thick, thick),
             SectionShape::SteelFlatBar { thick, .. } => {
                 return (ShapeCategory::Other, thick, thick)
             }
@@ -956,13 +955,6 @@ fn check_compression_slenderness(
 ) -> Result<Option<f64>, CheckOutcome> {
     if forces.n.is_some_and(|n| n >= 0.0) {
         return Ok(None);
-    }
-    if forces.n.is_some_and(|n| n < 0.0)
-        && matches!(sec.shape, Some(SectionShape::SteelAngle { .. }))
-    {
-        return Err(CheckOutcome::Skipped {
-            reason: "圧縮山形鋼は幾何軸と主軸が異なり、主軸に対応する有効座屈長さが未確認のため、有効細長比の法定上限を含む鋼部材検定は未算定です".into(),
-        });
     }
     let lengths_mm = compression_buckling_lengths_mm(ctx, secondary_post);
     if !secondary_post

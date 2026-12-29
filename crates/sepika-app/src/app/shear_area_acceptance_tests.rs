@@ -93,6 +93,66 @@ fn constructed_cantilever_keeps_supplied_stiffness_area() {
     assert_eq!(app.core.model.sections[0].as_z, 1600.0);
 }
 
+#[test]
+fn steel_shear_area_edits_track_result_validity_and_current_warnings_after_reopen() {
+    use sepika_edit::{ResetSectionShearArea, SectionField, SetSectionField};
+    let warnings = |app: &App| {
+        let input = &app.diagnostic_report()[0];
+        let mut rows = input
+            .rows
+            .iter()
+            .filter(|row| row.diagnostic.code == "D06067");
+        let Some(row) = rows.next() else {
+            return (false, false);
+        };
+        assert!(rows.next().is_none());
+        let message = &row.diagnostic.message;
+        (message.contains("Qy"), message.contains("Qz"))
+    };
+    let mut app = rounded_box_girder();
+    let id = SectionId(0);
+    assert_eq!(warnings(&app), (true, true));
+    assert!(app.apply_model_edit(Box::new(SetSectionField {
+        id,
+        field: SectionField::AsZ,
+        value: 4512.0
+    })));
+    assert!(app.require_selected_static_input().is_err());
+    assert!(app.current_design_results().is_none());
+    assert_eq!(warnings(&app), (false, true));
+    app.run_linear_static(LoadCaseId(0));
+    assert!(app.require_selected_static_input().is_ok());
+    let path = super::tests::test_tmp().join("steel-shear-area.ovika");
+    app.save_project_to(path.clone());
+    assert!(app.core.scoped.last_error.is_none());
+    let mut reopened = App::default();
+    reopened.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert!(reopened.require_selected_static_input().is_ok());
+    let section = &reopened.core.model.sections[0];
+    assert_eq!((section.as_y, section.as_z), (6624.0, 4512.0));
+    assert_eq!(section.property_basis.as_y, PropertyBasis::Shape);
+    assert_eq!(section.property_basis.as_z, PropertyBasis::Supplied);
+    assert_eq!(warnings(&reopened), (false, true));
+    assert!(reopened.apply_model_edit(Box::new(SetSectionField {
+        id,
+        field: SectionField::AsY,
+        value: 6624.0
+    })));
+    assert!(reopened.require_selected_static_input().is_err());
+    assert_eq!(warnings(&reopened), (false, false));
+    reopened.undo_action();
+    assert!(reopened.require_selected_static_input().is_ok());
+    assert_eq!(warnings(&reopened), (false, true));
+    assert!(reopened.apply_model_edit(Box::new(ResetSectionShearArea {
+        id,
+        field: SectionField::AsZ
+    })));
+    assert!(reopened.require_selected_static_input().is_err());
+    assert_eq!(reopened.core.model.sections[0].as_z, 9024.0);
+    assert_eq!(warnings(&reopened), (true, true));
+}
+
 fn assert_box_shear_checked(app: &App) {
     let checks = &app.current_design_results().unwrap().member_checks;
     assert!(!checks.is_empty());

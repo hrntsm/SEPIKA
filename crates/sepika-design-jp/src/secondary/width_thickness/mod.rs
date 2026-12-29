@@ -108,17 +108,6 @@ mod tests {
     }
 
     #[test]
-    fn test_max_width_thickness_steel_angle() {
-        let shape = SectionShape::SteelAngle {
-            leg_a: 150.0,
-            leg_b: 100.0,
-            thick: 12.0,
-        };
-        let wt = max_width_thickness(&shape).unwrap();
-        assert!((wt - 12.5).abs() < 1e-9, "expected 12.5, got {}", wt);
-    }
-
-    #[test]
     fn 円形鋼管の代表値は外径による径厚比() {
         let shape = SectionShape::SteelPipe {
             outer_dia: 318.5,
@@ -475,11 +464,12 @@ mod tests {
         };
         assert!(s_member_rank_by_kihon(&rc, SteelMemberUse::Column, "SN400B").is_err());
 
-        let angle = SectionShape::SteelAngle {
-            leg_a: 150.0,
-            leg_b: 100.0,
-            thick: 12.0,
+        let channel = SectionShape::SteelChannel {
+            height: 150.0,
+            width: 100.0,
+            web_thick: 8.0,
+            flange_thick: 12.0,
         };
-        assert!(s_member_rank_by_kihon(&angle, SteelMemberUse::Column, "SN400B").is_err());
+        assert!(s_member_rank_by_kihon(&channel, SteelMemberUse::Column, "SN400B").is_err());
     }
 }

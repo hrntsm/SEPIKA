@@ -53,11 +53,6 @@ impl SectionShape {
             SectionShape::SteelPipe { outer_dia, thick } => {
                 format!("P-{}", dims(&[*outer_dia, *thick]))
             }
-            SectionShape::SteelAngle {
-                leg_a,
-                leg_b,
-                thick,
-            } => format!("L-{}", dims(&[*leg_a, *leg_b, *thick])),
             SectionShape::SteelChannel {
                 height,
                 width,

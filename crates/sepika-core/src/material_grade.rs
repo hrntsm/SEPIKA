@@ -263,11 +263,9 @@ pub fn steel_product_thicknesses(sec: &Section) -> [Option<f64>; 2] {
                 ..
             },
         ) => [Some(*web_thick), Some(*flange_thick)],
-        Some(
-            SectionShape::SteelAngle { thick, .. }
-            | SectionShape::SteelPipe { thick, .. }
-            | SectionShape::SteelFlatBar { thick, .. },
-        ) => [Some(*thick), None],
+        Some(SectionShape::SteelPipe { thick, .. } | SectionShape::SteelFlatBar { thick, .. }) => {
+            [Some(*thick), None]
+        }
         Some(SectionShape::SteelRoundBar { dia }) => [Some(*dia), None],
         _ => [sec.thickness, None],
     }

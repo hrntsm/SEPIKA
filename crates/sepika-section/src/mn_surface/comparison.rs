@@ -13,7 +13,6 @@ pub fn initial_lp_mm(shape: &SectionShape) -> f64 {
         | SectionShape::SteelBox { height, .. }
         | SectionShape::SteelChannel { height, .. }
         | SectionShape::SteelTee { height, .. } => height,
-        SectionShape::SteelAngle { leg_a, .. } => leg_a,
         SectionShape::SteelFlatBar { thick, .. } => thick,
         SectionShape::SteelRoundBar { dia, .. } => dia,
         SectionShape::SteelPipe { outer_dia, .. } => outer_dia,

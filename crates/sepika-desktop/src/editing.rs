@@ -5411,6 +5411,46 @@ mod tests {
     }
 
     #[test]
+    fn せん断有効断面積を共有断面の指定方向だけ変更し空欄で自動に戻す() {
+        let mut s = bay();
+        let i = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.kind == "大梁")
+            .unwrap();
+        s.select([i], crate::state::Selection::Replace);
+        let area = Property::ShearArea;
+        let fields = area.fields(&s, 0).unwrap();
+        assert_eq!(fields.labels, ["Asz（Qy）", "Asy（Qz）"]);
+        assert!(fields.caption.contains("Asz（Qy）　自動 5000"));
+        assert!(fields.caption.contains("Asy（Qz）　自動 6400"));
+        assert!(fields.input.is_empty());
+        let edit = |s: &State, mode, text: &str| attributes::edit(s, area, mode, [false; 8], text);
+        for text in ["NaN", "inf", "0", "-1", "12,34", ""] {
+            assert!(edit(&s, 0, text).is_err(), "{text}");
+        }
+        let draft = edit(&s, 0, "3012.3456789").unwrap();
+        assert!(draft.lines.len() > 1);
+        assert!(
+            draft
+                .text
+                .contains("Asz（Qy）　5000 → 指定 3012.3456789 mm²")
+        );
+        s.project.commit(draft.ops, "Asz 指定").unwrap();
+        assert_eq!(area.fields(&s, 0).unwrap().input, "3012.3456789");
+        assert!(area.fields(&s, 1).unwrap().input.is_empty());
+        let draft = edit(&s, 1, "4200").unwrap();
+        s.project.commit(draft.ops, "Asy 指定").unwrap();
+        let draft = edit(&s, 0, "").unwrap();
+        s.project.commit(draft.ops, "Asz 自動").unwrap();
+        let section = &s.project.model().sections[0];
+        assert_eq!((section.as_z, section.as_y), (5000., 4200.));
+        assert_eq!(section.property_basis.as_z, PropertyBasis::Shape);
+        assert_eq!(section.property_basis.as_y, PropertyBasis::Supplied);
+    }
+
+    #[test]
     fn 断面の共有変更と個別の符号分離を区別する() {
         let mut s = bay();
         let i = s

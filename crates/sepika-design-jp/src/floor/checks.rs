@@ -60,6 +60,26 @@ pub fn secondary_diagnostics(checks: &[BeamCheck]) -> Vec<sepika_core::diagnosti
     rows
 }
 
+/// 梁芯間寸法で曲げを照合した床板の計算条件を、検定結果の順に返す。
+pub fn slab_diagnostics(
+    checks: &[SlabCheck],
+) -> impl Iterator<Item = sepika_core::diagnostic::Diagnostic> + '_ {
+    use sepika_core::diagnostic::{DiagSeverity, Diagnostic};
+    use sepika_core::model::SlabSpanBasis;
+
+    checks.iter().filter_map(|(id, result)| {
+        let flexure = result.flexure.as_ref().ok()?;
+        (flexure.span_basis == SlabSpanBasis::BeamCenter).then(|| {
+            Diagnostic::new(
+                "D07049",
+                DiagSeverity::Info,
+                "床配筋の検定スパンには、内法寸法に代えて梁芯間寸法を使用しました。",
+            )
+            .at(format!("床板 #{}", id.0))
+        })
+    })
+}
+
 pub type FloorDesignChecks = (Vec<BeamCheck>, Vec<SlabCheck>, Vec<String>);
 
 /// 支持条件の確認後、同じモデルで床板・小梁・間柱を検定する。

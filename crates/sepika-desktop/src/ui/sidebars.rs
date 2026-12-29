@@ -1088,6 +1088,19 @@ impl Controls<'_, '_> {
                     .px(px(2.))
                 })))
             }
+            if let Ok(fields) = ShearArea.fields(s, 0) {
+                box_ = box_
+                    .child(
+                        self.button(
+                            ShearArea.name(),
+                            Action::Build(Build::Begin(Tool::Attribute(ShearArea))),
+                            false,
+                        )
+                        .bg(rgb(c.mint))
+                        .w_full(),
+                    )
+                    .child(div().text_size(px(12.)).child(fields.caption));
+            }
             box_ = box_.child(
                 row()
                     .mb(px(6.))
