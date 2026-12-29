@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Point = [f64; 3];
 
 pub enum EditFrameMembers {
+    Layout(crate::LayoutEdit),
     /// 指定した節点の移動先 [mm]。取付節点は元材の変更に追従する場合だけ指定できる。
     Move(BTreeMap<NodeId, Point>),
     /// 同じ選択範囲から各変位 [mm] へ平行移動して複写する。
@@ -33,6 +34,7 @@ impl EditCommand for EditFrameMembers {
     }
     fn label(&self) -> &str {
         match self {
+            Self::Layout(_) => "通り芯・作図拘束",
             Self::Move(_) => "主架構の節点移動",
             Self::Copy { .. } => "主架構の複写",
         }
@@ -50,7 +52,11 @@ impl EditFrameMembers {
     fn candidate(&self, before: &Model) -> Result<Model, String> {
         let mut m = before.clone();
         match self {
-            Self::Move(targets) => relocate(before, &mut m, targets)?,
+            Self::Layout(edit) => {
+                let targets = edit.prepare(&mut m)?;
+                relocate(before, &mut m, &targets, true)?;
+            }
+            Self::Move(targets) => relocate(before, &mut m, targets, false)?,
             Self::Copy {
                 members,
                 offsets_mm,
@@ -115,6 +121,7 @@ fn relocate(
     before: &Model,
     m: &mut Model,
     targets: &BTreeMap<NodeId, Point>,
+    layout: bool,
 ) -> Result<(), String> {
     let bound: BTreeSet<_> = m
         .frame_connections
@@ -139,7 +146,7 @@ fn relocate(
     for (&id, &q) in targets {
         if dist(q, m.nodes[id.index()].coord) > 1e-6 {
             return Err(format!(
-                "取付節点 #{} は指定位置に追従しません。取付基準を変更するか接続を解除してください",
+                "節点 #{} は指定位置に追従しません。作図拘束または取付基準を変更・解除してください",
                 id.0
             ));
         }
@@ -150,7 +157,7 @@ fn relocate(
         .zip(&before.nodes)
         .filter_map(|(n, o)| (dist(n.coord, o.coord) > 1e-6).then_some(n.id))
         .collect();
-    if changed.is_empty() {
+    if changed.is_empty() && !layout {
         return Err("移動量がありません".into());
     }
     for &id in &changed {
@@ -341,6 +348,7 @@ fn copy_group(
             return Err("ブレースの複写先に支持する柱・大梁がありません".into());
         }
     }
+    crate::layout::copy_rules(before, m, &nodes, &ids)?;
     if loads {
         for (case, from) in m.load_cases.iter_mut().zip(&before.load_cases) {
             for (_, load) in from.manual_member() {

@@ -18,6 +18,7 @@ pub mod connections;
 pub mod edge;
 pub mod foundation;
 pub mod frame;
+pub mod layout;
 pub mod levels;
 pub mod loads;
 pub mod materials;
@@ -60,6 +61,7 @@ pub enum Tool {
     New,
     Move,
     Transform(transform::Kind),
+    Geometry,
     Copy,
     Grid,
 }
@@ -102,6 +104,7 @@ impl Tool {
             Self::New => "架構作成",
             Self::Move => "節点移動",
             Self::Transform(k) => k.name(),
+            Self::Geometry => "通り芯・作図拘束",
             Self::Copy => "階複製",
             Self::Grid => "表入力",
         }
