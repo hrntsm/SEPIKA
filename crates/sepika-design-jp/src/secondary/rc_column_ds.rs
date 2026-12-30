@@ -42,7 +42,6 @@ pub enum ColumnShearBasis {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ColumnShearConditions {
     pub basis: ColumnShearBasis,
-    pub tension_in_history: bool,
     pub slit_wing_anchorage: bool,
 }
 
@@ -175,10 +174,8 @@ pub struct RcColumnDsResult {
     pub candidate: Option<MemberRank>,
     pub confirmed: Option<MemberRank>,
     pub shear: Result<RcColumnDsShearCheck, &'static str>,
-    /// 引張軸力の経路等で設計に使わない照合値。
+    /// 同一応力による照合専用の値。
     pub shear_reference: Option<RcColumnDsShearCheck>,
-    /// 引張経路を含むときの表とせん断だけの参考種別。設計用FDや破壊履歴とは独立。
-    pub tension_reference_rank: Option<MemberRank>,
     /// 両評価状態で一方向のせん断需要がなく、評価点で曲げもないことを確認した。
     pub shear_demand_absent: bool,
     pub tau_mpa: Option<f64>,
@@ -233,8 +230,6 @@ impl RcColumnDsResult {
                 (conditions.adopted || matches!(conditions.bond, RcBondAdoption::Failed(_)))
                     && (rank == MemberRank::FD
                         && (!conditions.simultaneous_actions
-                            || self.shear_reference.is_some()
-                            || input.shear_conditions.tension_in_history
                             || self.candidate == Some(MemberRank::FD)
                             || input.brittle_confirmed)
                         || *conditions.bond == RcBondAdoption::Confirmed
@@ -376,8 +371,7 @@ pub(super) fn evaluate_with_amplification(
     let shear_demand_absent = !matches!(
         input.shear_conditions.basis,
         ColumnShearBasis::CommonActions
-    ) && !input.shear_conditions.tension_in_history
-        && reference.is_none()
+    ) && reference.is_none()
         && input.shear_actions.is_some_and(|actions| {
             input.table_shear_n == Some(0.0)
                 && actions.max_moment_nmm == 0.0
@@ -425,19 +419,7 @@ pub(super) fn evaluate_with_amplification(
     let bond_verified = input.bond_confirmed
         || input.detailed_bond_confirmed
         || (!geometry.circular && input.continuous_main_bars_without_hinges && shear_verified);
-    let tension = !matches!(
-        input.shear_conditions.basis,
-        ColumnShearBasis::CommonActions
-    ) && (input.shear_conditions.tension_in_history || reference.is_some());
-    let tension_reference_rank = reference.filter(|_| tension).and_then(|s| {
-        if s.passes() && s.raw.passes() {
-            candidate
-        } else {
-            Some(MemberRank::FD)
-        }
-    });
     let confirmed = if input.brittle_confirmed
-        || tension
         || shear.is_ok_and(|s| !s.passes() || !s.raw.passes())
     {
         Some(MemberRank::FD)
@@ -453,7 +435,6 @@ pub(super) fn evaluate_with_amplification(
         confirmed,
         shear,
         shear_reference: reference,
-        tension_reference_rank,
         shear_demand_absent,
         tau_mpa,
         elastic_reference,
@@ -574,13 +555,11 @@ fn shear_check(
         1.25
     };
     let comparison = !matches!(input.shear_conditions.basis, ColumnShearBasis::Evaluation);
-    let mut tension = input.shear_conditions.tension_in_history || resistance.yield_tension;
     let mut governing_axial_n = 0.;
     let mut governing = None;
     let mut raw_governing = None;
     let mut include = |required_n, raw_shear_n, axial_n, section_index, interval_section| {
         let capacity_n = resistance.at(axial_n)?;
-        tension |= axial_n < 0.;
         if !positive(capacity_n) || !nonnegative(required_n) || !nonnegative(raw_shear_n) {
             return Err("せん断耐力または設計用せん断力を有限値として求められません");
         }
@@ -655,18 +634,12 @@ fn shear_check(
             raw,
         })
         .ok_or("せん断破壊防止を照査する断面力がありません")?;
-    if tension
-        || matches!(
-            input.shear_conditions.basis,
-            ColumnShearBasis::CommonActions
-        )
-    {
+    if matches!(
+        input.shear_conditions.basis,
+        ColumnShearBasis::CommonActions
+    ) {
         *reference = Some(result);
-        return Err(if tension {
-            "引張軸力を含むせん断破壊防止は別途照査が必要です"
-        } else {
-            "同一応力による照合専用です"
-        });
+        return Err("同一応力による照合専用です");
     }
     Ok(result)
 }
@@ -677,7 +650,6 @@ pub(super) struct ShearResistance {
     axial_coefficient: f64,
     axial_reference_n: f64,
     yield_axial_n: Option<[f64; 2]>,
-    yield_tension: bool,
     wing_zero_n: Option<[f64; 2]>,
     circular: bool,
 }
@@ -690,7 +662,6 @@ impl ShearResistance {
             axial_coefficient: 0.,
             axial_reference_n: 1.,
             yield_axial_n: None,
-            yield_tension: false,
             wing_zero_n: None,
             circular: false,
         }

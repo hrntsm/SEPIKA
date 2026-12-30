@@ -1187,6 +1187,10 @@ impl WallElement {
 }
 
 impl ElementBehavior for WallElement {
+    fn fiber_section_states(&self) -> Option<Vec<crate::behavior::FiberSectionState>> {
+        self.fiber_column.as_ref()?.fiber_section_states()
+    }
+
     fn n_dof(&self) -> usize {
         24
     }

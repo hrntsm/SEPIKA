@@ -77,7 +77,10 @@ pub(super) fn shear([a, b]: [&Axis; 2]) -> Option<f64> {
 }
 
 // 同一の荷重区間で軸力一定、せん断一定なら、曲げベクトルは両端を結ぶ線分。
-pub(super) fn bending(profile: &FrameForceProfile, column: &UltimateColumn) -> Option<f64> {
+pub(in crate::secondary) fn bending(
+    profile: &FrameForceProfile,
+    column: &UltimateColumn,
+) -> Option<f64> {
     let mut peak = 0_f64;
     for i in &profile.intervals {
         let [n, y, z] = i.coefficients_n;

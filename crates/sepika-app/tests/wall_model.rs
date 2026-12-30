@@ -1515,8 +1515,8 @@ fn test_holding_capacity_auto_rank_detects_wall_before_ds_hold() {
     let reason = app.compute_holding_capacity().err().unwrap();
     assert!(reason.contains("Ds判定保留"), "{reason}");
     assert!(reason.contains("壁せん断破壊時のβuは採用保留"), "{reason}");
-    assert!(reason.contains("RC壁 ID 12 表候補 FA"), "{reason}");
-    assert!(reason.contains("急激な耐力低下の防止"), "{reason}");
+    assert!(!reason.contains("RC壁 ID 12"), "{reason}");
+    assert!(app.holding_review().member_reviews.is_empty());
     assert!(!reason.contains("RC壁版 ID 0"), "{reason}");
 
     assert!(app.core.scoped.holding_capacity_source.is_none());

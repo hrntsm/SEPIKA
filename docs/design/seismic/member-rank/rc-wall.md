@@ -19,6 +19,17 @@
 | WC | — | 0.15 以下 |
 | WD | WA, WB, WC のいずれにも該当しない場合 | |
 
+### せん断破壊と曲げ圧縮破壊の防止
+
+- **部材種別**　昭55建告1792号第4第二号により、WA～WCは表の平均せん断応力度と急激な耐力低下の防止の両方で判定します。せん断終局に達した壁はWDとし、その時点の水平力を負担率に含めます。
+- **保有水平耐力時**　平19国交告594号第4第三号ハに従い、せん断破壊を想定しない耐力壁では、採用点と長期載荷直後の面内せん断力の差の絶対値を1.25倍してせん断耐力と比較します。長期載荷のない場合の長期分はゼロです。
+- **Ds算定時**　2025年版技術基準解説書6.4.4（pp.427、433）の例示に従い、Ds用の応力にも同じ方法を準用します。Quと解析実行・評価点が一致する場合は同じ照査を使います。
+- **最大Dsの指定**　[RC柱と共通の明示指定](../horizontal-capacity/ds-qu.md#最大dsによるrc柱と耐力壁のせん断力の割増し省略)がある階・方向・符号では、上記の1.25倍の割増しを省きます。横筋は対応する異形鉄筋の材種と降伏強度の一致を確認し、Fcが60 N/mm²を超える壁では省略を自動判定しません。
+- **耐力**　保証設計は告示の荒川mean式で、横筋比は等価壁厚換算値を使います。増分解析の復元力用に選択した耐力式やその横筋比の上限とは区別します。壁脚の合成軸力を全断面積で除し、せん断スパン比には壁脚と内法上端の曲げモーメントの大きい方の絶対値を使います。
+- **ファイバーを使う部位**　壁板と側柱ごとに、採用点までの全確定ステップでコンクリートの圧縮ひずみを圧縮強度時ひずみで除した最大値を調べます。鉄筋や引張側のひずみは含めません。分割した断面の評価位置で確認するため、局所的な圧壊を見落とすおそれがあります。
+- **材端集中ばねの側柱**　等断面の矩形RC側柱では、各確定ステップの実梁面間の軸力と曲げモーメントを使い、実配筋を反映した終局断面で照査します。軸力とせん断力が一定の区間では両端で曲げを調べ、一様圧縮の限界軸力も確認します。
+- **設計採用**　圧縮限界に達した場合はWDとし、抵抗の維持を確認できないため採用を保留します。圧縮履歴や断面の釣合いから判定できない場合は該当部位の個別確認を求めます。せん断耐力の超過や算定不能は、WDへの変更や個別確認の登録では解除できません。
+
 ### Ds 判定時の平均せん断応力度
 
 Ds 判定用の同じ確定状態における壁脚の局所面内せん断力を \\(Q_{Ds}\\) として、次式を用います。
@@ -62,6 +73,6 @@ Ds 判定用の同じ確定状態における壁脚の局所面内せん断力�
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_design_jp::secondary::ds_group`（`crates/sepika-design-jp/src/secondary/ds_group.rs`）の `rc_wall_tau_over_fc`・`rc_wall_side_column_eligible`・`rc_wall_type`、壁と側柱の形状確認は `crates/sepika-design-jp/src/secondary/holding_members.rs`、壁の種別判定は `DsInput::rc_wall_rank`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、結果の採用は `App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
+**実装参照**：破壊防止の確認は `crates/sepika-design-jp/src/secondary/holding_ds/wall.rs`、コンクリートの最大圧縮ひずみ比は `FiberSectionState::peak_concrete_compression_ratio`（`crates/sepika-element/src/behavior.rs`）、圧縮履歴の記録は `crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`、保証設計の耐力は `crates/sepika-section/src/rc_wall_capacity.rs`。`sepika_design_jp::secondary::ds_group`（`crates/sepika-design-jp/src/secondary/ds_group.rs`）の `rc_wall_tau_over_fc`・`rc_wall_side_column_eligible`・`rc_wall_type`、壁と側柱の形状確認は `crates/sepika-design-jp/src/secondary/holding_members.rs`、壁の種別判定は `DsInput::rc_wall_rank`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、結果の採用は `App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
 
 </div>

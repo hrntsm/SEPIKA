@@ -595,7 +595,7 @@ pub fn is_supported_shear_rebar_grade(name: &str) -> bool {
     standard_deformed_rebar_strength(name).is_some()
 }
 
-/// 矩形RC梁・柱の荒川mean式に用いる補強筋強度 [N/mm²]。材種と入力強度の一致を要する。
+/// 矩形RC梁・柱とRC耐力壁の荒川mean式に用いる補強筋強度 [N/mm²]。材種と入力強度の一致を要する。
 pub fn arakawa_shear_rebar_strength_mpa(mat: &crate::model::Material) -> Result<f64, &'static str> {
     let nominal = main_rebar_grade(mat)
         .and_then(standard_deformed_rebar_strength)

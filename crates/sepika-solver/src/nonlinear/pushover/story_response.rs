@@ -34,7 +34,7 @@ pub struct EvaluationPoint {
     /// 壁破壊時までの確認耐力を非崩壊階を含む全地上階で比較する設計指定。
     #[serde(default)]
     pub verified_story_capacity: bool,
-    /// 方位・符号別にRC柱の割増しを省き、表全体の最大Dsを採る階（下から0始まり）。
+    /// 方位・符号別にRC柱・耐力壁のせん断力の割増しを省き、表全体の最大Dsを採る階（下から0始まり）。
     #[serde(default)]
     pub maximum_ds_layers: Vec<usize>,
 }
