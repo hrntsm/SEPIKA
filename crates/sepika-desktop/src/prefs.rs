@@ -16,6 +16,8 @@ struct Workspace {
     level: String,
     axis: String,
     cameras: [Camera; 3],
+    #[serde(default)]
+    styles: [crate::state::MemberStyle; 3],
 }
 pub fn save(s: &State) -> anyhow::Result<()> {
     if let Some(path) = &s.project.path {
@@ -43,9 +45,11 @@ impl Workspace {
             level: s.project.level(s.level).into(),
             axis: s.project.axis(s.axis).into(),
             cameras: s.cameras,
+            styles: s.styles,
         }
     }
     fn apply(self, s: &mut State) {
+        s.styles = self.styles;
         s.cad = self.cad;
         s.brace_marks = self.brace_marks;
         s.set_layout(self.layout);
@@ -85,6 +89,8 @@ mod tests {
         s.set_axis(3);
         s.set_level(1);
         s.cameras[1].pan = [10., 30.];
+        s.cameras[1].perspective = true;
+        s.styles[1] = crate::state::MemberStyle::Solid;
         crate::cad::command(&mut s, "plane 3p 10,20,30 10,21,30 10,20,31").unwrap();
         crate::cad::command(&mut s, "plane save A").unwrap();
         crate::cad::command(&mut s, "plane lock").unwrap();
@@ -97,6 +103,8 @@ mod tests {
             .apply(&mut t);
         assert_eq!((t.axis, t.level, t.layout), (3, 1, Layout::Triple));
         assert_eq!(t.cameras[1].pan, [10., 30.]);
+        assert!(t.cameras[1].perspective);
+        assert_eq!(t.styles, s.styles);
         assert!(t.selection.is_empty());
         assert!(t.brace_marks.matches(View::Plan, "K12"));
         assert!(t.brace_marks.matches(View::Elevation, "V1"));

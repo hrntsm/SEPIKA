@@ -67,8 +67,26 @@ impl Controls<'_, '_> {
             }
         }
         bar = bar.child(spacer());
-        if r.w > 255. && s.prepared().is_none() && s.active_plot().is_none() && s.stage != 4 {
-            bar = bar.child(self.button("実断面", Action::Profiles, s.profiles))
+        if view == View::Orbit && r.w > 202. {
+            let perspective = s.cameras[view as usize].perspective;
+            bar = bar.child(self.button(
+                if perspective { "透視" } else { "平行" },
+                Action::Perspective(None),
+                perspective,
+            ));
+        }
+        if r.w > 255.
+            && s.prepared().is_none()
+            && s.active_plot().is_none()
+            && s.stage != 4
+            && s.view_layer() != Layer::Input
+        {
+            let style = s.styles[view as usize];
+            bar = bar.child(self.button(
+                style.label(),
+                Action::Profiles(Some(view)),
+                style != MemberStyle::Axis,
+            ))
         }
         if r.w > 430. {
             for layer in [Layer::Building, Layer::Input, Layer::Overlay] {
@@ -273,7 +291,7 @@ impl Controls<'_, '_> {
                         )),
                 );
         }
-        if sheet.shapes.is_empty() && !self.editor.drawing() {
+        if sheet.shapes.is_empty() && !sheet.key.moving && !self.editor.drawing() {
             canvas = canvas.child(
                 at(8., r.h / 2. - 12., r.w - 16., 24.)
                     .text_center()

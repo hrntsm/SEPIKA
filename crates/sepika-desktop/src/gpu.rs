@@ -8,7 +8,10 @@ use windows::{
     core::Interface,
 };
 
+mod solid;
+pub use solid::IdMap;
 pub struct Renderer {
+    solids: solid::Solids,
     // Surface が参照する Visual と合成先は、Surface より後で破棄する。
     surface: w::Surface<'static>,
     _visual: IDCompositionVisual,
@@ -94,6 +97,7 @@ impl Renderer {
             cache: None,
         });
         Ok(Self {
+            solids: solid::Solids::new(&device, config.format),
             surface,
             _visual: visual,
             _target: target,
@@ -106,7 +110,13 @@ impl Renderer {
         })
     }
 
-    pub fn draw(&mut self, sheets: &[Sheet], size: [f32; 2], scale: f32) -> Result<bool> {
+    pub fn draw(
+        &mut self,
+        sheets: &mut [Sheet],
+        size: [f32; 2],
+        scale: f32,
+        state: &crate::state::State,
+    ) -> Result<bool> {
         let [w, h] = size.map(|v| (v * scale).round() as u32);
         if w == 0 || h == 0 {
             return Ok(false);
@@ -132,21 +142,63 @@ impl Renderer {
         };
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        let upload = |lines: &[crate::scene::Line]| {
+            let bytes: Vec<_> = lines
+                .iter()
+                .flat_map(|l| l.vertices(size))
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            self.device
+                .create_buffer_init(&w::util::BufferInitDescriptor {
+                    label: None,
+                    contents: &bytes,
+                    usage: w::BufferUsages::VERTEX,
+                })
+        };
+        for sheet in sheets.iter_mut() {
+            if sheet.base > 0 && sheet.lines_gpu.as_ref().is_none_or(|(s, _)| *s != size) {
+                sheet.lines_gpu = Some((size, upload(&sheet.lines[..sheet.base])));
+            }
+        }
+        let has_solid = sheets.iter().any(|s| s.solid.is_some());
+        for overlay in [false, true] {
+            if overlay {
+                for sheet in sheets.iter_mut().filter(|s| s.solid.is_some()) {
+                    self.solids.draw(
+                        solid::Frame {
+                            device: &self.device,
+                            queue: &self.queue,
+                            encoder: &mut encoder,
+                            view: &view,
+                            size,
+                            scale,
+                        },
+                        sheet,
+                        state,
+                    );
+                }
+            }
             let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
                 color_attachments: &[Some(w::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
                     depth_slice: None,
                     ops: w::Operations {
-                        load: w::LoadOp::Clear(w::Color::TRANSPARENT),
+                        load: if overlay {
+                            w::LoadOp::Load
+                        } else {
+                            w::LoadOp::Clear(w::Color::TRANSPARENT)
+                        },
                         store: w::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
-            for sheet in sheets {
+            for sheet in sheets.iter() {
+                if overlay && sheet.solid.is_none() {
+                    continue;
+                }
                 let r = sheet.rect;
                 let [x, y, right, bottom] =
                     [r.x, r.y, r.x + r.w, r.y + r.h].map(|v| (v * scale).round() as u32);
@@ -154,21 +206,28 @@ impl Renderer {
                     continue;
                 }
                 pass.set_scissor_rect(x, y, right - x, bottom - y);
-                let bytes: Vec<_> = sheet
-                    .lines
-                    .iter()
-                    .flat_map(|l| l.vertices(size))
-                    .flat_map(f32::to_le_bytes)
-                    .collect();
-                let buffer = self
-                    .device
-                    .create_buffer_init(&w::util::BufferInitDescriptor {
-                        label: None,
-                        contents: &bytes,
-                        usage: w::BufferUsages::VERTEX,
-                    });
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..6, 0..sheet.lines.len() as u32);
+                let range = if overlay {
+                    sheet.background..sheet.base
+                } else if sheet.solid.is_some() {
+                    0..sheet.background
+                } else {
+                    0..sheet.base
+                };
+                if !range.is_empty()
+                    && let Some((_, buffer)) = &sheet.lines_gpu
+                {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, range.start as u32..range.end as u32);
+                }
+                if (overlay || sheet.solid.is_none()) && sheet.lines.len() > sheet.base {
+                    let lines = &sheet.lines[sheet.base..];
+                    let buffer = upload(lines);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, 0..lines.len() as u32);
+                }
+            }
+            if !has_solid {
+                break;
             }
         }
         self.queue.submit([encoder.finish()]);

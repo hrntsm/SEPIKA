@@ -1431,6 +1431,64 @@ mod tests {
     }
 
     #[test]
+    fn 立体表示の壁体は開口を除き床板は上面から下に厚さを取る() {
+        use sepika_app::geometry::vec3::dist;
+        let mut s = wall_bay(7);
+        wall_edit(&mut s, Property::Opening, 0, &[], "OP1 2000,900,3000,1500");
+        let r = regions(&s, View::Plan).remove(0);
+        let op = plate(s.project.model(), &r, Some(SectionId(5)), 0).unwrap();
+        s.project.commit(vec![op], "床板").unwrap();
+        let slab_index = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.slab.is_some())
+            .unwrap();
+        assert!(crate::scene::solid::geometry(&s.project).parts[slab_index].is_empty());
+        s.project
+            .commit(
+                vec![Box::new(SetSlabPlacement {
+                    id: SlabId(0),
+                    reference_story: Some(StoryId(1)),
+                    vertical_eccentricity_mm: Some(20.),
+                })],
+                "床板上面",
+            )
+            .unwrap();
+        let g = crate::scene::solid::geometry(&s.project);
+        let wall = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.wall.is_some())
+            .unwrap();
+        let slab = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.slab.is_some())
+            .unwrap();
+        let area = g.parts[wall]
+            .iter()
+            .map(|p| {
+                let a = p.origin;
+                let b = p.world([0., 1., 1.]);
+                assert!(
+                    a[0].min(b[0]) >= 5000.
+                        || a[0].max(b[0]) <= 2000.
+                        || a[2] >= 2400.
+                        || b[2] <= 900.
+                );
+                dist([0.; 3], p.axes[1]) * dist([0.; 3], p.axes[2])
+            })
+            .sum::<f64>();
+        assert_eq!(area, 27_000_000.);
+        let floor = g.parts[slab][0];
+        assert_eq!(floor.origin[2], 3520.);
+        assert_eq!(floor.world([1., 0., 0.])[2], 3370.);
+    }
+
+    #[test]
     fn 分割壁の取付区間だけに倍率を入力し偏心自重と支点反力を照合する() {
         let mut s = bay();
         omit_plates(&mut s);
@@ -4803,6 +4861,22 @@ mod tests {
         s.select([left], crate::state::Selection::Replace);
         let (d, _) = profile::edit(&s, 0, false, 0, "1/8 1/2 650,200,10,16,13").unwrap();
         s.project.commit(d.ops, "ハンチ").unwrap();
+        let g = crate::scene::solid::geometry(&s.project);
+        let right = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.element == Some(ids[1].index()))
+            .unwrap();
+        let a = *g.parts[left].last().unwrap();
+        let b = g.parts[right][0];
+        let end = &g.meshes[a.mesh].vertices[12..];
+        let start = &g.meshes[b.mesh].vertices[..12];
+        assert_eq!(end.len(), 12);
+        for (&u, &v) in end.iter().zip(start) {
+            assert_eq!(a.world(u), b.world(v));
+        }
+        assert_eq!(end[0][1] - end[6][1], 537.5);
         let mut model = s.project.model().clone();
         let center = model.elements[ids[0].index()].section.unwrap();
         model.prepare_girder_profiles().unwrap();

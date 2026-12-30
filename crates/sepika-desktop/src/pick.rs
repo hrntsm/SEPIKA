@@ -10,6 +10,7 @@ pub fn polygon_contains(points: &[Point], [x, y]: Point) -> bool {
         % 2
         == 1
 }
+#[derive(Clone)]
 pub struct Shape {
     pub id: usize,
     pub points: Vec<Point>,

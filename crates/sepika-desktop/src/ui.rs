@@ -114,7 +114,9 @@ enum Action {
     Open,
     Build(Build),
     Through,
-    Profiles,
+    Perspective(Option<bool>),
+    Profiles(Option<View>),
+    Solid,
     Constraints,
     Supports,
     Rigidity(Option<usize>),
@@ -376,9 +378,9 @@ impl Shell {
         let r = sheet.rect;
         let b = [p[0].clamp(r.x, r.x + r.w), p[1].clamp(r.y, r.y + r.h)];
         let ids = if drag.moved() {
-            pick::rectangle(&sheet.shapes, drag.start, b, self.state.through)
+            sheet.pick(drag.start, Some(b), self.state.through)
         } else {
-            pick::point(&sheet.shapes, drag.start, self.state.through)
+            sheet.pick(drag.start, None, self.state.through)
         };
         let mode = if matches!(drag.mode, Selection::Segment(_))
             && !drag.moved()
@@ -903,14 +905,34 @@ impl Shell {
                 }
                 .into()
             }
-            Action::Profiles => {
-                s.profiles = !s.profiles;
-                if s.profiles {
-                    "実断面の輪郭"
+            Action::Perspective(mode) => {
+                if mode.is_some() {
+                    s.view = View::Orbit;
+                    s.expanded = false;
+                }
+                let c = &mut s.cameras[View::Orbit as usize];
+                c.perspective = mode.unwrap_or(!c.perspective);
+                if c.perspective {
+                    "立体図を透視投影に変更"
                 } else {
-                    "軸線表示"
+                    "立体図を平行投影に変更"
                 }
                 .into()
+            }
+            Action::Profiles(view) => {
+                let v = view.unwrap_or(s.view);
+                let style = &mut s.styles[v as usize];
+                *style = style.next(v);
+                format!("{}　{}表示", v.title(), style.label())
+            }
+            Action::Solid => {
+                s.styles[View::Orbit as usize] = MemberStyle::Solid;
+                if s.view_layer() != Layer::Building {
+                    s.layer = Layer::Building
+                }
+                s.view = View::Orbit;
+                s.expanded = false;
+                "立体図　立体表示".into()
             }
             Action::Tab(i) => {
                 s.inspect = true;
@@ -963,7 +985,12 @@ impl Shell {
                 "寸法の表示を変更しました".into()
             }
             Action::Fit => {
-                s.cameras = Default::default();
+                for c in &mut s.cameras {
+                    *c = Camera {
+                        perspective: c.perspective,
+                        ..Default::default()
+                    };
+                }
                 s.expanded = false;
                 "全体表示".into()
             }
@@ -1197,7 +1224,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "mesh" | "準備後の軸材" | "準備後のモデル" => Action::Layer(Layer::Prepared),
         "building" | "建物" => Action::Layer(Layer::Building),
         "plan" | "top" | "伏図" => Action::View(View::Plan),
-        "3d" | "perspective" | "立体図" => Action::View(View::Orbit),
+        "3d" | "立体図" => Action::View(View::Orbit),
         "front" | "軸組図" => Action::View(View::Elevation),
         "fit" | "ze" | "全体表示" => Action::Fit,
         "split" => Action::Split,
@@ -1301,7 +1328,11 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "array" | "配列" => Action::Build(Build::Begin(Tool::Transform(Transform::Array))),
         "delete" => Action::Build(Build::Begin(Tool::Delete)),
         "through" => Action::Through,
-        "profile" => Action::Profiles,
+        "perspective" | "透視" => Action::Perspective(Some(true)),
+        "parallel" | "平行投影" => Action::Perspective(Some(false)),
+        "投影" => Action::Perspective(None),
+        "profile" => Action::Profiles(None),
+        "solid" | "立体表示" => Action::Solid,
         "select" => Action::Pick,
         id => {
             if let Some(i) = project
@@ -1413,6 +1444,13 @@ impl Render for Shell {
                 .enumerate()
                 .map(|(i, &(view, r))| {
                     let mut key = Key::new(&self.state, view, r, c.beam);
+                    key.moving = view == View::Orbit
+                        && self
+                            .drag
+                            .as_ref()
+                            .is_some_and(|d| d.view == view && d.moved)
+                        && self.editor.tool.is_none()
+                        && self.state.view_layer() == Layer::Building;
                     if let Some(levels) = comparison {
                         key.level = levels[i];
                     }
@@ -1438,7 +1476,7 @@ impl Render for Shell {
                 })
                 .collect();
             if let Ok(gpu) = &mut self.renderer {
-                match gpu.draw(&self.sheets, [w, h], scale) {
+                match gpu.draw(&mut self.sheets, [w, h], scale, &self.state) {
                     Ok(true) => self.dirty = false,
                     Ok(false) => window.request_animation_frame(),
                     Err(e) => self.renderer = Err(format!("{e:#}")),
@@ -1503,7 +1541,7 @@ impl Render for Shell {
                         .sheets
                         .iter()
                         .find(|sh| sh.rect.contains(p))
-                        .and_then(|sh| pick::point(&sh.shapes, p, false).first().copied());
+                        .and_then(|sh| sh.pick(p, None, false).first().copied());
                     if shell.state.hover != id {
                         shell.state.hover = id;
                         shell.dirty = true;
@@ -1513,6 +1551,8 @@ impl Render for Shell {
                 if let Some(d) = shell.drag.as_mut() {
                     if e.pressed_button != Some(MouseButton::Right) {
                         shell.drag = None;
+                        shell.dirty = true;
+                        cx.notify();
                         return;
                     }
                     let p = xy(e.position);
@@ -1539,10 +1579,13 @@ impl Render for Shell {
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(|shell, _: &MouseUpEvent, _, cx| {
-                    if let Some(d) = shell.drag.take()
-                        && !d.moved
-                    {
-                        shell.run(Action::Submit, cx)
+                    if let Some(d) = shell.drag.take() {
+                        if d.moved {
+                            shell.dirty = true;
+                            cx.notify()
+                        } else {
+                            shell.run(Action::Submit, cx)
+                        }
                     }
                 }),
             );
@@ -1625,6 +1668,9 @@ mod tests {
     #[test]
     fn コマンドは実在する階と番号に限定する() {
         let p = Project::example();
+        assert!(parse("solid", &p) == Some(Action::Solid));
+        assert!(parse("透視", &p) == Some(Action::Perspective(Some(true))));
+        assert!(parse("parallel", &p) == Some(Action::Perspective(Some(false))));
         assert!(parse("mesh", &p) == Some(Action::Layer(Layer::Prepared)));
         assert!(parse("準備後のモデル", &p) == Some(Action::Layer(Layer::Prepared)));
         assert!(parse("building", &p) == Some(Action::Layer(Layer::Building)));

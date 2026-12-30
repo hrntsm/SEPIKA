@@ -7,6 +7,8 @@ pub struct Camera {
     pub turn: f32,
     pub tilt: f32,
     pub zoom_log: f32,
+    #[serde(default)]
+    pub perspective: bool,
 }
 
 impl Camera {
@@ -179,6 +181,29 @@ pub(crate) struct SavedSelection {
     detail: bool,
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MemberStyle {
+    #[default]
+    Axis,
+    Outline,
+    Solid,
+}
+impl MemberStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Axis => "芯線",
+            Self::Outline => "輪郭",
+            Self::Solid => "立体",
+        }
+    }
+    pub fn next(self, view: View) -> Self {
+        match self {
+            Self::Axis => Self::Outline,
+            Self::Outline if view == View::Orbit => Self::Solid,
+            _ => Self::Axis,
+        }
+    }
+}
 pub struct State {
     pub cad: crate::cad::Settings,
     pub brace_marks: crate::editing::brace::Marks,
@@ -190,7 +215,7 @@ pub struct State {
     pub selection: BTreeSet<usize>,
     pub hover: Option<usize>,
     pub through: bool,
-    pub profiles: bool,
+    pub styles: [MemberStyle; 3],
     pub show_constraints: bool,
     pub show_supports: bool,
     pub rigidity: Option<usize>,
@@ -242,7 +267,7 @@ impl Default for State {
             selection: Default::default(),
             hover: None,
             through: false,
-            profiles: false,
+            styles: Default::default(),
             show_constraints: true,
             show_supports: true,
             rigidity: None,
