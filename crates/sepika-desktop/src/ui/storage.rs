@@ -35,14 +35,14 @@ impl Shell {
 
     pub(super) fn save_recovery(&mut self, serial: u32) -> anyhow::Result<()> {
         let p = &mut self.state.project;
-        let bytes = p.session.ovika_bytes().map_err(anyhow::Error::msg)?;
-        store(&bytes, &p.title, false, serial);
+        let bytes = self.autosave.archive(p)?;
+        store(bytes, &p.title, false, serial);
         Ok(())
     }
     pub(super) fn download_project(&mut self) -> anyhow::Result<String> {
         let p = &mut self.state.project;
-        let bytes = p.session.ovika_bytes().map_err(anyhow::Error::msg)?;
-        store(&bytes, &p.title, true, 0);
+        let bytes = self.autosave.archive(p)?;
+        store(bytes, &p.title, true, 0);
         Ok("OVIKA のダウンロードを開始しました".into())
     }
     pub(super) fn listen_storage(&mut self, cx: &mut Context<Self>) {
