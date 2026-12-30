@@ -40,6 +40,20 @@ pub(super) fn print_document<'a>(
     let row = |r: &'a document::Row| {
         let target = r.target.as_ref().map(|t| t.id.as_str());
         let location = target.map(|id| &index.locations[id]);
+        let mut backlinks: Vec<_> = location
+            .into_iter()
+            .flat_map(|l| &l.backlinks)
+            .map(|id| reference(id))
+            .collect();
+        if let Some(h) = location.and_then(|l| l.earlier_hinges.as_ref()) {
+            backlinks.splice(
+                h.backlink_start..h.backlink_start,
+                h.rows.iter().map(|r| Reference {
+                    id: &r.id,
+                    label: &r.label,
+                }),
+            );
+        }
         Row {
             cells: &r.cells,
             list_column: r.list_column,
@@ -47,11 +61,7 @@ pub(super) fn print_document<'a>(
             target,
             jumps: &r.jumps,
             related: r.links.iter().map(|id| reference(id)).collect(),
-            backlinks: location
-                .into_iter()
-                .flat_map(|l| &l.backlinks)
-                .map(|id| reference(id))
-                .collect(),
+            backlinks,
             figures: location
                 .into_iter()
                 .flat_map(|l| &l.figures)
@@ -84,6 +94,20 @@ pub(super) fn print_document<'a>(
                         title: &t.title,
                         columns: t.columns,
                         rows: t.rows.iter().map(row).collect(),
+                    },
+                    document::Block::HingeHistory(h) => Block::Table {
+                        title: &h.title,
+                        columns: document::HINGE_COLUMNS,
+                        rows: h
+                            .rows
+                            .iter()
+                            .map(|r| Row {
+                                cells: &r.cells,
+                                target: Some(&r.id),
+                                related: vec![reference(&h.parent)],
+                                ..Default::default()
+                            })
+                            .collect(),
                     },
                     document::Block::Figure(f) => {
                         let (svg, unplaced) = svg::print_graphic(f);
@@ -192,8 +216,13 @@ impl<'a> Pages<'a> {
             }
         };
         let mut locations = BTreeMap::new();
-        for &id in index.locations.keys() {
+        for (&id, loc) in &index.locations {
             locations.insert(id, [locate(layout.row_page(id)?)]);
+            if let Some(h) = &loc.earlier_hinges {
+                for row in h.rows {
+                    locations.insert(&row.id, [locate(layout.row_page(&row.id)?)]);
+                }
+            }
         }
         let mut figures = BTreeMap::new();
         for &id in index.figure_ids.values() {

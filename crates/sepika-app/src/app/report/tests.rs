@@ -889,6 +889,7 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
         level: HingeLevel::Crack,
         ductility: 2.4375,
     }]);
+    e.capacity.earlier_hinges.clone_from(&e.ds.earlier_hinges);
     e.ds.hinges = vec![HingeEvent {
         step: 1,
         elem: ElemId(0),
@@ -927,7 +928,48 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
             .find(|f| f["title"].as_str().unwrap().starts_with(name))
             .unwrap()
     };
-    assert!(files["markdown/12_保有水平耐力.md"].contains("2.4375"));
+    let refs: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+    let holding: Value = serde_json::from_str(&files["data/holding.json"]).unwrap();
+    let html = &files["html/12_保有水平耐力.html"];
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    let printed = |id: &str| {
+        print
+            .chapters
+            .iter()
+            .flat_map(|c| &c.blocks)
+            .find_map(|b| match b {
+                sepika_pdf::Block::Table { rows, .. } => rows.iter().find(|r| r.target == Some(id)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    for field in ["ds", "capacity"] {
+        let parent = format!("{field}-{}", saved.evidence_id);
+        let loc = &refs["locations"][&parent];
+        let pointer = format!("/0/record/details/evaluation/{field}");
+        assert_eq!(loc["pointer"], pointer);
+        let history = &loc["earlier_hinges"];
+        assert_eq!(history["count"], 1);
+        let prefix = history["prefix"].as_str().unwrap();
+        let id = format!("{prefix}0");
+        assert!(refs["locations"].get(&id).is_none());
+        assert_eq!(
+            holding.pointer(&pointer).unwrap()["earlier_hinges"][0]["ductility"],
+            2.4375
+        );
+        let start = history["backlink_start"].as_u64().unwrap() as usize;
+        assert_eq!(printed(&parent).backlinks[start].id, id);
+        assert_eq!(printed(&id).related[0].id, parent);
+        assert_eq!(printed(&id).cells, ["0", "0", "0", "Crack", "2.4375"]);
+        assert!(html.contains(&format!(r##"href="#{parent}""##)));
+        assert!(html.contains(&format!(r##"href="#{prefix}""##)));
+        assert!(html.contains(&format!(r#"<tr id="{id}">"#)));
+        assert!(html.contains(&format!(r##"href="#{id}""##)));
+        assert!(files["markdown/12_保有水平耐力.md"].contains(&format!(
+            "2.4375|[根拠・逆引き](../html/12_保有水平耐力.html#{id})"
+        )));
+    }
     assert!(files["markdown/12_保有水平耐力.md"].contains("-0.02"));
     assert!(files["data/references.json"].contains("/capacity/members/0/member_section_forces/2"));
     let distribution = find("外力分布図　保有耐力比較用");
@@ -1524,20 +1566,20 @@ fn 全章と図面が同じ版の計算記録を参照し根拠を逆引きで�
     let files = report.files().unwrap();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 12);
-    assert!(files["index.html"].contains("形式版 12"));
+    assert_eq!(manifest["schema_version"], 13);
+    assert!(files["index.html"].contains("形式版 13"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
-        serde_json::to_string_pretty(&report.checks).unwrap() + "\n"
+        serde_json::to_string(&report.checks).unwrap() + "\n"
     );
     assert_eq!(
         files["data/sources.json"],
-        serde_json::to_string_pretty(&report.sources).unwrap() + "\n"
+        serde_json::to_string(&report.sources).unwrap() + "\n"
     );
     assert_eq!(
         files["data/drift.json"],
-        serde_json::to_string_pretty(&report.drift).unwrap() + "\n"
+        serde_json::to_string(&report.drift).unwrap() + "\n"
     );
     for title in [
         "00_計算概要",
@@ -1575,7 +1617,9 @@ fn 全章と図面が同じ版の計算記録を参照し根拠を逆引きで�
         let svg = &files[path];
         assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>\n"));
         assert!(svg.contains(&report.id));
-        assert!(files[f["chapter"].as_str().unwrap()].contains(path));
+        let chapter = &files[f["chapter"].as_str().unwrap()];
+        assert!(chapter.contains(&format!(r#"<object type="image/svg+xml" data="../{path}""#)));
+        assert!(!chapter.contains("<svg "));
         assert!(!svg.contains("NaN") && !svg.contains("<script"));
         if path.starts_with("figures/checks/") {
             checked = true;
@@ -1585,7 +1629,10 @@ fn 全章と図面が同じ版の計算記録を参照し根拠を逆引きで�
             if let Some(id) = item["target"].as_str() {
                 let loc = &idx["locations"][id];
                 assert!(loc["figures"].as_array().unwrap().iter().any(|p| p == path));
-                assert!(svg.contains(&format!("../../{}#{id}", loc["html"].as_str().unwrap())));
+                assert!(svg.contains(&format!(
+                    r#"href="../../{}#{id}" target="_parent""#,
+                    loc["html"].as_str().unwrap()
+                )));
             }
         }
     }
@@ -1652,10 +1699,7 @@ fn 検定成分から算出方法と共通の材料をたどり材料から逆�
         .any(|id| id.as_str().unwrap().starts_with("use-current-")));
     let page = &files["html/07_断面検定.html"];
     assert!(page.contains("1.1355"));
-    assert!(page.contains(&format!(
-        r#"<td><a href="../html/07_断面検定.html#forces-{}""#,
-        c.evidence_id
-    )));
+    assert!(page.contains(&format!(r##"<td><a href="#forces-{}""##, c.evidence_id)));
     assert!(page.contains(&format!(
         r#"<td><a href="../html/04_構造計算モデル.html#{section}""#
     )));
@@ -2028,7 +2072,8 @@ fn 記録値を再集計せず欠落した反力を補完しない() {
     assert!(!print.contains("123.46"));
     assert!(files["markdown/06_応力解析.md"].contains("支点反力の記録なし"));
     assert!(!files.keys().any(|p| p.starts_with("figures/reactions/")));
-    assert!(files["data/analysis.json"].contains("\"reactions\": null"));
+    let raw: Value = serde_json::from_str(&files["data/analysis.json"]).unwrap();
+    assert_eq!(raw.pointer("/0/reactions"), Some(&Value::Null));
 }
 
 #[test]
@@ -2193,8 +2238,14 @@ fn 全体パースに続く応力図から材端と支点の記録を辿れる()
             && summary.contains("Mz ")
     );
     let page = &files["html/07_断面検定.html"];
-    assert!(page.contains("全体パース") && page.contains("NM 軸＋曲げ"));
-    assert!(page.contains("Q ") && page.contains("ξ="));
+    assert!(page.contains("全体パース"));
+    assert!(files.iter().any(|(path, svg)| {
+        path.starts_with("figures/checks/")
+            && page.contains(&format!(r#"data="../{path}""#))
+            && svg.contains("NM 軸＋曲げ")
+            && svg.contains("Q ")
+            && svg.contains("ξ=")
+    }));
 }
 
 #[test]

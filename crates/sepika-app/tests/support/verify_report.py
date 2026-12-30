@@ -15,11 +15,11 @@ def compact(text):
 
 
 def plain(markup):
-    return html.unescape(re.sub("<[^>]+>", "", markup))
+    return html.unescape(re.sub("<[^>]+>", "", markup.replace("</li><li>", " ")))
 
 
 def unescape_md(text):
-    return html.unescape(re.sub(r"\\(.)", r"\1", text))
+    return plain(re.sub(r"\\(.)", r"\1", text))
 
 
 def pdf_pages(archive, documents, chapters):
@@ -129,6 +129,10 @@ def recorded(data, ref, key, cells):
         assert value["detail"].replace("\n", " ") == cells[6], key
     elif re.fullmatch(r"/\d+/record/details/evaluation/member_ranks/\d+", ref["pointer"]):
         assert cells[:2] == [str(value[0]), value[1]], key
+    elif "/earlier_hinges/" in ref["pointer"]:
+        assert cells[:2] == [str(value["step"]), str(value["elem"])], key
+        assert cells[3] == value["level"], key
+        assert same_values([cells[2], cells[4]], [value["pos"], value["ductility"]]), key
     elif re.fullmatch(r"/secondary_members/\d+/2/transfer/reactions_n/[01]", ref["pointer"]):
         assert cells[2] == force(value), key
     elif re.fullmatch(r"/loads/\d+/route_two_stories/\d+", ref["pointer"]):
@@ -207,6 +211,36 @@ def check_coverage(rows, locations, figures, options):
             assert sum(summary[k] for k in ("recorded", "missing", "reference")) == len(details), key
 
 
+def expand_histories(locations, data, files):
+    for parent, ref in list(locations.items()):
+        if not re.fullmatch(r"/\d+/record/details/evaluation/(ds|capacity)", ref["pointer"]):
+            continue
+        _, i, _, _, _, field = ref["pointer"].split("/")
+        events = data[ref["data"]][int(i)]["record"]["details"]["evaluation"][field]["earlier_hinges"]
+        history = ref.get("earlier_hinges")
+        if not events:
+            assert history is None, parent
+            continue
+        assert history and history["count"] == len(events), parent
+        prefix = history["prefix"]
+        chapter = files[ref["html"]]
+        assert f'href="#{prefix}"' in chapter, parent
+        start = chapter.index(f'<section class="block" id="{prefix}">')
+        assert f'href="#{parent}"' in chapter[start:chapter.index("<tbody>", start)], parent
+        ids = []
+        for j in range(len(events)):
+            key = prefix + str(j)
+            assert key not in locations, key
+            ids.append(key)
+            locations[key] = {
+                "html": ref["html"], "markdown": ref["markdown"], "data": ref["data"],
+                "pointer": f'{ref["pointer"]}/earlier_hinges/{j}',
+            }
+        pos = history["backlink_start"]
+        assert 0 <= pos <= len(ref["backlinks"]), parent
+        ref["backlinks"][pos:pos] = ids
+
+
 def verify(archive):
     data = {k: json.loads(archive.read(k)) for k in archive.namelist() if k.endswith(".json")}
     files = {
@@ -215,11 +249,17 @@ def verify(archive):
         if k.endswith((".md", ".html", ".svg"))
     }
     manifest = data["manifest.json"]
+    schema = data[manifest["schema"]]
+    assert manifest["schema_version"] == schema["properties"]["schema_version"]["const"]
     assert sorted(manifest["files"]) == sorted(archive.namelist())
     refs = data[manifest["references"]]
+    expand_histories(refs["locations"], data, files)
     assert manifest["report_id"] == refs["report_id"] == data[manifest["figures"]]["report_id"]
     pages = data.get(manifest.get("pages"))
     figures = data[manifest["figures"]]["figures"]
+    file_pattern = schema["$defs"]["figures"]["properties"]["figures"]["items"]["properties"]["file"]["pattern"]
+    for fig in figures:
+        assert re.fullmatch(file_pattern, fig["file"]), fig["file"]
     assert sorted(f["file"] for f in figures) == sorted(k for k in files if k.endswith(".svg"))
     assert bool(pages) == any(k.endswith(".pdf") for k in archive.namelist())
     docs = {}
@@ -256,7 +296,7 @@ def verify(archive):
     rows = {}
     for name, content in files.items():
         if name.endswith((".html", ".svg")):
-            assert not re.search(r'(?:href|src)="(?:[a-z]+:|//)', content, re.I), name
+            assert not re.search(r'(?:href|src|data)="(?:[a-z]+:|//)', content, re.I), name
         if name.endswith(".md"):
             for line in content.splitlines():
                 if "[根拠・逆引き](../" in line:
@@ -276,8 +316,9 @@ def verify(archive):
             (loc,) = pages["locations"][key]
             n, link = location(loc)
             assert f'href="{link}"' in row, key
-        body = row.split('<td class="refs">')[0]
-        cells = [plain(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", body, re.S)]
+        if "/earlier_hinges/" in ref["pointer"]:
+            assert f'href="#{key}"' in row, key
+        cells = [plain(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)[:-1]]
         assert cells and cells == rows.pop((ref["markdown"], ref["html"] + "#" + key)), key
         recorded(data, ref, key, cells)
         if not pages:
@@ -303,13 +344,18 @@ def verify(archive):
         key = fig["id"]
         chapter = fig["chapter"]
         tag = f'<details class="figure" id="{key}"'
-        before, after = files[chapter].split(tag, 1)
-        attrs, after = after.split(">", 1)
+        body = files[chapter]
+        start = body.index(tag)
+        end = body.index(">", start)
+        attrs = body[start + len(tag):end]
         assert attrs in ("", " open"), key
         if pages:
             n, link = location(pages["figures"][key])
-            assert f'href="{link}"' in before.rsplit("<a ", 1)[1], key
-        inline = after.split("</details>", 1)[0]
+            assert f'href="{link}"' in body[body.rindex("<a ", 0, start):start], key
+        inline = body[end + 1:body.index("</details>", end)]
+        assert f'href="../{fig["file"]}"' in inline, key
+        assert f'<object type="image/svg+xml" data="../{fig["file"]}"' in inline, key
+        assert "<svg " not in inline, key
         source = files[fig["file"]]
         svg = compact(plain(source))
         md = files[chapter.replace("html/", "markdown/").replace(".html", ".md")]
@@ -325,11 +371,10 @@ def verify(archive):
                 target = item["target"]
                 ref = refs["locations"][target]
                 anchor = ref["html"] + "#" + target
-                assert f'href="../../{anchor}"' in source and f'href="../{anchor}"' in inline, key
+                assert f'href="../../{anchor}" target="_parent"' in source, key
             values.extend((item["label"], item["detail"]))
-        embedded = compact(plain(inline))
         for value in map(compact, values):
-            assert value in svg and value in embedded and (not pages or value in area), (key, value[:60])
+            assert value in svg and (not pages or value in area), (key, value[:60])
     print(f"{len(docs)} 巻　{len(texts)} 頁　根拠 {len(refs['locations'])} 件　図 {len(figures)} 件")
 
 

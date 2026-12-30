@@ -1,5 +1,5 @@
 use super::{
-    document::{Block, Chapter, Row, Table},
+    document::{Block, Chapter, Row, Table, HINGE_COLUMNS},
     links::Index,
     markup::escape,
     SCHEMA_VERSION,
@@ -31,7 +31,7 @@ pub(super) fn page(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' file:; script-src 'self' file:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' file:; script-src 'self' file:; object-src 'self' file:; frame-src 'self' file:; base-uri 'none'; form-action 'none'">
 <title>{title} ｜ SEPIKA</title>
 <link rel="stylesheet" href="{base}assets/report.css">
 <script defer src="{base}assets/report.js"></script>
@@ -81,11 +81,42 @@ pub(super) fn page(
                         pdf_link(&mut out, pages, &pages.figures[f.id.as_str()]);
                     }
                     let open = if f.expanded { " open" } else { "" };
-                    writeln!(out,r#"<details class="figure" id="{}"{open}><summary>{}　{}</summary><a href="../{}">SVGを開く</a>　<a href="../data/figures.json">図面索引</a><div class="scroll">{}</div></details>"#,f.id,f.id,escape(&f.title),f.file,super::svg::render(f,index,"../")).unwrap();
+                    writeln!(
+                        out,
+                        r#"<details class="figure" id="{id}"{open}><summary>{id}　{title}</summary><a href="../{file}">SVGを開く</a>　<a href="../data/figures.json">図面索引</a><div class="scroll"><object type="image/svg+xml" data="../{file}" aria-label="{title}"></object></div></details>"#,
+                        id = f.id,
+                        title = escape(&f.title),
+                        file = f.file,
+                    )
+                    .unwrap();
                 }
                 Block::List(items) => list(&mut out, items.iter().map(String::as_str)),
                 Block::Note(s) => writeln!(out, "<p>{}</p>", escape(s)).unwrap(),
-                Block::Table(t) => table(&mut out, t, index, header.pages),
+                Block::Table(t) => table(&mut out, t, c.html, index, header.pages),
+                Block::HingeHistory(h) => {
+                    writeln!(out, r##"<section class="block" id="{}"><h2>{}</h2><div class="scroll history" tabindex="0"><table><thead><tr>"##, h.prefix, escape(&h.title)).unwrap();
+                    for column in HINGE_COLUMNS {
+                        write!(out, r#"<th scope="col">{column}</th>"#).unwrap();
+                    }
+                    writeln!(
+                        out,
+                        r##"<th scope="col"><a href="#{}">評価点へ</a></th></tr></thead><tbody>"##,
+                        h.parent
+                    )
+                    .unwrap();
+                    for row in &h.rows {
+                        write!(out, r#"<tr id="{}">"#, row.id).unwrap();
+                        for cell in &row.cells {
+                            write!(out, "<td>{}</td>", escape(cell)).unwrap();
+                        }
+                        write!(out, r##"<td><a href="#{}">この行</a>"##, row.id).unwrap();
+                        if let Some(pages) = header.pages {
+                            pdf_link(&mut out, pages, &pages.locations[row.id.as_str()][0]);
+                        }
+                        out.push_str("</td></tr>\n");
+                    }
+                    out.push_str("</tbody></table></div></section>\n");
+                }
             }
         }
     } else {
@@ -122,7 +153,21 @@ fn list<'a>(out: &mut String, items: impl Iterator<Item = &'a str>) {
     out.push_str("</ul>");
 }
 
-fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::pdf::Pages<'_>>) {
+fn href(chapter: &str, dest: &str, id: &str) -> String {
+    if chapter == dest {
+        format!("#{id}")
+    } else {
+        format!("../{dest}#{id}")
+    }
+}
+
+fn table(
+    out: &mut String,
+    t: &Table,
+    chapter: &str,
+    index: &Index<'_>,
+    pages: Option<&super::pdf::Pages<'_>>,
+) {
     writeln!(
         out,
         "<section class=\"block\"><h2>{}</h2>",
@@ -158,8 +203,8 @@ fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::p
                 let dest = &index.locations[id.as_str()];
                 write!(
                     out,
-                    r#"<td><a href="../{}#{id}" title="{}">{}</a></td>"#,
-                    dest.html,
+                    r#"<td><a href="{}" title="{}">{}</a></td>"#,
+                    href(chapter, dest.html, id),
                     escape(dest.label),
                     escape(cell)
                 )
@@ -196,30 +241,30 @@ fn table(out: &mut String, t: &Table, index: &Index<'_>, pages: Option<&super::p
             let dest = &index.locations[id.as_str()];
             write!(
                 out,
-                r#"<a href="../{}#{id}" aria-label="{}の詳細を見る">詳細を見る</a>"#,
-                dest.html,
+                r#"<a href="{}" aria-label="{}の詳細を見る">詳細を見る</a>"#,
+                href(chapter, dest.html, id),
                 escape(dest.label)
             )
             .unwrap();
         } else if row.target.is_some() {
             out.push_str("<details><summary>根拠・逆引き</summary>");
-            row_links(out, row, index);
+            row_links(out, row, chapter, index);
             out.push_str("</details>");
         } else {
-            row_links(out, row, index);
+            row_links(out, row, chapter, index);
         }
         out.push_str("</td></tr>\n");
     }
     out.push_str("</tbody></table></div></section>\n");
 }
 
-fn row_links(out: &mut String, row: &Row, index: &Index<'_>) {
+fn row_links(out: &mut String, row: &Row, chapter: &str, index: &Index<'_>) {
     let link = |out: &mut String, id: &str| {
         let dest = &index.locations[id];
         write!(
             out,
-            r#"<a href="../{}#{id}">{}</a>"#,
-            dest.html,
+            r#"<a href="{}">{}</a>"#,
+            href(chapter, dest.html, id),
             escape(dest.label)
         )
         .unwrap();
@@ -244,6 +289,14 @@ fn row_links(out: &mut String, row: &Row, index: &Index<'_>) {
     }
     if let Some(t) = &row.target {
         let here = &index.locations[t.id.as_str()];
+        if let Some(h) = &here.earlier_hinges {
+            write!(
+                out,
+                r##"<a href="#{}">評価ステップより前のヒンジ事象 {} 件</a>"##,
+                h.prefix, h.count
+            )
+            .unwrap();
+        }
         for path in &here.figures {
             let name = path.rsplit('/').next().unwrap_or(path);
             write!(out, r#"<a href="../{path}">図 {name}</a>"#).unwrap();

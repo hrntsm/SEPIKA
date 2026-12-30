@@ -1,5 +1,5 @@
 use super::{
-    document::{Block, Chapter},
+    document::{Block, Chapter, HINGE_COLUMNS},
     links::Index,
 };
 use std::fmt::Write;
@@ -41,6 +41,30 @@ pub(super) fn render(c: &Chapter, index: &Index<'_>) -> String {
                 md.push('\n');
             }
             Block::Note(s) => writeln!(md, "{}\n", text(s)).unwrap(),
+            Block::HingeHistory(h) => {
+                writeln!(
+                    md,
+                    "## {}\n\n[評価点へ](../{}#{})\n",
+                    text(&h.title),
+                    c.html,
+                    h.parent
+                )
+                .unwrap();
+                writeln!(
+                    md,
+                    "|{}|参照|\n|{}",
+                    HINGE_COLUMNS.join("|"),
+                    "---|".repeat(HINGE_COLUMNS.len() + 1)
+                )
+                .unwrap();
+                for row in &h.rows {
+                    for cell in &row.cells {
+                        write!(md, "|{}", text(cell)).unwrap();
+                    }
+                    writeln!(md, "|[根拠・逆引き](../{}#{})|", c.html, row.id).unwrap();
+                }
+                md.push('\n');
+            }
             Block::Table(t) => {
                 writeln!(md, "## {}\n", text(&t.title)).unwrap();
                 if t.rows.is_empty() {

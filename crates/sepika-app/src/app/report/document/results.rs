@@ -1835,28 +1835,33 @@ impl Report<'_> {
                     let status = match &p.earlier_hinges {
                         Some(events) => {
                             if !events.is_empty() {
-                                let t = c.table(
-                                    format!("{label}　{name}　評価ステップより前のヒンジ事象"),
-                                    &["ステップ", "部材", "位置 ξ", "レベル", "塑性率"],
-                                );
-                                for (j, h) in events.iter().enumerate() {
-                                    t.row(cells![
-                                        h.step,
-                                        h.elem.0,
-                                        h.pos,
-                                        format!("{:?}", h.level),
-                                        h.ductility
-                                    ])
-                                    .at(
-                                        format!("{id}-earlier-{j}"),
-                                        format!(
+                                let prefix = format!("h{i}-{field}-");
+                                let rows = events
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(j, h)| HingeRow {
+                                        id: format!("{prefix}{j}"),
+                                        label: format!(
                                             "{label} {name} step {} 部材 #{}",
                                             h.step, h.elem.0
                                         ),
-                                        format!("{path}/earlier_hinges/{j}"),
-                                    )
-                                    .link(&id);
-                                }
+                                        cells: [
+                                            h.step.to_string(),
+                                            h.elem.0.to_string(),
+                                            h.pos.to_string(),
+                                            format!("{:?}", h.level),
+                                            h.ductility.to_string(),
+                                        ],
+                                    })
+                                    .collect();
+                                c.blocks.push(Block::HingeHistory(HingeHistory {
+                                    title: format!(
+                                        "{label}　{name}　評価ステップより前のヒンジ事象"
+                                    ),
+                                    parent: id.clone(),
+                                    prefix,
+                                    rows,
+                                }));
                             }
                             "記録あり"
                         }

@@ -212,26 +212,22 @@ fn wrap(s: &str, limit: usize) -> Vec<String> {
     lines
 }
 
-fn link(out: &mut String, id: &str, index: &Index<'_>, base: &str) {
+fn link(out: &mut String, id: &str, index: &Index<'_>) {
     let loc = &index.locations[id];
     write!(
         out,
-        r#"<a href="{base}{}#{id}"><title>{}</title>"#,
+        r#"<a href="../../{}#{id}" target="_parent"><title>{}</title>"#,
         loc.html,
         escape(loc.label)
     )
     .unwrap();
 }
 
-pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
-    sheet(
-        f,
-        &format!("計算書 {}", index.report_id),
-        Some((index, base)),
-    )
+pub(super) fn render(f: &Figure, index: &Index<'_>) -> String {
+    sheet(f, &format!("計算書 {}", index.report_id), Some(index))
 }
 
-pub(super) fn sheet(f: &Figure, source: &str, links: Option<(&Index<'_>, &str)>) -> String {
+pub(super) fn sheet(f: &Figure, source: &str, links: Option<&Index<'_>>) -> String {
     let mut body = String::new();
     let title = escape(&f.title);
     let id = escape(source);
@@ -258,8 +254,8 @@ pub(super) fn sheet(f: &Figure, source: &str, links: Option<(&Index<'_>, &str)>)
             continue;
         }
         let (color, _, _, dash) = paint(item.ink);
-        if let (Some(key), Some((index, base))) = (&item.target, links) {
-            link(&mut body, key, index, base);
+        if let (Some(key), Some(index)) = (&item.target, links) {
+            link(&mut body, key, index);
         }
         writeln!(body,r#"<path d="M35 {y}h10" stroke="{color}" stroke-width="4" stroke-dasharray="{dash}"/><text x="55" y="{y}" fill="{color}" font-weight="bold">{}</text>"#,escape(&item.label)).unwrap();
         for line in wrap(&item.detail, 94) {
@@ -309,7 +305,7 @@ pub(super) fn print_graphic(f: &Figure) -> (String, usize) {
     (svg, omitted)
 }
 
-fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> (usize, usize) {
+fn graphic(body: &mut String, f: &Figure, links: Option<&Index<'_>>) -> (usize, usize) {
     let print = links.is_none();
     let mut omitted = 0;
     let v = View::fit(f);
@@ -326,8 +322,8 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
                 }
                 _ => None,
             };
-            if let Some((id, (index, base))) = target.zip(links) {
-                link(body, id, index, base);
+            if let Some((id, index)) = target.zip(links) {
+                link(body, id, index);
             }
             draw(body, &v, s);
             if links.is_some() && target.is_some() {
@@ -394,8 +390,8 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
             continue;
         };
         taken.push(([a, b], w));
-        if let Some((key, (index, base))) = item.target.as_ref().zip(links) {
-            link(&mut badges, key, index, base);
+        if let Some((key, index)) = item.target.as_ref().zip(links) {
+            link(&mut badges, key, index);
         }
         writeln!(body,r##"<path stroke="{color}" d="M{x} {y}L{a} {b}"/><circle cx="{x}" cy="{y}" r="3" fill="{color}"/>"##).unwrap();
         writeln!(badges,r##"<g transform="translate({a} {b})"><rect x="{}" y="-12" width="{w}" height="24" rx="5" stroke="{color}" stroke-dasharray="{dash}" stroke-width="{width}" fill="white"/><text text-anchor="middle" y="5" fill="{color}" font-weight="bold">{label}</text><title>{}　{}</title></g>"##,-w/2.,i+1,escape(&item.detail)).unwrap();
@@ -407,7 +403,7 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
     (top, omitted)
 }
 
-fn captions(out: &mut String, v: &View, f: &Figure, links: Option<(&Index<'_>, &str)>) -> usize {
+fn captions(out: &mut String, v: &View, f: &Figure, links: Option<&Index<'_>>) -> usize {
     let mut taken = Vec::<(Point, f64, f64)>::new();
     let mut labels = String::new();
     let mut omitted = 0;
@@ -449,8 +445,8 @@ fn captions(out: &mut String, v: &View, f: &Figure, links: Option<(&Index<'_>, &
             continue;
         };
         taken.push(([a, b], w, h));
-        if let Some((id, (index, base))) = item.target.as_ref().zip(links) {
-            link(&mut labels, id, index, base);
+        if let Some((id, index)) = item.target.as_ref().zip(links) {
+            link(&mut labels, id, index);
         }
         writeln!(out,r#"<path d="M{x:.2} {y:.2}L{a:.2} {b:.2}" stroke="{color}" stroke-width="1.2"/><circle cx="{x:.2}" cy="{y:.2}" r="3" fill="{color}"/>"#).unwrap();
         writeln!(labels,r#"<g transform="translate({a:.2} {b:.2})" font-size="15" fill="{color}" text-anchor="middle"><title>{}</title><rect x="{}" y="{}" width="{w}" height="{h}" rx="2" fill="white" fill-opacity="0.96"/>"#,escape(&item.detail),-w/2.,-h/2.).unwrap();

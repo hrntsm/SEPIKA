@@ -32,7 +32,7 @@ pub use coverage::{ReportCoverage, ReportDetail, ReportRequirement};
 
 pub use info::{LoadBasis, ReportInfo, ReportMaterial, RequirementReview};
 pub use package::{PrintOptions, ReportFormat, ReportOutput, ReportSnapshot};
-const SCHEMA_VERSION: u32 = 12;
+const SCHEMA_VERSION: u32 = 13;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum ReportRoute {

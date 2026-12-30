@@ -1,5 +1,8 @@
 //! 文書内の参照・逆引き。計算の依存関係と分けて管理する。
-use super::{document::Chapter, BTreeMap, Serialize};
+use super::{
+    document::{Block, Chapter, HingeRow},
+    BTreeMap, Serialize,
+};
 
 #[derive(Serialize)]
 pub(super) struct Index<'a> {
@@ -19,7 +22,18 @@ pub(super) struct Location<'a> {
     pub pointer: &'a str,
     pub related: &'a [String],
     pub backlinks: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub earlier_hinges: Option<HistoryIndex<'a>>,
     pub figures: Vec<&'a str>,
+}
+
+#[derive(Serialize)]
+pub(super) struct HistoryIndex<'a> {
+    pub prefix: &'a str,
+    pub count: usize,
+    pub backlink_start: usize,
+    #[serde(skip)]
+    pub rows: &'a [HingeRow],
 }
 
 impl<'a> Index<'a> {
@@ -44,6 +58,7 @@ impl<'a> Index<'a> {
                         pointer: &t.pointer,
                         related: &row.links,
                         backlinks: Vec::new(),
+                        earlier_hinges: None,
                         figures: Vec::new(),
                     };
                     if locations.insert(t.id.as_str(), location).is_some() {
@@ -52,18 +67,46 @@ impl<'a> Index<'a> {
                 }
             }
         }
-        for row in chapters.iter().flat_map(Chapter::rows) {
-            for (_, id) in &row.jumps {
-                if !locations.contains_key(id.as_str()) {
-                    return Err(format!("掲載先のないセル参照です　{id}"));
+        let mut prefixes = std::collections::HashSet::new();
+        for block in chapters.iter().flat_map(|c| &c.blocks) {
+            let rows = match block {
+                Block::HingeHistory(h) => {
+                    let parent = locations
+                        .get_mut(h.parent.as_str())
+                        .ok_or_else(|| format!("ヒンジ履歴の評価点がありません　{}", h.parent))?;
+                    if parent.earlier_hinges.is_some() || !prefixes.insert(&h.prefix) {
+                        return Err(format!("ヒンジ履歴の参照が重複しています　{}", h.prefix));
+                    }
+                    parent.earlier_hinges = Some(HistoryIndex {
+                        prefix: &h.prefix,
+                        count: h.rows.len(),
+                        backlink_start: parent.backlinks.len(),
+                        rows: &h.rows,
+                    });
+                    if h.rows.iter().any(|r| locations.contains_key(r.id.as_str())) {
+                        return Err(format!(
+                            "ヒンジ履歴と行の参照IDが重複しています　{}",
+                            h.prefix
+                        ));
+                    }
+                    continue;
                 }
-            }
-            for id in &row.links {
-                let dest = locations
-                    .get_mut(id.as_str())
-                    .ok_or_else(|| format!("掲載先のない参照です　{id}"))?;
-                if let Some(t) = &row.target {
-                    dest.backlinks.push(&t.id);
+                Block::Table(t) => &t.rows,
+                _ => continue,
+            };
+            for row in rows {
+                for (_, id) in &row.jumps {
+                    if !locations.contains_key(id.as_str()) {
+                        return Err(format!("掲載先のないセル参照です　{id}"));
+                    }
+                }
+                for id in &row.links {
+                    let dest = locations
+                        .get_mut(id.as_str())
+                        .ok_or_else(|| format!("掲載先のない参照です　{id}"))?;
+                    if let Some(t) = &row.target {
+                        dest.backlinks.push(&t.id);
+                    }
                 }
             }
         }
