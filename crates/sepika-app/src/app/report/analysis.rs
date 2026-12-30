@@ -167,7 +167,7 @@ impl<'a> Report<'a> {
                 let mut rows = record.clone();
                 // 剛床主節点の未使用自由度の自動拘束を支点に見せない。実反力があれば必ず残す。
                 rows.nodes.retain(|(id, forces)| {
-                    crate::app::calculation_records::is_recorded_support(model, *id, forces)
+                    sepika_job::calculation::is_recorded_support(model, *id, forces)
                 });
                 rows
             }),

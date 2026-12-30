@@ -1,5 +1,6 @@
 //! 保存済みの静的応答と検定対象の断面力を照合し、必要な長期応答を補って部材を検定する。
 
+use crate::calculation::CalculationStage;
 use crate::AnalysisSettings;
 use sepika_core::ids::LoadCaseId;
 use sepika_core::ids::LoadCombinationId;
@@ -29,14 +30,6 @@ pub struct VerifiedFrame<'a> {
 pub enum DesignTargets {
     All,
     Single(DesignLoad, LoadTerm),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CalculationStage {
-    Preparation,
-    Static,
-    Frame,
-    Floor,
 }
 
 pub fn needs_segments(model: &Model) -> Result<bool, String> {
@@ -92,7 +85,7 @@ pub fn check_girders(input: &Model, settings: &AnalysisSettings) -> Result<Girde
 }
 
 /// 準備済みの入力でケースを一度だけ解く。検定時だけ取付点の伝達力を応力回復に使う。
-pub fn calculate_members(
+pub(crate) fn calculate_members(
     mut work: Model,
     settings: &AnalysisSettings,
     notices: Vec<sepika_core::diagnostic::Diagnostic>,

@@ -1,19 +1,9 @@
-//! 作業コピーで準備・応力解析・断面算定を順に実行し、現在入力と一致する一回分だけを採用する。
-use super::{
-    ratio_preview::RatioPreview, App, DiagSeverity, ElemId, PreparationResult, ResultInputKey,
-};
-pub use sepika_job::member_design::CalculationStage;
-use sepika_job::member_design::{GirderChecks, GirderCuts};
-use sepika_job::static_analysis::StaticFailure;
+//! 入力と条件を照合し、同じ実行の応答・検定だけを物件の記録に採用する。
+use super::{ratio_preview::RatioPreview, App, DiagSeverity, ElemId, ResultInputKey};
+use sepika_job::calculation::{self, CalculationResults};
+pub use sepika_job::calculation::{CalculationScope, CalculationStage};
+use sepika_job::member_design::GirderCuts;
 use std::collections::HashMap;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum CalculationScope {
-    Preparation,
-    Static,
-    #[default]
-    Design,
-}
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct MemberDetails {
@@ -37,10 +27,17 @@ pub enum CalculationStatus {
 pub struct Calculation {
     input: super::references::InputReference,
     conditions: Vec<u8>,
-    preparation: PreparationResult,
-    analysis: Option<GirderChecks>,
-    design: bool,
-    pub notices: Vec<(DiagSeverity, String)>,
+    results: CalculationResults,
+}
+
+impl Calculation {
+    pub fn notices(&self) -> impl Iterator<Item = (DiagSeverity, &str)> {
+        self.results
+            .preparation
+            .notices
+            .iter()
+            .map(|d| (d.severity, d.message.as_str()))
+    }
 }
 
 impl App {
@@ -48,7 +45,7 @@ impl App {
     pub fn calculation_task(
         &self,
         scope: CalculationScope,
-        mut advance: impl FnMut(CalculationStage) -> Result<(), String> + Send + 'static,
+        advance: impl FnMut(CalculationStage) -> Result<(), String> + Send + 'static,
     ) -> impl FnOnce() -> Result<Calculation, String> + Send + 'static {
         let input = self.input_reference();
         let conditions = self.job_input();
@@ -56,130 +53,18 @@ impl App {
         let settings = self.core.analysis_cfg;
         let period = self.design_seismic_period();
         move || {
-            advance(CalculationStage::Preparation)?;
-            settings.apply_parallelism();
-            model.validate_reference_ids().map_err(|e| e.to_string())?;
-            model
-                .validate_frame_node_counts()
-                .map_err(|e| e.to_string())?;
-            model.inspect_frame().linear_input()?;
-            let segmented = sepika_job::member_design::needs_segments(&model)?;
-            let (work, report) = sepika_job::segment_analysis::prepare_segments(&model, &settings)
-                .map_err(|e| e.to_string())?;
-            let mut diagnostics = Self::diagnose_input(&work);
-            diagnostics.extend(report.notices);
-            let notices: Vec<_> = diagnostics
-                .iter()
-                .map(|d| (d.severity, d.message.clone()))
-                .collect();
-            let counts = |level| notices.iter().filter(|(l, _)| *l == level).count();
-            if counts(DiagSeverity::Error) > 0 {
-                return Err(notices
-                    .into_iter()
-                    .filter(|(l, _)| *l == DiagSeverity::Error)
-                    .map(|(_, s)| s)
-                    .collect::<Vec<_>>()
-                    .join(" / "));
-            }
-            let mut preparation = sepika_job::preparation_result::build_preparation_result(
-                &work,
+            let results = calculation::run(
+                &model,
                 &settings,
-                &report.panels,
                 period,
-                (0, counts(DiagSeverity::Warning)),
+                scope,
+                Self::diagnose_input,
+                advance,
             )?;
-            preparation.notices = diagnostics;
-            let design = scope == CalculationScope::Design;
-            let analysis = if scope == CalculationScope::Preparation {
-                None
-            } else {
-                if !preparation.is_ready() {
-                    return Err("準備計算に未解決の項目があります".into());
-                }
-                if work.load_cases.is_empty() {
-                    return Err("荷重ケースがありません".into());
-                }
-                if design && !work.combinations.iter().any(|c| !c.display_only) {
-                    return Err("断面検定対象の荷重組合せがありません".into());
-                }
-                let mut run = sepika_job::member_design::calculate_members(
-                    work,
-                    &settings,
-                    vec![],
-                    segmented,
-                    design,
-                    advance,
-                )?;
-                if let Some(StaticFailure::Case(_, s) | StaticFailure::Combination(_, s)) =
-                    run.responses.failures.first()
-                {
-                    return Err(s.clone());
-                }
-                if !run.support_errors.is_empty() {
-                    return Err(run.support_errors.join(" / "));
-                }
-                if run.responses.cases.len() != model.load_cases.len()
-                    || run.responses.combos.len() != model.combinations.len()
-                    || run
-                        .responses
-                        .cases
-                        .iter()
-                        .any(|(id, _)| model.load_case(*id).is_none())
-                    || run.responses.combos.iter().any(|(id, terms)| {
-                        sepika_core::load_combo::combination(&model, *id)
-                            .and_then(|combo| {
-                                sepika_core::load_combo::effective_combination_terms(
-                                    combo,
-                                    &model.load_cases,
-                                )
-                            })
-                            .as_ref()
-                            != Ok(terms)
-                    })
-                {
-                    return Err("準備後の荷重ケース・組合せが入力と対応しません".into());
-                }
-                for (_, response) in &mut run.responses.cases {
-                    if response.disp.len() < model.nodes.len() {
-                        return Err(format!(
-                            "入力節点 {} 点に対し変位の記録が {} 点です",
-                            model.nodes.len(),
-                            response.disp.len()
-                        ));
-                    }
-                    let reactions = response
-                        .support_reactions
-                        .as_mut()
-                        .ok_or("支点反力がありません")?;
-                    reactions.nodes.retain(|(id, forces)| {
-                        id.index() < model.nodes.len()
-                            || super::calculation_records::is_recorded_support(
-                                &run.prepared,
-                                *id,
-                                forces,
-                            )
-                    });
-                    if let Some((id, _)) = reactions
-                        .nodes
-                        .iter()
-                        .find(|(id, _)| id.index() >= model.nodes.len())
-                    {
-                        return Err(format!(
-                            "解析節点 #{} の支点反力を入力節点に対応付けられません",
-                            id.0
-                        ));
-                    }
-                    response.disp.truncate(model.nodes.len());
-                }
-                Some(run)
-            };
             Ok(Calculation {
                 input,
                 conditions,
-                preparation,
-                analysis,
-                design,
-                notices,
+                results,
             })
         }
     }
@@ -192,7 +77,7 @@ impl App {
         }
         use super::diagnostics::DiagnosticScope;
         self.clear_attempt(&DiagnosticScope::Preparation);
-        if calculation.analysis.is_some() {
+        if calculation.results.analysis.is_some() {
             self.clear_attempt(&DiagnosticScope::StaticBatch);
             self.clear_attempt(&DiagnosticScope::Design);
             self.clear_attempt(&DiagnosticScope::Floor);
@@ -201,22 +86,17 @@ impl App {
         scoped.staleness.unsaved_changes = true;
         scoped.last_error = None;
         scoped.last_notice = None;
-        scoped.preparation = Some(calculation.preparation);
+        scoped.preparation = Some(calculation.results.preparation);
         scoped.staleness.preparation_stale = false;
         self.core.scoped.preparation_diagnostics = Some(self.preparation_section());
-        if let Some(run) = calculation.analysis {
+        if let Some(run) = calculation.results.analysis {
             if let Some(b) = self.core.scoped.results.as_mut() {
                 b.clear_design_results();
             }
             self.core.scoped.staleness.design_stale = true;
             self.store_static_results(run.responses, true, false);
-            if calculation.design {
-                self.finish_design(
-                    true,
-                    true,
-                    run.rows,
-                    (run.beams, run.slabs, run.support_errors),
-                );
+            if let Some(design) = run.design {
+                self.finish_design(true, true, design.rows, design.floor);
                 if let Some(record) = self
                     .core
                     .scoped
@@ -225,8 +105,8 @@ impl App {
                     .and_then(|b| b.calculation_records.design.as_mut())
                 {
                     record.details = Some(MemberDetails {
-                        cuts: run.cuts,
-                        attachments: run.attachments,
+                        cuts: design.cuts,
+                        attachments: design.attachments,
                     });
                 }
             }
@@ -234,7 +114,11 @@ impl App {
         Ok(())
     }
 
-    pub fn recorded_ratios(&self) -> Result<RatioPreview, String> {
+    fn recorded_batch(&self) -> Result<(&super::ResultsBundle, &MemberDetails), String> {
+        let scoped = &self.core.scoped;
+        if scoped.staleness.results_stale || scoped.staleness.design_stale {
+            return Err("応力解析または断面算定の再計算が必要です".into());
+        }
         self.require_design_input()?;
         let bundle = self
             .core
@@ -242,11 +126,19 @@ impl App {
             .results
             .as_ref()
             .ok_or("検定記録がありません")?;
+        if !bundle.check_all_combinations {
+            return Err("計算実行で一括検定してください".into());
+        }
         let record = self.recorded_design(bundle)?;
         let details = record
             .details
             .as_ref()
             .ok_or("計算実行で一括検定してください")?;
+        Ok((bundle, details))
+    }
+
+    pub fn recorded_ratios(&self) -> Result<RatioPreview, String> {
+        let (bundle, details) = self.recorded_batch()?;
         Ok(RatioPreview::with_details(
             &self.core.model,
             bundle,
@@ -259,9 +151,9 @@ impl App {
     pub fn calculation_status(&self) -> CalculationStatus {
         use CalculationStatus::*;
         let s = &self.core.scoped;
-        let Some(b) = s.results.as_ref() else {
+        if s.results.is_none() {
             return Missing;
-        };
+        }
         let complete = !s.staleness.results_stale
             && !self.core.model.load_cases.is_empty()
             && self.core.model.load_cases.iter().all(|c| {
@@ -276,13 +168,9 @@ impl App {
         if !complete {
             return RecalculateStatic;
         }
-        if s.staleness.design_stale
-            || self.require_design_input().is_err()
-            || !b.check_all_combinations
-            || self.recorded_design(b).is_err()
-        {
+        let Ok((b, _)) = self.recorded_batch() else {
             return RecalculateDesign;
-        }
+        };
         let (_, overall) =
             sepika_design_jp::design_batch::Envelope::batch_overview(&b.design_rows, |_| {});
         let failed = b

@@ -9,19 +9,6 @@ use sepika_design_jp::{CheckOutcome, CheckRatioFilter};
 use sepika_solver::nonlinear::pushover::PushoverSign;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn is_recorded_support(
-    model: &sepika_core::model::Model,
-    id: sepika_core::ids::NodeId,
-    forces: &[f64; 6],
-) -> bool {
-    *forces != [0.; 6]
-        || !model.is_automatic_seismic_master_restraint(id)
-        || model
-            .node(id)
-            .and_then(|n| n.support_spring)
-            .is_some_and(|k| k.iter().any(|v| *v > 0.))
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CalculationRecords {
     #[serde(default)]

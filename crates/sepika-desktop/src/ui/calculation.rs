@@ -142,8 +142,8 @@ impl Shell {
                     "計算を停止しました。前回の記録は変更していません".into()
                 } else {
                     match result.and_then(|run| {
-                        for (level, msg) in &run.notices {
-                            sh.log(diagnostic_text(*level, msg));
+                        for (level, msg) in run.notices() {
+                            sh.log(diagnostic_text(level, msg));
                         }
                         sh.state.project.session.apply_calculation(run)
                     }) {
