@@ -56,6 +56,7 @@ async function test(channel) {
   try {
     await page.goto("http://127.0.0.1:" + server.address().port + "/");
     await mark("sample");
+    assert.equal(await page.title(), "SEPIKA Web版");
     await ready();
     const cdp = await page.context().newCDPSession(page);
     const compose = (text) =>
@@ -84,7 +85,7 @@ async function test(channel) {
     const sample = await download();
     const load = () =>
       page.locator("#input").setInputFiles({
-        name: "試用.ovika",
+        name: "例題.ovika",
         mimeType: "application/octet-stream",
         buffer: sample,
       });
@@ -118,11 +119,41 @@ async function test(channel) {
     await ready();
     await command("seismic");
     assert((await field()).equals(edited), "再読込後に地域係数 Z が一致しません");
+    // 最初の応答を止め、処理時間に依存せず Esc と再実行を確認する。
+    await page.evaluate(() => {
+      globalThis.runs = [];
+      document.addEventListener("calculation-state", (e) => globalThis.runs.push(e.detail));
+      const NativeWorker = globalThis.Worker;
+      globalThis.Worker = class extends NativeWorker {
+        constructor(...args) {
+          super(...args);
+          globalThis.Worker = NativeWorker;
+          this.addEventListener("message", (event) => event.stopImmediatePropagation());
+        }
+      };
+    });
+    await command("check");
+    await page.waitForFunction(() => globalThis.runs.length === 1);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => globalThis.runs.length === 2);
+    await frame();
+    await command("check");
+    await page.waitForFunction(() => globalThis.runs.length === 4);
+    await frame();
+    assert.deepEqual(await page.evaluate(() => globalThis.runs), [true, false, true, false]);
+    await mark("restored");
     await command("calculate");
     await page.mouse.click(380, 691);
     await mark("saved");
     const recorded = await download();
     assert(recorded.length > sample.length, "計算記録を含む OVIKA を取得できません");
+    if (process.env.SEPIKA_HANDOFF_DIR) {
+      const path = require("node:path");
+      require("node:fs").writeFileSync(
+        path.join(process.env.SEPIKA_HANDOFF_DIR, channel + ".ovika"),
+        recorded,
+      );
+    }
     const failNextWrite = () =>
       page.evaluate(() => {
         const put = IDBObjectStore.prototype.put;

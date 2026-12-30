@@ -2399,7 +2399,7 @@ mod tests {
             s.short_checks = short;
             let check = s.member_ratios(girder).unwrap();
             let summary = s.check_summary(girder);
-            assert!(summary.contains(check.peak.verdict));
+            assert!(summary.contains(check.peak.verdict.as_ref()));
             assert!(summary.contains(&crate::scene::results::ratio_text(&check.peak)));
             assert!(check.stations.len() >= 3);
             assert!(check.peak.ratio.is_some(), "{check:?}");

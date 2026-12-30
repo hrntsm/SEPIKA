@@ -10,17 +10,31 @@ impl Shell {
         s.detail = true;
         s.dock = Dock::Command;
         s.expanded = false;
-        s.project.ratios = None;
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.sheets.clear();
         self.dirty = true;
+        let task = match super::calculation::preview(&s.project.session, cx) {
+            Ok(task) => task,
+            Err(e) => {
+                self.log(format!("Error　断面算定　{e}"));
+                cx.notify();
+                return;
+            }
+        };
         self.loading = true;
-        let compute = s.project.session.ratio_preview_task();
-        self.log("断面算定　静的解析・全組合せを検定中".into());
-        let task = cx.background_executor().spawn(async move { compute() });
+        self.calculation.running = Some(cancelled.clone());
+        self.log("断面算定　静的解析・全組合せを検定中　Esc で中断".into());
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
                 shell.loading = false;
+                shell.calculation.running = None;
+                if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                    shell.log("一括検定を中断しました。計算記録は変更していません".into());
+                    cx.notify();
+                    return;
+                }
+                let result = result.and_then(|response| response.complete(&shell.state.project.session));
                 match &result {
                     Err(e) => shell.log(format!("Error　断面算定　{e}")),
                     Ok(v) => {
@@ -260,7 +274,7 @@ impl Controls<'_, '_> {
                             m.key
                         ))
                         .child(spacer())
-                        .child(r.item)
+                        .child(r.item.to_string())
                         .child(value(r)),
                 );
             }
@@ -286,7 +300,7 @@ impl Controls<'_, '_> {
                 })
                 .child(value(peak).text_size(px(18.)))
                 .child(spacer())
-                .child(bold(peak.verdict).text_color(rgb(ratio_ink(peak)))),
+                .child(bold(peak.verdict.to_string()).text_color(rgb(ratio_ink(peak)))),
         );
         let Some(current) = chosen(&m.stations, s.ratio_xi.or(peak.xi).unwrap_or(0.5)) else {
             return panel.child("検定位置が記録されていません");
@@ -319,7 +333,7 @@ impl Controls<'_, '_> {
                             .truncate()
                             .child(r.combination.clone()),
                     )
-                    .child(div().w(px(62.)).text_center().child(r.item))
+                    .child(div().w(px(62.)).text_center().child(r.item.to_string()))
                     .child(value(r).w(px(66.)).text_right()),
             );
         }
@@ -344,7 +358,7 @@ impl Controls<'_, '_> {
                     row()
                         .mt(px(5.))
                         .child(bold(r.combination.clone()))
-                        .child(bold(r.item))
+                        .child(bold(r.item.to_string()))
                         .child(spacer())
                         .child(value(r)),
                 )
@@ -356,7 +370,7 @@ impl Controls<'_, '_> {
                     .px(px(6.))
                     .py(px(4.))
                     .child(div().flex_1().child(case.combination.clone()))
-                    .child(case.item)
+                    .child(case.item.to_string())
                     .child(value(case).w(px(66.)).text_right()),
             );
             if let Some(sides) = case.force_sides_n {

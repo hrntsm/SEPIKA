@@ -1,5 +1,10 @@
 let worker, result, pending, seq = 0, active = 0;
 const queue = [];
+let idleTimer;
+function releaseWorker() {
+  worker?.terminate();
+  worker = null;
+}
 function signal(event) {
   if (!pending) {
     queue.push(event);
@@ -12,10 +17,9 @@ function signal(event) {
 function finish(text, dispose) {
   active = 0;
   document.dispatchEvent(new CustomEvent("calculation-state", { detail: false }));
-  if (dispose) {
-    worker?.terminate();
-    worker = null;
-  }
+  // WASM の線形メモリは縮小できない。続けて計算しないときは Worker ごと解放する。
+  if (dispose) releaseWorker();
+  else idleTimer = setTimeout(releaseWorker, 60000);
   signal(text);
 }
 globalThis.nextCalculation = () =>
@@ -31,6 +35,7 @@ globalThis.cancelCalculation = () => {
   finish("停止", true);
 };
 globalThis.beginCalculation = (view) => {
+  clearTimeout(idleTimer);
   document.dispatchEvent(new CustomEvent("calculation-state", { detail: true }));
   const job = active = ++seq;
   const bytes = view.slice();

@@ -40,20 +40,33 @@ impl Run {
 
     pub(super) async fn wait(
         self,
-        mut update: impl FnMut(String) -> bool,
+        update: impl FnMut(String) -> bool,
     ) -> Result<Calculation, String> {
-        loop {
-            let event = next().await.as_string().unwrap_or_default();
-            if event == "done" {
-                return self.0.complete(&response());
-            }
-            let Some(text) = event.strip_prefix("progress:") else {
-                return Err(event);
-            };
-            if !update(text.to_owned()) {
-                cancel();
-                return Err("画面を閉じたため計算を停止しました".into());
-            }
+        self.0.complete(&receive(update).await?)
+    }
+}
+
+pub(super) async fn receive(mut update: impl FnMut(String) -> bool) -> Result<Vec<u8>, String> {
+    loop {
+        let event = next().await.as_string().unwrap_or_default();
+        if event == "done" {
+            return Ok(response());
+        }
+        let Some(text) = event.strip_prefix("progress:") else {
+            return Err(event);
+        };
+        if !update(text.to_owned()) {
+            cancel();
+            return Err("画面を閉じたため計算を停止しました".into());
         }
     }
+}
+
+pub(in crate::ui) fn preview(
+    app: &App,
+    _: &mut Context<Shell>,
+) -> Result<impl Future<Output = super::PreviewResult> + use<>, String> {
+    let (data, pending) = app.web_ratio_request()?;
+    begin(&data);
+    Ok(async move { pending.decode(&receive(|_| true).await?) })
 }

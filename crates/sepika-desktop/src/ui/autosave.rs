@@ -17,6 +17,8 @@ pub(super) struct Autosave {
     serial: u32,
     status: Status,
     timer: Option<gpui::Task<()>>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    archive: Option<((u64, u64), Vec<u8>)>,
 }
 
 impl Autosave {
@@ -31,7 +33,27 @@ impl Autosave {
         self.serial = self.serial.wrapping_add(1);
         self.observed = (!new).then(|| project.session.save_revision());
         self.timer = None;
+        #[cfg(any(target_arch = "wasm32", test))]
+        {
+            self.archive = None;
+        }
         self.status = Status::Idle;
+    }
+
+    // 読み込んだファイルには失効済みの記録が残り得るため、アプリで再生成した出力だけを再利用する。
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn archive(&mut self, project: &mut Project) -> anyhow::Result<&[u8]> {
+        let revision = project.session.save_revision();
+        if self
+            .archive
+            .as_ref()
+            .is_none_or(|(saved, _)| *saved != revision)
+        {
+            self.archive = None;
+            let bytes = project.session.ovika_bytes().map_err(anyhow::Error::msg)?;
+            self.archive = Some((revision, bytes));
+        }
+        Ok(&self.archive.as_ref().unwrap().1)
     }
 
     fn observe(&mut self, project: &Project) -> Option<u32> {
@@ -40,6 +62,14 @@ impl Autosave {
             return None;
         }
         self.observed = Some(revision);
+        #[cfg(any(target_arch = "wasm32", test))]
+        if self
+            .archive
+            .as_ref()
+            .is_some_and(|(saved, _)| *saved != revision)
+        {
+            self.archive = None;
+        }
         self.serial = self.serial.wrapping_add(1);
         self.status = Status::Waiting;
         Some(self.serial)
@@ -150,6 +180,33 @@ mod tests {
         assert!(save.failed());
         save.retry();
         assert!(save.observe(&state.project).is_some());
+    }
+
+    #[test]
+    fn 出力は入力と計算記録の両方が同じ間だけ再利用し物件切替で破棄する() {
+        let mut p = Project::example();
+        let mut a = Autosave::opened(&p);
+        let original = a.archive(&mut p).unwrap().to_vec();
+        let mut cfg = p.session.state().analysis_cfg;
+        cfg.z = 0.9;
+        assert!(p.session.commit_analysis_settings(cfg));
+        let changed = a.archive(&mut p).unwrap().to_vec();
+        assert_ne!(original, changed);
+        let read = Project::from_ovika("条件.ovika".into(), &changed).unwrap();
+        assert_eq!(read.session.state().analysis_cfg.z, 0.9);
+        let run = p
+            .session
+            .calculation_task(CalculationScope::Preparation, |_| Ok(()))()
+        .unwrap();
+        p.session.apply_calculation(run).unwrap();
+        let updated = a.archive(&mut p).unwrap();
+        let read = Project::from_ovika("記録.ovika".into(), updated).unwrap();
+        assert!(read.session.state().scoped.preparation.is_some());
+        assert_ne!(updated, changed);
+        let cached = updated.as_ptr();
+        assert_eq!(a.archive(&mut p).unwrap().as_ptr(), cached);
+        a.reset(&Project::example(), false);
+        assert!(a.archive.is_none());
     }
 
     #[test]

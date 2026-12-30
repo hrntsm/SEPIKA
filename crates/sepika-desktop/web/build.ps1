@@ -21,12 +21,27 @@ $assets = "index.html", "storage.js", "bridge.js", "worker.js"
 foreach ($name in $assets) { Copy-Item (Join-Path $PSScriptRoot $name) $dist }
 Copy-Item "crates/sepika-pdf/fonts/OFL.txt" $dist
 
-# Worker と画面が同じ版を利用できるよう、配信内容の変更時だけキャッシュを切り替える。
+# ローカル配信にも事前圧縮した WASM を使い、非対応環境向けに元のファイルを残す。
+$wasmPath = Join-Path $dist "sepika_bg.wasm"
+$inputStream = [IO.File]::OpenRead($wasmPath)
+try {
+    $outStream = [IO.File]::Create("$wasmPath.br")
+    try {
+        $br = [IO.Compression.BrotliStream]::new($outStream, [IO.Compression.CompressionLevel]::Optimal)
+        try { $inputStream.CopyTo($br) } finally { $br.Dispose() }
+    } finally { $outStream.Dispose() }
+} finally { $inputStream.Dispose() }
+
+# 画面と Worker が同じ版のときだけオフライン用の更新を有効にする。
 $worker = Join-Path $PSScriptRoot "sw.js"
-$hashes = foreach ($asset in ($assets + @("sepika.js", "sepika_bg.wasm", "OFL.txt"))) {
-    (Get-FileHash (Join-Path $dist $asset)).Hash
+$integrity = [ordered]@{}
+foreach ($asset in ($assets + @("sepika.js", "sepika_bg.wasm", "OFL.txt"))) {
+    $url = if ($asset -eq "index.html") { "/" } else { "/$asset" }
+    $hash = (Get-FileHash (Join-Path $dist $asset) -Algorithm SHA256).Hash
+    $integrity[$url] = "sha256-" + [Convert]::ToBase64String([Convert]::FromHexString($hash))
 }
-$hashes += (Get-FileHash $worker).Hash
-$version = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($hashes -join ""))))
-(Get-Content -Raw $worker).Replace("__VERSION__", $version) | Set-Content -Encoding utf8NoBOM (Join-Path $dist "sw.js")
+$table = ConvertTo-Json -Compress $integrity
+$script = (Get-Content -Raw $worker).Replace('"__FILES__"', $table)
+$version = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($script)))
+$script.Replace("__VERSION__", $version) | Set-Content -Encoding utf8NoBOM (Join-Path $dist "sw.js")
 Write-Output "node `"$(Join-Path $PSScriptRoot 'serve.cjs')`" `"$dist`""
