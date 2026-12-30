@@ -97,7 +97,7 @@ impl Report<'_> {
                 self.id,
                 self.sources.len()
             ))
-            .chain(self.gaps.iter().cloned())
+            .chain(self.summary())
             .chain(
                 coverage
                     .iter()

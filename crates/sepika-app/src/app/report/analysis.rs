@@ -27,6 +27,15 @@ pub(super) struct Analysis<'a> {
     pub wall_shares: &'a [sepika_solver::statics::linear::StoryWallShare],
     pub reactions: Option<SupportReactions>,
     pub gaps: Vec<String>,
+    pub cuts: Vec<Cut<'a>>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Cut<'a> {
+    pub design_run: &'a str,
+    pub member: ElemId,
+    #[serde(flatten)]
+    pub point: &'a sepika_job::member_design::GirderCut,
 }
 
 impl Analysis<'_> {
@@ -59,6 +68,80 @@ fn load_kind(model: &Model, case: StaticCaseKey) -> &'static str {
 }
 
 impl<'a> Report<'a> {
+    pub(super) fn attach_cuts(&mut self, app: &'a App) -> Result<(), String> {
+        if !self
+            .analysis
+            .iter()
+            .any(|a| matches!(a.key, ResultInputKey::Combo(_)))
+        {
+            return Ok(());
+        }
+        let Ok((design_run, cuts)) = app.recorded_cuts() else {
+            self.gaps.push(
+                "応力解析　取付点の左右は「断面算定まで」の照合済み記録がある場合に収録します"
+                    .into(),
+            );
+            return Ok(());
+        };
+        if cuts.is_empty() {
+            return Ok(());
+        }
+        if self.diagnostics.iter().any(|s| {
+            s.scope == Some(Scope::Design)
+                && matches!(s.status, Status::Previous | Status::Failed | Status::Stale)
+        }) || (self.options.checks && self.checks.source_id.is_none())
+        {
+            self.gaps
+                .push("応力解析　検定記録が無効のため取付点の左右を除外しました".into());
+            return Ok(());
+        }
+        for a in &mut self.analysis {
+            let ResultInputKey::Combo(id) = a.key else {
+                continue;
+            };
+            let Some(points) = cuts.get(&id) else {
+                continue;
+            };
+            if points.is_empty() {
+                continue;
+            }
+            let forces: BTreeMap<_, _> = a.members.iter().map(|(id, m)| (*id, m)).collect();
+            for (&member, cuts) in points {
+                let m = forces
+                    .get(&member)
+                    .ok_or("取付点に対応する部材の応力がありません")?;
+                for point in cuts {
+                    if !(0.0..=1.0).contains(&point.xi)
+                        || !m.at.iter().any(|(xi, _)| *xi == point.xi)
+                        || !point
+                            .force_sides_n
+                            .iter()
+                            .flatten()
+                            .chain(&point.i_nmm)
+                            .chain(&point.j_nmm)
+                            .all(|x| x.is_finite())
+                    {
+                        return Err(format!(
+                            "部材 #{} の取付点の位置または断面力が不正です",
+                            member.0
+                        ));
+                    }
+                    a.cuts.push(Cut {
+                        design_run,
+                        member,
+                        point,
+                    });
+                }
+            }
+            a.cuts.sort_by(|a, b| {
+                a.member
+                    .cmp(&b.member)
+                    .then(a.point.xi.total_cmp(&b.point.xi))
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn analysis_rows(&mut self, app: &'a App, b: &'a ResultsBundle) {
         let keys = b
             .statics
@@ -172,6 +255,7 @@ impl<'a> Report<'a> {
                 rows
             }),
             gaps,
+            cuts: Vec::new(),
         })
     }
 }

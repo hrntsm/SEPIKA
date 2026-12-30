@@ -323,15 +323,19 @@ impl Chapter {
     }
 }
 
-pub(super) fn model_sheets(model: &Model) -> Chapter {
-    let mut c = Chapter {
+fn drawing_chapter() -> Chapter {
+    Chapter {
         title: "構造図",
         html: "index.html",
         markdown: "",
         data: "",
         blocks: vec![],
         listings: vec![],
-    };
+    }
+}
+
+pub(super) fn model_sheets(model: &Model) -> Chapter {
+    let mut c = drawing_chapter();
     let (views, gaps) = frames::frames(model, &model.axes);
     frames::model_drawings(&mut c, model, &views, gaps);
     sections::draw(&mut c, model, &[], None);
@@ -339,6 +343,22 @@ pub(super) fn model_sheets(model: &Model) -> Chapter {
 }
 
 impl Report<'_> {
+    pub(super) fn result_sheets(&self) -> Chapter {
+        let mut c = drawing_chapter();
+        let mut number = 0;
+        for (i, a) in self.analysis.iter().enumerate() {
+            let model = &self.inputs[&a.snapshot_id].model;
+            a.moment_view(&mut c, model, i + 1);
+            a.draw(&mut c, model, &mut number, self.load_direction(&a.key));
+        }
+        if let Some(run) = &self.checks.source_id {
+            self.check_drawings(&mut c);
+            self.floor_drawings(&mut c);
+            sections::draw(&mut c, self.model, self.checks.bars, Some(run));
+        }
+        c
+    }
+
     pub(super) fn input_drawings(
         &self,
         c: &mut Chapter,

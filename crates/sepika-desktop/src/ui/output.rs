@@ -1,11 +1,11 @@
 use super::*;
-use crate::project::Output;
+use crate::project::{Output, OutputKind};
 use sepika_app::app::{ReportFormat, ReportOutput, ReportRoute};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Cmd {
-    Show(bool),
+    Show(OutputKind),
     Format(ReportFormat),
     Route(bool),
     Analysis,
@@ -15,6 +15,7 @@ pub(super) enum Cmd {
     Holding,
     Size,
     Binding,
+    Inspect,
     Generate,
     Save,
 }
@@ -23,8 +24,8 @@ impl Output {
     fn update(&mut self, cmd: Cmd) {
         let o = &mut self.options;
         match cmd {
-            Cmd::Show(drawings) if drawings == self.drawings => return,
-            Cmd::Show(drawings) => self.drawings = drawings,
+            Cmd::Show(kind) if kind == self.kind => return,
+            Cmd::Show(kind) => self.kind = kind,
             Cmd::Format(f) => self.format = f,
             Cmd::Route(y) => {
                 let route = if y { &mut o.route_y } else { &mut o.route_x };
@@ -42,12 +43,13 @@ impl Output {
             Cmd::Holding => o.holding = !o.holding,
             Cmd::Size => self.print.a3 = !self.print.a3,
             Cmd::Binding => self.print.binding_margin = !self.print.binding_margin,
-            Cmd::Generate | Cmd::Save => return,
+            Cmd::Inspect | Cmd::Generate | Cmd::Save => return,
         }
         self.ready = None;
+        self.summary = None;
     }
     fn extension(&self) -> &'static str {
-        if self.drawings || self.format.is_zip(self.print) {
+        if self.kind != OutputKind::Report || self.format.is_zip(self.print) {
             "zip"
         } else {
             "pdf"
@@ -59,8 +61,13 @@ type Generate = Box<dyn FnOnce() -> Result<ReportOutput, String> + Send>;
 
 fn generate(p: &Project) -> Result<Generate, String> {
     let cfg = &p.output;
-    if cfg.drawings {
-        let snapshot = p.session.drawing_snapshot();
+    if cfg.kind != OutputKind::Report {
+        let snapshot = if cfg.kind == OutputKind::ResultSheets {
+            p.session
+                .result_drawing_snapshot(cfg.options.analysis, cfg.options.checks)?
+        } else {
+            p.session.drawing_snapshot()
+        };
         Ok(Box::new(move || snapshot.generate()))
     } else {
         let snapshot = p
@@ -102,6 +109,16 @@ impl Shell {
         cx.notify();
         let p = &mut self.state.project;
         match cmd {
+            Cmd::Inspect => {
+                p.output.ready = None;
+                let o = p.output.options;
+                let options = if p.output.kind == OutputKind::ResultSheets {
+                    sepika_app::app::ReportOptions::for_drawings(o.analysis, o.checks)
+                } else {
+                    Ok(o)
+                };
+                p.output.summary = Some(options.and_then(|v| p.session.report_summary(v)));
+            }
             Cmd::Generate => {
                 p.output.ready = None;
                 let work = match generate(p) {
@@ -155,10 +172,10 @@ impl Shell {
                     .map(PathBuf::from)
                     .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let ext = p.output.extension();
-                let stem = if p.output.drawings {
-                    "構造図"
-                } else {
-                    "計算書"
+                let stem = match p.output.kind {
+                    OutputKind::Report => "計算書",
+                    OutputKind::InputSheets => "構造図",
+                    OutputKind::ResultSheets => "計算結果図",
                 };
                 let prompt = cx.prompt_for_new_path(&dir, Some(&format!("{stem}.{ext}")));
                 self.loading = true;
@@ -206,14 +223,39 @@ impl Controls<'_, '_> {
         let btn = |label: &str, cmd, on| self.button(label.to_owned(), Action::Output(cmd), on);
         let mut top = row()
             .child(bold(p.title.clone()).truncate().flex_1())
-            .child(btn("計算書", Cmd::Show(false), !cfg.drawings))
-            .child(btn("図面", Cmd::Show(true), cfg.drawings))
+            .child(btn(
+                "計算書",
+                Cmd::Show(OutputKind::Report),
+                cfg.kind == OutputKind::Report,
+            ))
+            .child(btn(
+                "入力図",
+                Cmd::Show(OutputKind::InputSheets),
+                cfg.kind == OutputKind::InputSheets,
+            ))
+            .child(btn(
+                "結果図",
+                Cmd::Show(OutputKind::ResultSheets),
+                cfg.kind == OutputKind::ResultSheets,
+            ))
+            .when(cfg.kind != OutputKind::InputSheets, |row| {
+                row.child(btn("記録を照合", Cmd::Inspect, false))
+            })
             .child(btn("内容を作成", Cmd::Generate, false));
         if matches!(cfg.ready, Some(Ok(_))) {
             top = top.child(btn(&format!("保存 .{}", cfg.extension()), Cmd::Save, true));
         }
         let mut body = div().text_size(px(13.)).child(top);
-        if cfg.drawings {
+        if cfg.kind == OutputKind::ResultSheets {
+            body = body
+                .child(
+                    row()
+                        .child(bold("収録する結果図"))
+                        .child(btn("応力解析", Cmd::Analysis, o.analysis))
+                        .child(btn("断面検定・床", Cmd::Checks, o.checks)),
+                )
+                .child("現在の入力と照合できた結果図（SVG）と入力断面リストを ZIP に収録します。");
+        } else if cfg.kind == OutputKind::InputSheets {
             body = body
                 .child(
                     div().child("略伏図・略軸組図・断面図（SVG）と断面リストを ZIP に収録します。"),
@@ -278,15 +320,22 @@ impl Controls<'_, '_> {
                     "物件 {}　入力版 {}{pages}",
                     doc.input.project, doc.input.generation
                 )))
-                .children(doc.notes.iter().enumerate().map(|(i, t)| {
+                .children(doc.notes.iter().map(|t| {
                     div()
                         .child(t.clone())
-                        .when(i > 0, |d| d.text_color(rgb(HOT)))
+                        .when(t.starts_with("要確認 "), |d| d.text_color(rgb(HOT)))
                 }))
             }
             Some(Err(e)) => body.child(div().child(e.clone()).text_color(rgb(HOT))),
-            None => body
-                .child(div().child("内容を作成後、物件・入力版と収録状況を確認して保存します。")),
+            None => match &cfg.summary {
+                Some(Ok(lines)) => body
+                    .child(bold("収録予定　記録件数は合否を示しません"))
+                    .children(lines.iter().map(|t| div().child(t.clone()))),
+                Some(Err(e)) => body.child(div().child(e.clone()).text_color(rgb(HOT))),
+                None => body.child(
+                    div().child("内容を作成後、物件・入力版と収録状況を確認して保存します。"),
+                ),
+            },
         }
     }
 }
@@ -297,12 +346,13 @@ mod tests {
     #[test]
     fn 図面と計算書の条件や入力を変えると保存対象を破棄する() {
         let mut p = crate::editing::frame("9000 / 6000 / 3500", 0).unwrap();
-        p.output.update(Cmd::Show(true));
+        p.output.update(Cmd::Show(OutputKind::InputSheets));
         let drawings = Arc::new(generate(&p).unwrap()().unwrap());
         assert_eq!(drawings.input, p.session.input_reference());
         assert_eq!(p.output.extension(), "zip");
         for cmd in [
-            Cmd::Show(false),
+            Cmd::Show(OutputKind::ResultSheets),
+            Cmd::Show(OutputKind::Report),
             Cmd::Format(ReportFormat::Pdf),
             Cmd::Size,
             Cmd::Binding,
@@ -310,7 +360,9 @@ mod tests {
             Cmd::Checks,
         ] {
             p.output.ready = Some(Ok(drawings.clone()));
+            p.output.summary = Some(Ok(vec![]));
             p.output.update(cmd);
+            assert!(p.output.summary.is_none());
             assert!(p.output.ready.is_none());
         }
         assert_eq!(p.output.extension(), "pdf");
@@ -373,6 +425,15 @@ mod tests {
         );
         assert!(app.recorded_ratios().is_err());
         assert!(app.recorded_floor_checks().is_err());
+        assert!(app.result_drawing_snapshot(false, true).is_err());
+        assert!(app.result_drawing_snapshot(true, false).is_ok());
+        let preview = app.report_summary(p.output.options).unwrap();
+        assert!(
+            preview
+                .iter()
+                .any(|s| s.contains("断面検定　検定結果がありません"))
+        );
+        assert!(preview.iter().any(|s| s.contains("取付点の左右 0 組")));
     }
 
     #[test]
@@ -388,6 +449,10 @@ mod tests {
         );
         assert!(doc.notes.iter().any(|n| n.starts_with("断面検定")));
         assert!(p.session.current_design_results().is_none());
+        p.output.update(Cmd::Show(OutputKind::ResultSheets));
+        assert!(generate(&p).is_err());
+        p.output.update(Cmd::Show(OutputKind::InputSheets));
+        assert!(generate(&p).is_ok());
     }
     #[test]
     fn 保存先は指定した形式の拡張子だけを受ける() {

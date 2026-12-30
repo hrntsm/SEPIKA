@@ -316,8 +316,12 @@ impl Controls<'_, '_> {
         for &(name, ico) in tools[s.stage] {
             let a = match name {
                 "計算実行" => Action::Calculation(calculation::Cmd::Show),
-                "計算書" => Action::Output(output::Cmd::Show(false)),
-                "図面" => Action::Output(output::Cmd::Show(true)),
+                "計算書" => {
+                    Action::Output(output::Cmd::Show(crate::project::OutputKind::Report))
+                }
+                "図面" => {
+                    Action::Output(output::Cmd::Show(crate::project::OutputKind::InputSheets))
+                }
                 "全体チェック" => Action::Review(review::Cmd::All(1.)),
                 "準備計算" => Action::Review(review::Cmd::Prepare(1.)),
                 "層応答" => Action::Review(review::Cmd::Response),

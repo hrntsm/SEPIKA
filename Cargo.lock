@@ -6324,6 +6324,7 @@ dependencies = [
  "serde_json",
  "wgpu 29.0.3",
  "windows 0.62.2",
+ "zip",
 ]
 
 [[package]]

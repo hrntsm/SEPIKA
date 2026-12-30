@@ -1849,6 +1849,57 @@ fn beam_with_recorded_verdicts() -> App {
 }
 
 #[test]
+fn 部材の包絡が未確定でも照合件数と記載状況は位置ごとの判定を使う() {
+    let mut app = beam_with_recorded_verdicts();
+    let positions = &mut app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .calculation_records
+        .design
+        .as_mut()
+        .unwrap()
+        .positions;
+    for p in positions.iter_mut() {
+        p.incomplete = true;
+        p.ok = Some(true);
+        p.reason = None;
+    }
+    positions[0].ok = Some(false);
+    positions[0].reason = Some("一部の検定項目が未検定".into());
+    positions[1].ok = None;
+    let ids: Vec<_> = positions
+        .iter()
+        .take(3)
+        .map(|p| format!("member-{}", p.id))
+        .collect();
+    let summary = app.report_summary(Default::default()).unwrap();
+    assert!(
+        summary.iter().any(|s| s.contains("未検定を含む 2）")),
+        "{summary:?}"
+    );
+    let requirements = app.preview_calculation_report(Default::default()).unwrap();
+    let details = &requirements
+        .iter()
+        .find(|r| r.id == "C28")
+        .unwrap()
+        .x
+        .details;
+    for (i, expected) in ["一部未検定", "判定なし", "検定済み"]
+        .into_iter()
+        .enumerate()
+    {
+        let row = details
+            .iter()
+            .find(|r| r.evidence_id.as_deref() == Some(ids[i].as_str()))
+            .unwrap();
+        assert_eq!(row.calculation, Some(expected));
+    }
+}
+
+#[test]
 fn 検定比図は丸め前の判定と期間別最大の記録を使い未記録の配筋位置を補わない() {
     let app = beam_with_recorded_verdicts();
     let files = Report::collect(&app).unwrap().files().unwrap();
@@ -3535,6 +3586,40 @@ fn 分担率は解析記録を使い欠落した部材を再集計しない() {
         .details
         .iter()
         .any(|d| d.status == "記録あり" && d.element == "部材別の水平力分担"));
+}
+
+#[test]
+fn 結果図は入力図と分けて応力だけを同じ実行の索引と単独で開ける図にする() {
+    let app = beam();
+    assert!(app.result_drawing_snapshot(false, false).is_err());
+    assert!(App::default().result_drawing_snapshot(false, true).is_err());
+    assert!(app.result_drawing_snapshot(false, true).is_ok());
+    let report = Report::collect(&app).unwrap();
+    let run = &report.analysis[0].source_id;
+    let output = app
+        .result_drawing_snapshot(true, false)
+        .unwrap()
+        .generate()
+        .unwrap();
+    let path = save_fixture(&output, "result-sheets");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let index = std::io::read_to_string(zip.by_name("index.html").unwrap()).unwrap();
+    assert!(index.contains("計算結果図") && index.contains(run) && index.contains("断面リスト"));
+    assert!(!index.contains("検定比図"));
+    let mut names = std::collections::HashSet::new();
+    for i in 0..zip.len() {
+        let file = zip.by_index(i).unwrap();
+        let name = file.name().unwrap().into_owned();
+        if name == "index.html" {
+            continue;
+        }
+        assert!(index.contains(&name) && names.insert(name));
+        let svg = std::io::read_to_string(file).unwrap();
+        assert!(!svg.contains("href="));
+    }
+    assert!(!names.is_empty());
 }
 
 #[test]

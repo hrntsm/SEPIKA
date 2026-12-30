@@ -7,8 +7,25 @@ use std::collections::HashMap;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct MemberDetails {
+    #[serde(default)]
+    shapes: calculation::CheckedShapes,
     cuts: GirderCuts,
     attachments: HashMap<ElemId, Vec<f64>>,
+}
+
+impl MemberDetails {
+    pub(super) fn shape_at(
+        &self,
+        member: ElemId,
+        xi: f64,
+    ) -> Option<&sepika_core::section_shape::SectionShape> {
+        self.shapes
+            .get(&member)?
+            .iter()
+            .find(|(station, _)| *station == xi)?
+            .1
+            .as_ref()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +122,7 @@ impl App {
                     .and_then(|b| b.calculation_records.design.as_mut())
                 {
                     record.details = Some(MemberDetails {
+                        shapes: design.shapes,
                         cuts: design.cuts,
                         attachments: design.attachments,
                     });
@@ -135,6 +153,11 @@ impl App {
             .as_ref()
             .ok_or("計算実行で一括検定してください")?;
         Ok((bundle, details))
+    }
+
+    pub(super) fn recorded_cuts(&self) -> Result<(&str, &GirderCuts), String> {
+        let (bundle, details) = self.recorded_batch()?;
+        Ok((bundle.run_id(&ResultInputKey::Design)?, &details.cuts))
     }
 
     pub fn recorded_ratios(&self) -> Result<RatioPreview, String> {

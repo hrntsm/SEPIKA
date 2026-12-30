@@ -57,9 +57,18 @@ impl Axis {
             .is_some_and(|([x, y], d)| (x * p[0] + y * p[1] - d).abs() <= 1.)
     }
 }
+#[derive(Default, Clone, Copy, PartialEq)]
+pub enum OutputKind {
+    #[default]
+    Report,
+    InputSheets,
+    ResultSheets,
+}
+
 #[derive(Default)]
 pub struct Output {
-    pub drawings: bool,
+    pub summary: Option<Result<Vec<String>, String>>,
+    pub kind: OutputKind,
     pub options: sepika_app::app::ReportOptions,
     pub format: sepika_app::app::ReportFormat,
     pub print: sepika_app::app::PrintOptions,
@@ -246,6 +255,7 @@ impl Project {
         self.calculation_status.take();
         self.floor_checks.take();
         self.output.ready = None;
+        self.output.summary = None;
     }
     pub fn refresh(&mut self) {
         self.clear_analysis_views();
