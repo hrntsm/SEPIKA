@@ -1067,11 +1067,6 @@ impl App {
             wall_structure: self.core.wall_structure,
             column_ranks: &column_ds.candidates,
             registered_reviews: saved_ds.map_or(&[], |input| input.member_reviews.as_slice()),
-            column_reviews: column_ds
-                .member_reviews
-                .into_iter()
-                .chain(column_qu.member_reviews)
-                .collect(),
             column_unavailable: &report.column_unavailable,
             bond_for: &|id| bonds.for_member(id),
         };
@@ -2401,10 +2396,71 @@ mod tests {
     }
 
     #[test]
-    fn 壁の根拠は対応する保留だけを解消し評価点の変更で失効する() {
+    fn 材端集中ばねの側柱を同じ載荷経路の軸力と曲げで照査する() {
+        let mut model = wall_with_parallel_frame_model();
+        for column in &mut model.elements[..2] {
+            column.force_regime = sepika_core::model::ForceRegime::ConcentratedSpring;
+        }
+        let mut app = wall_with_parallel_frame_holding_app(model);
+        app.core.design_rank_auto = true;
+        app.compute_unconfirmed_holding_capacity().unwrap();
+        let details = &app.core.scoped.ds_wall_details;
+        for id in [0, 1] {
+            assert!(
+                details
+                    .iter()
+                    .any(|s| s.contains(&format!("側柱 ID {id} 軸力・曲げの最大検定比"))),
+                "{details:?}"
+            );
+        }
+    }
+
+    fn wall_with_changed_initial_compression(change: impl FnOnce(&mut serde_json::Value)) -> App {
         let mut app = wall_with_parallel_frame_holding_app(wall_with_parallel_frame_model());
         app.core.design_rank_auto = true;
         app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        assert!(app.holding_review().member_reviews.is_empty());
+        let saved = &mut app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations[0];
+        let records = saved.run.confirmed_history.as_mut().unwrap();
+        assert_eq!(records.len(), saved.run.steps.len());
+        let faces = &mut records[0].rc_wall_faces;
+        let mut data = serde_json::to_value(faces.as_ref().unwrap()).unwrap();
+        change(&mut data);
+        *faces = Some(serde_json::from_value(data).unwrap());
+        app
+    }
+
+    #[test]
+    fn 評価点より前の壁板の圧縮限界到達は個別確認で解除できない() {
+        let app = wall_with_changed_initial_compression(|data| {
+            let wall = data["compression"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|entry| entry[0] == 6)
+                .unwrap();
+            wall[1] = serde_json::json!(1.0);
+        });
+        let review = app.holding_review();
+        let reason = review.calculation.err().unwrap();
+        assert!(
+            reason.contains("壁板 最大圧縮ひずみ比 1.00000。圧縮限界に到達"),
+            "{reason}"
+        );
+        assert!(review.member_reviews.is_empty());
+    }
+
+    #[test]
+    fn 壁の根拠は対応する保留だけを解消し評価点の変更で失効する() {
+        let mut app = wall_with_changed_initial_compression(|data| {
+            data.as_object_mut().unwrap().remove("compression").unwrap();
+        });
         let review = app.holding_review();
         let mut wall = review
             .member_reviews
@@ -2479,6 +2535,13 @@ mod tests {
                 .iter()
                 .any(|s| s.contains(&format!("柱 ID {} は壁 ID {}", side.0, wall_id.0))));
         }
+        let wall_details = &app.core.scoped.ds_wall_details;
+        assert!(wall_details
+            .iter()
+            .any(|s| s.contains("RC壁 ID 6") && s.contains("設計用せん断力")));
+        assert!(wall_details
+            .iter()
+            .any(|s| s.contains("壁板 最大圧縮ひずみ比")));
         let detail = &app.core.scoped.ds_wall_details[0];
         assert!(detail.contains(&format!("Q_Ds={qw_n:.3}")), "{detail}");
         assert!(
@@ -2499,7 +2562,7 @@ mod tests {
             let reason = app.compute_holding_capacity().err().unwrap();
             assert!(reason.contains("壁せん断破壊時のβuは採用保留"), "{reason}");
             if auto {
-                assert!(reason.contains("RC壁 ID 6 表候補"), "{reason}");
+                assert!(!reason.contains("RC壁 ID 6"), "{reason}");
                 assert!(!reason.contains("RC非ヒンジ柱種別"), "{reason}");
             } else {
                 assert!(reason.contains("Ds判定保留"), "{reason}");

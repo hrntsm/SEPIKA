@@ -174,6 +174,7 @@ impl HoldingModel<'_> {
             wall_index: self.wall_index.as_ref(),
             run: &run,
             point: &point,
+            capacity: None,
             failure_step: None,
             wall_break: None,
             other_collapse: false,

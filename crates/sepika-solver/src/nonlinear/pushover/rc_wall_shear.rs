@@ -106,6 +106,50 @@ pub struct RcWallShearHistory {
 pub struct RcWallSideColumnFaces {
     axial_tolerance_n: f64,
     forces: Vec<(ElemId, [[f64; 6]; 2])>,
+    #[serde(default)]
+    compression: Vec<(ElemId, f64)>,
+}
+
+impl RcWallSideColumnFaces {
+    /// 壁柱・側柱の確定断面におけるコンクリートの最大圧縮ひずみ比。重複・欠落・不正値は None。
+    pub fn compression_ratio(&self, id: ElemId) -> Option<f64> {
+        let mut entries = self.compression.iter().filter(|r| r.0 == id);
+        let ratio = entries.next()?.1;
+        (entries.next().is_none() && ratio.is_finite() && ratio >= 0.).then_some(ratio)
+    }
+}
+
+fn concrete_compression(sections: &[sepika_element::behavior::FiberSectionState]) -> Option<f64> {
+    let mut peak = 0.0_f64;
+    if sections.is_empty() {
+        return None;
+    }
+    for section in sections {
+        let mut concrete = false;
+        for sample in section
+            .fibers
+            .iter()
+            .filter(|f| matches!(f.material, 0 | 4))
+        {
+            concrete = true;
+            if !sample.strain.is_finite()
+                || !sample.yield_ratio.is_finite()
+                || sample.yield_ratio < 0.
+            {
+                return None;
+            }
+            if sample.strain < 0. {
+                if sample.yield_ratio == 0. {
+                    return None;
+                }
+                peak = peak.max(sample.yield_ratio);
+            }
+        }
+        if !concrete {
+            return None;
+        }
+    }
+    Some(peak)
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -888,9 +932,26 @@ impl RcWallShearSystem {
         Ok(())
     }
 
-    pub(super) fn commit(&mut self, recorder: &mut StepRecorder<'_>) {
+    pub(super) fn commit(
+        &mut self,
+        recorder: &mut StepRecorder<'_>,
+        behaviors: &[Box<dyn ElementBehavior>],
+    ) {
+        let mut compression = Vec::new();
+        for wall in &self.walls {
+            let columns = wall.columns.map(|(id, index, _)| (id, index));
+            for (id, index) in std::iter::once((wall.input.id, wall.position)).chain(columns) {
+                if let Some(peak) = behaviors[index]
+                    .fiber_section_states()
+                    .and_then(|states| concrete_compression(&states))
+                {
+                    compression.push((id, peak));
+                }
+            }
+        }
         let checks = std::mem::take(&mut self.trial);
         let faces = RcWallSideColumnFaces {
+            compression,
             axial_tolerance_n: self.axial_tolerance_n,
             forces: self
                 .trial_faces
@@ -1308,6 +1369,38 @@ pub(super) mod tests {
             assert!((force.qu_n - expected_story_n).abs() < 20.0);
             assert!((force.beta_u - expected_shear_n / expected_story_n).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn 圧縮履歴はコンクリートの圧縮側だけで全断面の最大を採る() {
+        use sepika_element::behavior::{FiberSectionState, FiberStateSample};
+        let fiber = |material, strain, yield_ratio| FiberStateSample {
+            material,
+            strain,
+            yield_ratio,
+            area: 1.,
+            y: 0.,
+            z: 0.,
+        };
+        let mut sections = [
+            FiberSectionState {
+                xi: 0.,
+                fibers: vec![
+                    fiber(0, -0.001, 0.5),
+                    fiber(0, 0.003, 1.5),
+                    fiber(1, -0.004, 2.),
+                ],
+            },
+            FiberSectionState {
+                xi: 1.,
+                fibers: vec![fiber(0, -0.0016, 0.8)],
+            },
+        ];
+        assert_eq!(concrete_compression(&sections), Some(0.8));
+        sections[0].fibers[0].strain = f64::NAN;
+        assert_eq!(concrete_compression(&sections), None);
+        sections[0].fibers.clear();
+        assert_eq!(concrete_compression(&sections), None);
     }
 
     #[test]

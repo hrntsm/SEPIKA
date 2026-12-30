@@ -203,7 +203,6 @@ pub struct HoldingInput<'a> {
     pub steel_checks: Option<&'a sepika_design_jp::secondary::steel_ds::SteelDsChecks>,
     pub wall_structure: bool,
     pub registered_reviews: &'a [MemberReview],
-    pub column_reviews: Vec<MemberReview>,
     pub column_unavailable: &'a [String],
     pub column_ranks: &'a std::collections::HashMap<ElemId, MemberRank>,
     pub bond_for: &'a dyn Fn(ElemId) -> RcBondAdoption,
@@ -613,6 +612,7 @@ impl HoldingDemand<'_> {
             wall_index: holding.wall_index.as_ref(),
             run: po,
             point: ds_point,
+            capacity: Some((capacity_po, capacity_point)),
             failure_step,
             wall_break,
             other_collapse: earlier_other_collapse.is_some(),
@@ -677,7 +677,6 @@ impl HoldingDemand<'_> {
         let comparison_indices = std::mem::take(&mut evaluated.comparison_indices);
         let review = evaluated.review.take();
         let mut member_reviews = std::mem::take(&mut evaluated.member_reviews);
-        member_reviews.extend(input.column_reviews);
         for review in &mut member_reviews {
             review.resolve(input.registered_reviews);
             if let Some(reason) = review.hold() {

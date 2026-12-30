@@ -472,7 +472,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
             .record(0.0, model, dofmap, &behaviors, &total_disp)
             .map_err(PushoverError::Analysis)?;
         recorder.record_steel_checks(checks);
-        st.rc_wall.commit(&mut recorder);
+        st.rc_wall.commit(&mut recorder, &behaviors);
         if let Some((selection, check)) = brittle {
             let ratios = check(model, recorder.last_members(), selection)
                 .map_err(PushoverError::Analysis)?;
@@ -598,7 +598,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
                         .map_err(PushoverError::Analysis)?;
                     recorder.record_steel_checks(checks);
                     lambda = current_lambda;
-                    st.rc_wall.commit(&mut recorder);
+                    st.rc_wall.commit(&mut recorder, &behaviors);
                     if let Some(wall_break) = wall_break {
                         st.rc_wall.history.brittle_members = wall_break.members;
                         st.rc_wall.history.upper = wall_break.upper;
@@ -757,7 +757,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
                     .map_err(PushoverError::Analysis)?;
                 st.rc_wall.trial.clear();
                 st.rc_wall.trial_faces.clear();
-                st.rc_wall.commit(&mut recorder);
+                st.rc_wall.commit(&mut recorder, &behaviors);
             }
             termination = Some(PushoverTermination::RcWallShearLimit {
                 load_factor: lambda,

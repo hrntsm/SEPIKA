@@ -161,7 +161,6 @@ fn holding_uses_selected_steps_and_rejects_a_different_generation() {
                 wall_structure: false,
                 column_ranks: &Default::default(),
                 registered_reviews: &[],
-                column_reviews: vec![],
                 column_unavailable: &[],
                 bond_for: &|_| panic!("鋼部材のみ"),
             })

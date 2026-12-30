@@ -853,8 +853,12 @@ impl App {
         let model = holding_analysis_model(&self.core.model);
         let point = holding_point_at_wall_failure(&model, po, point, purpose)?.into_owned();
         let mut run = po.clone();
-        // 最初のRC部材せん断破壊を照合できるよう、破壊ありのrunは経路を保持する。
-        if run.rc_wall_shear_break().is_none() && !run.has_brittle_break() {
+        // 破壊前の評価点でも壁の保証設計には長期載荷直後の応力と評価点までの圧縮履歴が必要。
+        let check_walls = run
+            .rc_wall_shear
+            .as_ref()
+            .is_some_and(|h| !h.eligible_walls.is_empty());
+        if !check_walls && run.rc_wall_shear_break().is_none() && !run.has_brittle_break() {
             if let Some(history) = &mut run.confirmed_history {
                 history.retain(|r| {
                     r.step == point.step

@@ -1,5 +1,6 @@
 //! Ds判定用の確定応答と部材群の種別。
 mod joints;
+mod wall;
 use super::adoption::{MemberReview, ReviewKind};
 use super::ds_group::{
     ds_rc, ds_steel, group_capacity_n, member_group, rank_index_for_group, steel_brace_type,
@@ -39,6 +40,7 @@ pub struct DsInput<'a> {
     pub wall_index: Option<&'a WallExpansionIndex>,
     pub run: &'a PushoverResult,
     pub point: &'a EvaluationPoint,
+    pub capacity: Option<(&'a PushoverResult, &'a EvaluationPoint)>,
     pub failure_step: Option<u32>,
     pub wall_break: Option<&'a RcWallShearBreak>,
     pub other_collapse: bool,
@@ -489,7 +491,8 @@ impl DsInput<'_> {
         mat: &sepika_core::model::Material,
         thickness_mm: f64,
         brittle: bool,
-    ) -> Result<(MemberRank, String), String> {
+        checks: &mut wall::WallChecks,
+    ) -> Result<MemberRank, String> {
         use crate::secondary::ds_group::{rc_wall_tau_over_fc, rc_wall_type};
         let po = self.run;
         let ds_step = self.point.step;
@@ -513,7 +516,8 @@ impl DsInput<'_> {
         )
         .map_err(|reason| format!("壁要素 {:?}: {reason}", elem.id))?;
 
-        let (shear_n, ultimate_n) = match po.validated_rc_wall_shear_at(model, elem.id, ds_step)? {
+        let ds_shear = po.validated_rc_wall_shear_at(model, elem.id, ds_step)?;
+        let (shear_n, ultimate_n) = match ds_shear {
             Some(check) if brittle || check.shear_n.abs() < check.ultimate_n => {
                 (check.shear_n, Some(check.ultimate_n))
             }
@@ -555,7 +559,13 @@ impl DsInput<'_> {
             if eligible[1] { "適格" } else { "寸法不足" },
             if wall_structure { "壁式構造用" } else { "通常" },
         );
-        Ok((rc_wall_type(tau_over_fc, wall_structure, brittle), detail))
+        checks.details.push(detail);
+        let crushed = checks.check(self, elem, &geometry, ds_shear);
+        Ok(rc_wall_type(
+            tau_over_fc,
+            wall_structure,
+            brittle || crushed,
+        ))
     }
 
     fn member_rank(
@@ -564,12 +574,12 @@ impl DsInput<'_> {
         adjacency: &sepika_core::adjacency::NodeAdjacency,
         bond_failed: bool,
         response: Option<&PushoverMemberResponse>,
-        wall_details: &mut Vec<String>,
+        wall_checks: &mut wall::WallChecks,
     ) -> Result<Option<MemberRank>, String> {
         if !self.model.has_member_end_sections(elem)
             || !member_structure_kind(self.model, elem).is_steel_like()
         {
-            return self.section_rank(elem, adjacency, bond_failed, response, wall_details);
+            return self.section_rank(elem, adjacency, bond_failed, response, wall_checks);
         }
         let mut ranks = [MemberRank::FA; 3];
         for (rank, (position, label)) in ranks.iter_mut().zip([
@@ -579,7 +589,7 @@ impl DsInput<'_> {
         ]) {
             let local = self.model.member_at_position(elem, position);
             *rank = self
-                .section_rank(&local, adjacency, bond_failed, response, wall_details)?
+                .section_rank(&local, adjacency, bond_failed, response, wall_checks)?
                 .ok_or_else(|| {
                     format!(
                         "部材 ID {} {label}: 自動部材種別を算定できません",
@@ -596,7 +606,7 @@ impl DsInput<'_> {
         adjacency: &sepika_core::adjacency::NodeAdjacency,
         bond_failed: bool,
         response: Option<&PushoverMemberResponse>,
-        wall_details: &mut Vec<String>,
+        wall_checks: &mut wall::WallChecks,
     ) -> Result<Option<MemberRank>, String> {
         let model = self.model;
         let Some(sec) = model.element_section(elem) else {
@@ -667,9 +677,7 @@ impl DsInput<'_> {
                 .wall_break
                 .filter(|event| event.step == self.point.step)
                 .is_some_and(|failure| failure.walls.contains(&elem.id));
-            let (rank, detail) = self.rc_wall_rank(elem, mat, *thickness, brittle)?;
-            wall_details.push(detail);
-            rank
+            self.rc_wall_rank(elem, mat, *thickness, brittle, wall_checks)?
         } else if let Some(SectionShape::RcBeamRect { .. }) = sec.shape.as_ref() {
             if crate::MemberKind::of_element(elem, model) != crate::MemberKind::Girder {
                 return Err(format!(
@@ -783,6 +791,7 @@ impl DsInput<'_> {
         }
 
         let mut wall_details = Vec::new();
+        let mut wall_checks = wall::WallChecks::default();
         let mut steel_details = Vec::new();
         let mut steel_pending = false;
         let mut stories: Vec<_> = (0..layers.len()).map(|_| StoryMembers::default()).collect();
@@ -977,21 +986,13 @@ impl DsInput<'_> {
                     &adjacency,
                     bond_failures.contains(&elem.id),
                     resp_by_elem.get(&elem.id).copied(),
-                    &mut wall_details,
+                    &mut wall_checks,
                 );
                 match rank {
                     Ok(Some(rank)) => {
                         candidates.insert(elem.id, rank);
                         let rc = member_structure_kind(model, elem)
                             == sepika_core::structure_kind::StructureKind::Rc;
-                        if rc
-                            && elem.kind == sepika_core::model::ElementKind::Wall
-                            && !self.wall_break.is_some_and(|w| {
-                                w.step == ds_point.step && w.walls.contains(&elem.id)
-                            })
-                        {
-                            member_reviews.push(MemberReview::required(ds_point,sign,elem.id,ReviewKind::WallFailurePrevention,format!("RC壁 ID {} 表候補 {rank:?}。せん断終局以外の急激な耐力低下の防止を確認してください",elem.id.0)));
-                        }
                         if rc
                             && crate::MemberKind::try_of_element(elem, model)
                                 == Ok(crate::MemberKind::Girder)
@@ -1028,6 +1029,9 @@ impl DsInput<'_> {
                     Ok(None) => {}
                 }
             }
+            wall_details.extend(wall_checks.details);
+            adoption_checks.extend(wall_checks.holds);
+            member_reviews.extend(wall_checks.reviews);
             let adjusted = self.rc_joints(
                 &adjacency,
                 &candidates,

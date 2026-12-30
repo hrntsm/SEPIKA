@@ -155,15 +155,14 @@ fn inadequate_margin_is_fd_even_when_unamplified_shear_passes() {
 }
 
 #[test]
-fn a_tension_section_holds_the_shear_check_without_replacing_axial_force_with_zero() {
+fn 引張軸力を符号付きで耐力に反映し余裕があれば表の種別を採用する() {
     let sections = [RcColumnDsShearSection {
         axial_n: -10_000.0,
         gravity_shear_n: 0.0,
         total_shear_n: 60_000.0,
     }];
     let result = evaluate_rc_column_direction(&rect(), input(&sections)).unwrap();
-    assert!(result.shear.unwrap_err().contains("引張軸力"));
-    let tension = result.shear_reference.unwrap();
+    let tension = result.shear.unwrap();
     let neutral = [RcColumnDsShearSection {
         axial_n: 0.,
         ..sections[0]
@@ -177,8 +176,9 @@ fn a_tension_section_holds_the_shear_check_without_replacing_axial_force_with_ze
         790.41666666667,
         epsilon = 1e-6
     );
-    assert_eq!(result.confirmed, Some(MemberRank::FD));
-    assert_eq!(result.tension_reference_rank, result.candidate);
+    assert_ne!(result.candidate, Some(MemberRank::FD));
+    assert!(result.confirmed.is_some());
+    assert_eq!(result.confirmed, result.candidate);
 }
 
 #[test]
@@ -401,7 +401,7 @@ fn actual_shear_excess_can_govern_at_a_different_section_from_the_amplified_chec
 }
 
 #[test]
-fn interior_tension_is_rejected_even_if_both_interval_ends_are_in_compression() {
+fn 両端が圧縮でも区間中央の引張軸力が耐力を支配する() {
     let intervals = [RcColumnDsShearInterval {
         axial_n: [100_000.0, -1_000_000.0, 1_000_000.0],
         gravity_shear_n: [0.0; 3],
@@ -410,7 +410,9 @@ fn interior_tension_is_rejected_even_if_both_interval_ends_are_in_compression() 
     let mut input = input(&[]);
     input.shear_actions.as_mut().unwrap().intervals = &intervals;
     let result = evaluate_rc_column_direction(&rect(), input).unwrap();
-    assert!(result.shear.unwrap_err().contains("引張軸力"));
+    let check = result.shear.unwrap();
+    assert_eq!(check.interval_section, Some((0, 0.5)));
+    assert_relative_eq!(check.capacity_n, 366_241.502, epsilon = 0.001);
 }
 
 #[test]
@@ -602,18 +604,16 @@ fn 袖壁込みの平均せん断応力度の境界と保証設計は独立() {
 }
 
 #[test]
-fn 引張履歴のある圧縮断面は余裕不足でも参考とし独立したfdは残す() {
+fn 引張断面のせん断余裕不足と別の破壊によるfdを保持する() {
     let sections = [RcColumnDsShearSection {
-        axial_n: 100_000.,
+        axial_n: -100_000.,
         gravity_shear_n: -300_000.,
         total_shear_n: 60_000.,
     }];
     let mut data = input(&sections);
-    data.shear_conditions.tension_in_history = true;
     let check = evaluate_rc_column_direction(&rect(), data).unwrap();
     assert_eq!(check.confirmed, Some(MemberRank::FD));
-    assert_eq!(check.tension_reference_rank, Some(MemberRank::FD));
-    assert!(!check.shear_reference.unwrap().passes());
+    assert!(!check.shear.unwrap().passes());
     data.brittle_confirmed = true;
     assert_eq!(
         evaluate_rc_column_direction(&rect(), data)

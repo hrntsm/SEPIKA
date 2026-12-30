@@ -53,7 +53,6 @@ pub(super) fn column_resistance(
         axial_reference_n: g.area_mm2 * fc,
         circular: g.circular,
         yield_axial_n: None,
-        yield_tension: false,
         wing_zero_n: None,
     };
     let ratio = match input.shear_section {
@@ -102,7 +101,6 @@ pub(super) fn column_resistance(
                 let ns = yield_forces(faces, moment)?;
                 resistance.zero_axial_n += resistance.axial_coefficient * ns[0].min(ns[1]);
                 resistance.axial_coefficient = 0.;
-                resistance.yield_tension = ns.iter().any(|&n| n < 0.);
                 resistance.yield_axial_n = Some(ns);
             }
             lambda
@@ -145,7 +143,6 @@ pub(super) fn column_resistance(
                     };
                     let ns = yield_forces(faces, moment)?;
                     value += 0.1 * ns[0].min(ns[1]);
-                    resistance.yield_tension |= ns.iter().any(|&n| n < 0.);
                     yield_n = Some(ns);
                 }
                 if !positive(value) {

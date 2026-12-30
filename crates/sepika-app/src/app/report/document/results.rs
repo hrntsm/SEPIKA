@@ -1489,7 +1489,29 @@ impl Report<'_> {
     }
 
     pub(super) fn capacity(&self, c: &mut Chapter) {
+        use sepika_solver::nonlinear::pushover::story_response::ForceGroup;
+
         self.method_list(c, "holding");
+        if self
+            .holding
+            .iter()
+            .filter_map(|h| h.record?.details.evaluation.as_ref())
+            .any(|e| {
+                e.manual_rank.is_none()
+                    && e.groups
+                        .iter()
+                        .flat_map(|g| &g.members)
+                        .any(|(_, group)| *group == Some(ForceGroup::Wall))
+            })
+        {
+            c.list([
+                "RC耐力壁の部材種別は昭和55年建設省告示第1792号第4第二号に従い、平均せん断応力度と急激な耐力低下の防止を確認します。",
+                "Qu時は平成19年国土交通省告示第594号第4第三号ハに従い、せん断破壊を想定しない壁の地震時せん断力を用いて保証設計を行います。",
+                "Ds時は2025年版技術基準解説書6.4.4の解説に従い、保証設計の方法を準用します。DsとQuが同じ解析の同じ評価点であれば、一度だけ照査します。",
+                "曲げ圧縮は評価点までの壁板と側柱の圧縮ひずみで確認します。材端集中ばねの側柱では同じ載荷履歴の軸力と曲げを用います。",
+                "壁面内は側柱を含む耐震壁として、面外は変動軸力を受ける側柱として照査します。",
+            ]);
+        }
         self.verified_summary(c);
         c.note("層番号は下から1始まり（JSONの layer は0始まり）。評価点の比較結果と設計採用を分けて示します。");
         c.list([
@@ -1534,12 +1556,10 @@ impl Report<'_> {
                 continue;
             };
             let t = c.table(&label, &["記録", "根拠ID"]);
-            let status = r.reason.as_ref().map_or_else(
-                || "採用".to_owned(),
-                |reason| if r.details.evaluation.as_ref().is_some_and(|e| e.verdict().is_some()){
-                    format!("建物全体の設計採用は別途確認。崩壊形・保証設計などの確認事項 {} 件は holding.json の reason に収録。",reason.lines().count())
-                }else{format!("採用保留・算定不能　{reason}")},
-            );
+            let status = match &r.reason {
+                None => "採用".to_owned(),
+                Some(reason) => format!("設計採用保留　確認事項 {} 件", reason.lines().count()),
+            };
             let row = t.row(cells![status, r.evidence_id]);
             row.at(
                 &r.evidence_id,
@@ -1550,6 +1570,9 @@ impl Report<'_> {
             .flag(r.reason.is_some());
             for id in &r.sources {
                 row.source(Some(id));
+            }
+            if let Some(reason) = &r.reason {
+                c.list(reason.lines());
             }
             if let Some(e) = &r.details.evaluation {
                 if !e.through_bar_results.is_empty() {
