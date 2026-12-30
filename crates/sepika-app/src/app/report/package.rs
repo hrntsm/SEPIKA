@@ -67,7 +67,7 @@ impl App {
 }
 
 fn json_text(data: impl Serialize) -> Result<String, String> {
-    Ok(serde_json::to_string_pretty(&data).map_err(|e| e.to_string())? + "\n")
+    Ok(serde_json::to_string(&data).map_err(|e| e.to_string())? + "\n")
 }
 
 impl Report<'_> {
@@ -295,7 +295,7 @@ impl Electronic {
             .map(|(path, data)| (path.to_owned(), data))
             .collect::<Vec<_>>();
         for f in figures {
-            files.push((f.file.clone(), svg::render(f, index, "../../")));
+            files.push((f.file.clone(), svg::render(f, index)));
         }
 
         manifest["chapters"] = contents.into();

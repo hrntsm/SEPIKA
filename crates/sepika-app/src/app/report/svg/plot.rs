@@ -65,7 +65,7 @@ fn draw_stories(
     out: &mut String,
     plot: &Plot,
     items: &[Item],
-    links: Option<(&Index<'_>, &str)>,
+    links: Option<&Index<'_>>,
     project: impl Fn(Point) -> Point,
 ) {
     for c in &plot.curves {
@@ -103,8 +103,8 @@ fn draw_stories(
                 continue;
             }
             let item = &items[i];
-            if let Some((id, (index, base))) = item.target.as_ref().zip(links) {
-                link(out, id, index, base);
+            if let Some((id, index)) = item.target.as_ref().zip(links) {
+                link(out, id, index, "");
             }
             writeln!(
                 out,
@@ -167,12 +167,7 @@ fn tick(v: f64) -> String {
         .into()
 }
 
-pub(super) fn draw(
-    out: &mut String,
-    plot: &Plot,
-    items: &[Item],
-    links: Option<(&Index<'_>, &str)>,
-) {
+pub(super) fn draw(out: &mut String, plot: &Plot, items: &[Item], links: Option<&Index<'_>>) {
     let coordinates = |p: Point| {
         if plot.absolute_response.is_some() {
             p.map(f64::abs)
@@ -308,8 +303,8 @@ pub(super) fn draw(
         };
         let outside = drift && xy[0] > hi[0];
         let [x, y] = project(if outside { [hi[0], xy[1]] } else { xy });
-        if let Some((id, (index, base))) = item.target.as_ref().zip(links) {
-            link(out, id, index, base);
+        if let Some((id, index)) = item.target.as_ref().zip(links) {
+            link(out, id, index, "");
         }
         let color = paint(item.ink).0;
         if forces {

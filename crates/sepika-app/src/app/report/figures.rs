@@ -148,6 +148,8 @@ pub(super) struct Figure {
     pub id: String,
     pub file: String,
     pub title: String,
+    #[serde(skip)]
+    pub load_label: String,
     pub chapter: &'static str,
     pub snapshot: String,
     pub sources: Vec<String>,
@@ -206,6 +208,7 @@ impl Figure {
             id: id.clone(),
             file: format!("figures/{kind}/{id}.svg"),
             title,
+            load_label: String::new(),
             chapter: chapter.html,
             snapshot: snapshot.into(),
             sources: Vec::new(),

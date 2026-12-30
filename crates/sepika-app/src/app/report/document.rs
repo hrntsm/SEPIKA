@@ -26,7 +26,23 @@ pub(super) enum Block {
     Note(String),
     List(Vec<String>),
     Table(Table),
+    HingeHistory(HingeHistory),
     Figure(Box<figures::Figure>),
+}
+
+pub(super) struct HingeHistory {
+    pub title: String,
+    pub parents: Vec<String>,
+    pub prefix: String,
+    pub rows: Vec<HingeRow>,
+}
+
+pub(super) const HINGE_COLUMNS: &[&str] = &["ステップ", "部材", "位置 ξ", "レベル", "塑性率"];
+
+pub(super) struct HingeRow {
+    pub id: String,
+    pub label: String,
+    pub cells: [String; 5],
 }
 
 pub(super) struct Table {
@@ -81,7 +97,7 @@ impl Chapter {
     pub(super) fn rows(&self) -> impl Iterator<Item = &Row> {
         self.blocks.iter().flat_map(|block| match block {
             Block::Table(table) => table.rows.as_slice(),
-            Block::Note(_) | Block::List(_) | Block::Figure(_) => &[],
+            Block::Note(_) | Block::List(_) | Block::Figure(_) | Block::HingeHistory(_) => &[],
         })
     }
 }

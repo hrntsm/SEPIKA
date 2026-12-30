@@ -43,6 +43,7 @@ impl Analysis<'_> {
             "局所軸　Mz 曲げ（kNm）　Qy せん断・N 軸力（kN）　支点反力は全体軸（kN）　i → j",
         );
         f.sources.push(self.source_id.clone());
+        f.load_label.clone_from(&self.label);
         view.draw(&mut f, model, false);
         for (id, m) in self.members {
             let Some(elem) = model.element(*id) else {
@@ -209,6 +210,7 @@ impl Analysis<'_> {
                     legend,
                 );
                 f.sources.push(self.source_id.clone());
+                f.load_label.clone_from(&self.label);
                 view.draw(&mut f, model, false);
                 f
             };

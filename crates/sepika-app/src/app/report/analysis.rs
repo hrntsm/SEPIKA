@@ -11,6 +11,8 @@ use sepika_solver::statics::linear::{
 
 #[derive(Serialize)]
 pub(super) struct Analysis<'a> {
+    #[serde(skip)]
+    index: usize,
     pub evidence_id: String,
     pub source_id: String,
     pub snapshot_id: String,
@@ -40,13 +42,13 @@ pub(super) struct Cut<'a> {
 
 impl Analysis<'_> {
     pub fn member_id(&self, id: ElemId) -> String {
-        format!("{}-member-{}", self.evidence_id, id.0)
+        format!("a{}-m{}", self.index, id.0)
     }
     pub fn displacement_id(&self, i: usize) -> String {
-        format!("{}-node-{i}", self.evidence_id)
+        format!("a{}-n{i}", self.index)
     }
     pub fn reaction_id(&self, i: usize) -> String {
-        format!("{}-support-{i}", self.evidence_id)
+        format!("a{}-s{i}", self.index)
     }
 }
 
@@ -233,6 +235,7 @@ impl<'a> Report<'a> {
             gaps.push("部材断面力の記録なし".into());
         }
         Ok(Analysis {
+            index: self.analysis.len(),
             evidence_id: format!("analysis-{source_id}"),
             source_id,
             snapshot_id,

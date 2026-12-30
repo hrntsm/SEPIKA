@@ -1744,6 +1744,7 @@ impl Report<'_> {
                         "ヒンジ事象",
                     ],
                 );
+                let shared_history = same_history(&e.ds, &e.capacity);
                 for (field, name, p) in [
                     ("ds", "Ds判定用", &e.ds),
                     ("capacity", "保有耐力比較用", &e.capacity),
@@ -1834,29 +1835,42 @@ impl Report<'_> {
                     );
                     let status = match &p.earlier_hinges {
                         Some(events) => {
-                            if !events.is_empty() {
-                                let t = c.table(
-                                    format!("{label}　{name}　評価ステップより前のヒンジ事象"),
-                                    &["ステップ", "部材", "位置 ξ", "レベル", "塑性率"],
-                                );
-                                for (j, h) in events.iter().enumerate() {
-                                    t.row(cells![
-                                        h.step,
-                                        h.elem.0,
-                                        h.pos,
-                                        format!("{:?}", h.level),
-                                        h.ductility
-                                    ])
-                                    .at(
-                                        format!("{id}-earlier-{j}"),
-                                        format!(
+                            if !events.is_empty() && (!shared_history || field == "ds") {
+                                let (name, parents, prefix) = if shared_history {
+                                    (
+                                        "Ds判定用・保有耐力比較用",
+                                        vec![id.clone(), format!("capacity-{}", r.evidence_id)],
+                                        format!("h{i}-both-"),
+                                    )
+                                } else {
+                                    (name, vec![id.clone()], format!("h{i}-{field}-"))
+                                };
+                                let rows = events
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(j, h)| HingeRow {
+                                        id: format!("{prefix}{j}"),
+                                        label: format!(
                                             "{label} {name} step {} 部材 #{}",
                                             h.step, h.elem.0
                                         ),
-                                        format!("{path}/earlier_hinges/{j}"),
-                                    )
-                                    .link(&id);
-                                }
+                                        cells: [
+                                            h.step.to_string(),
+                                            h.elem.0.to_string(),
+                                            h.pos.to_string(),
+                                            format!("{:?}", h.level),
+                                            h.ductility.to_string(),
+                                        ],
+                                    })
+                                    .collect();
+                                c.blocks.push(Block::HingeHistory(HingeHistory {
+                                    title: format!(
+                                        "{label}　{name}　評価ステップより前のヒンジ事象"
+                                    ),
+                                    parents,
+                                    prefix,
+                                    rows,
+                                }));
                             }
                             "記録あり"
                         }
@@ -2261,7 +2275,7 @@ impl Report<'_> {
                             stories
                         ]);
                         row.at(
-                            format!("trace-{}-{run}-{k}", r.evidence_id),
+                            r.trace_id(run, k),
                             format!("{label} 実行 {} step {}", series.run_id, p.step),
                             format!("/{i}/record/details/{field}/series/{run}/steps/{k}"),
                         )
@@ -2284,6 +2298,28 @@ impl Report<'_> {
                 c.list(&r.notes);
             }
         }
+    }
+}
+
+fn same_history(
+    ds: &sepika_job::holding::PointRecord,
+    capacity: &sepika_job::holding::PointRecord,
+) -> bool {
+    if ds.run_id.is_empty() || ds.run_id != capacity.run_id || ds.step != capacity.step {
+        return false;
+    }
+    let signature = |h: &sepika_solver::nonlinear::pushover::HingeEvent| {
+        (
+            h.step,
+            h.elem,
+            h.pos.to_bits(),
+            h.level,
+            h.ductility.to_bits(),
+        )
+    };
+    match (&ds.earlier_hinges, &capacity.earlier_hinges) {
+        (Some(a), Some(b)) => a.iter().map(signature).eq(b.iter().map(signature)),
+        _ => false,
     }
 }
 

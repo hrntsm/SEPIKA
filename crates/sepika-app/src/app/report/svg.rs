@@ -8,6 +8,26 @@ use std::fmt::Write;
 
 mod plot;
 
+#[derive(Default)]
+struct Styles(std::collections::BTreeMap<String, usize>);
+
+impl Styles {
+    fn class(&mut self, rule: String) -> usize {
+        let next = self.0.len();
+        *self.0.entry(rule).or_insert(next)
+    }
+
+    fn write(self, out: &mut String) {
+        if !self.0.is_empty() {
+            out.push_str("<style>");
+            for (rule, n) in self.0 {
+                write!(out, ".c{n}{{{rule}}}").unwrap();
+            }
+            out.push_str("</style>\n");
+        }
+    }
+}
+
 struct View {
     center: Point,
     scale: f64,
@@ -116,11 +136,14 @@ fn paint(ink: Ink) -> (&'static str, &'static str, f64, &'static str) {
     }
 }
 
-fn draw(out: &mut String, v: &View, s: &Shape) {
+fn draw(out: &mut String, v: &View, s: &Shape, styles: &mut Styles) {
     match s {
         Shape::Path(points, ink, _) => {
             let (stroke, fill, width, dash) = paint(*ink);
-            write!(out,r#"<polyline stroke="{stroke}" fill="{fill}" stroke-width="{width}" stroke-dasharray="{dash}" points=""#).unwrap();
+            let class = styles.class(format!(
+                "stroke:{stroke};fill:{fill};stroke-width:{width};stroke-dasharray:{dash}"
+            ));
+            write!(out, r#"<polyline class="c{class}" points=""#).unwrap();
             for p in points {
                 let [x, y] = v.project(*p);
                 write!(out, "{x:.2},{y:.2} ").unwrap();
@@ -130,7 +153,14 @@ fn draw(out: &mut String, v: &View, s: &Shape) {
         Shape::Ordinate(p, [dx, dy], ink) => {
             let [x, y] = v.project(*p);
             let (stroke, _, width, _) = paint(*ink);
-            writeln!(out,r#"<path d="M{x:.2} {y:.2}l{:.2} {:.2}" stroke="{stroke}" stroke-width="{width}"/>"#,dx*34.,-dy*34.).unwrap();
+            let class = styles.class(format!("stroke:{stroke};stroke-width:{width}"));
+            writeln!(
+                out,
+                r#"<path d="M{x:.2} {y:.2}l{:.2} {:.2}" class="c{class}"/>"#,
+                dx * 34.,
+                -dy * 34.
+            )
+            .unwrap();
         }
         Shape::Circle(p, r, ink) => {
             let (stroke, fill, width, _) = paint(*ink);
@@ -212,26 +242,27 @@ fn wrap(s: &str, limit: usize) -> Vec<String> {
     lines
 }
 
-fn link(out: &mut String, id: &str, index: &Index<'_>, base: &str) {
+fn link(out: &mut String, id: &str, index: &Index<'_>, load_label: &str) {
     let loc = &index.locations[id];
+    let label = loc
+        .label
+        .strip_prefix(load_label)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .unwrap_or(loc.label);
     write!(
         out,
-        r#"<a href="{base}{}#{id}"><title>{}</title>"#,
+        r#"<a href="../../{}#{id}" target="_parent"><title>{}</title>"#,
         loc.html,
-        escape(loc.label)
+        escape(label)
     )
     .unwrap();
 }
 
-pub(super) fn render(f: &Figure, index: &Index<'_>, base: &str) -> String {
-    sheet(
-        f,
-        &format!("計算書 {}", index.report_id),
-        Some((index, base)),
-    )
+pub(super) fn render(f: &Figure, index: &Index<'_>) -> String {
+    sheet(f, &format!("計算書 {}", index.report_id), Some(index))
 }
 
-pub(super) fn sheet(f: &Figure, source: &str, links: Option<(&Index<'_>, &str)>) -> String {
+pub(super) fn sheet(f: &Figure, source: &str, links: Option<&Index<'_>>) -> String {
     let mut body = String::new();
     let title = escape(&f.title);
     let id = escape(source);
@@ -246,7 +277,8 @@ pub(super) fn sheet(f: &Figure, source: &str, links: Option<(&Index<'_>, &str)>)
         escape(&wrap(&f.title, 83)[0])
     )
     .unwrap();
-    let (top, omitted) = graphic(&mut body, f, links);
+    let mut styles = Styles::default();
+    let (top, omitted) = graphic(&mut body, f, links, &mut styles);
     writeln!(body,r##"<rect x="32" y="{top}" width="976" height="38" rx="4" fill="#e4f1ef"/><text x="48" y="{}" fill="#14564e">{}</text>"##,top+24,escape(f.legend)).unwrap();
     let mut y = top + 65;
     if omitted > 0 {
@@ -258,10 +290,14 @@ pub(super) fn sheet(f: &Figure, source: &str, links: Option<(&Index<'_>, &str)>)
             continue;
         }
         let (color, _, _, dash) = paint(item.ink);
-        if let (Some(key), Some((index, base))) = (&item.target, links) {
-            link(&mut body, key, index, base);
+        if let (Some(key), Some(index)) = (&item.target, links) {
+            link(&mut body, key, index, &f.load_label);
         }
-        writeln!(body,r#"<path d="M35 {y}h10" stroke="{color}" stroke-width="4" stroke-dasharray="{dash}"/><text x="55" y="{y}" fill="{color}" font-weight="bold">{}</text>"#,escape(&item.label)).unwrap();
+        let line = styles.class(format!(
+            "stroke:{color};stroke-width:4;stroke-dasharray:{dash}"
+        ));
+        let label = styles.class(format!("fill:{color};font-weight:bold"));
+        writeln!(body,r#"<path d="M35 {y}h10" class="c{line}"/><text x="55" y="{y}" class="c{label}">{}</text>"#,escape(&item.label)).unwrap();
         for line in wrap(&item.detail, 94) {
             writeln!(body, r#"<text x="209" y="{y}">{}</text>"#, escape(&line)).unwrap();
             y += 22;
@@ -289,6 +325,7 @@ pub(super) fn sheet(f: &Figure, source: &str, links: Option<(&Index<'_>, &str)>)
     )
     .unwrap();
     let h = y + 26;
+    styles.write(&mut body);
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 {h}" width="1040" height="{h}" font-family="sans-serif" font-size="15" fill="#17364d">{body}</svg>
 "##
@@ -298,10 +335,12 @@ pub(super) fn sheet(f: &Figure, source: &str, links: Option<(&Index<'_>, &str)>)
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn print_graphic(f: &Figure) -> (String, usize) {
     let mut body = String::new();
-    let (top, omitted) = graphic(&mut body, f, None);
+    let mut styles = Styles::default();
+    let (top, omitted) = graphic(&mut body, f, None, &mut styles);
     if body.is_empty() {
         return (body, omitted);
     }
+    styles.write(&mut body);
     let height = top - 80;
     let svg = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 80 1040 {height}" width="1040" height="{height}" font-family="BIZ UDPGothic" font-size="17" fill="#17364d">{body}</svg>"##
@@ -309,7 +348,12 @@ pub(super) fn print_graphic(f: &Figure) -> (String, usize) {
     (svg, omitted)
 }
 
-fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> (usize, usize) {
+fn graphic(
+    body: &mut String,
+    f: &Figure,
+    links: Option<&Index<'_>>,
+    styles: &mut Styles,
+) -> (usize, usize) {
     let print = links.is_none();
     let mut omitted = 0;
     let v = View::fit(f);
@@ -326,10 +370,10 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
                 }
                 _ => None,
             };
-            if let Some((id, (index, base))) = target.zip(links) {
-                link(body, id, index, base);
+            if let Some((id, index)) = target.zip(links) {
+                link(body, id, index, &f.load_label);
             }
-            draw(body, &v, s);
+            draw(body, &v, s, styles);
             if links.is_some() && target.is_some() {
                 body.push_str("</a>");
             }
@@ -394,11 +438,15 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
             continue;
         };
         taken.push(([a, b], w));
-        if let Some((key, (index, base))) = item.target.as_ref().zip(links) {
-            link(&mut badges, key, index, base);
+        if let Some((key, index)) = item.target.as_ref().zip(links) {
+            link(&mut badges, key, index, &f.load_label);
         }
         writeln!(body,r##"<path stroke="{color}" d="M{x} {y}L{a} {b}"/><circle cx="{x}" cy="{y}" r="3" fill="{color}"/>"##).unwrap();
-        writeln!(badges,r##"<g transform="translate({a} {b})"><rect x="{}" y="-12" width="{w}" height="24" rx="5" stroke="{color}" stroke-dasharray="{dash}" stroke-width="{width}" fill="white"/><text text-anchor="middle" y="5" fill="{color}" font-weight="bold">{label}</text><title>{}　{}</title></g>"##,-w/2.,i+1,escape(&item.detail)).unwrap();
+        let frame = styles.class(format!(
+            "stroke:{color};stroke-dasharray:{dash};stroke-width:{width};fill:white"
+        ));
+        let text = styles.class(format!("fill:{color};font-weight:bold"));
+        writeln!(badges,r##"<g transform="translate({a} {b})"><rect x="{}" y="-12" width="{w}" height="24" rx="5" class="c{frame}"/><text text-anchor="middle" y="5" class="c{text}">{label}</text><title>{}　{}</title></g>"##,-w/2.,i+1,escape(&item.detail)).unwrap();
         if links.is_some() && item.target.is_some() {
             badges.push_str("</a>");
         }
@@ -407,7 +455,7 @@ fn graphic(body: &mut String, f: &Figure, links: Option<(&Index<'_>, &str)>) -> 
     (top, omitted)
 }
 
-fn captions(out: &mut String, v: &View, f: &Figure, links: Option<(&Index<'_>, &str)>) -> usize {
+fn captions(out: &mut String, v: &View, f: &Figure, links: Option<&Index<'_>>) -> usize {
     let mut taken = Vec::<(Point, f64, f64)>::new();
     let mut labels = String::new();
     let mut omitted = 0;
@@ -449,8 +497,8 @@ fn captions(out: &mut String, v: &View, f: &Figure, links: Option<(&Index<'_>, &
             continue;
         };
         taken.push(([a, b], w, h));
-        if let Some((id, (index, base))) = item.target.as_ref().zip(links) {
-            link(&mut labels, id, index, base);
+        if let Some((id, index)) = item.target.as_ref().zip(links) {
+            link(&mut labels, id, index, &f.load_label);
         }
         writeln!(out,r#"<path d="M{x:.2} {y:.2}L{a:.2} {b:.2}" stroke="{color}" stroke-width="1.2"/><circle cx="{x:.2}" cy="{y:.2}" r="3" fill="{color}"/>"#).unwrap();
         writeln!(labels,r#"<g transform="translate({a:.2} {b:.2})" font-size="15" fill="{color}" text-anchor="middle"><title>{}</title><rect x="{}" y="{}" width="{w}" height="{h}" rx="2" fill="white" fill-opacity="0.96"/>"#,escape(&item.detail),-w/2.,-h/2.).unwrap();
