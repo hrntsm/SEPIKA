@@ -250,7 +250,7 @@ impl App {
         });
     }
 
-    /// 現在の加力方向・符号について、最大Dsを採用してRC柱の割増しを省く階（下から0始まり）を指定する。
+    /// 現在の加力方向・符号について、最大Dsを採用してRC柱・耐力壁のせん断力の割増しを省く階（下から0始まり）を指定する。
     pub fn set_holding_maximum_ds_layers(&mut self, mut layers: Vec<usize>) {
         layers.sort_unstable();
         layers.dedup();
@@ -2396,6 +2396,60 @@ mod tests {
     }
 
     #[test]
+    fn 最大dsの指定と解除で壁の割増しだけを切り替えせん断終局点と部材種別を保つ() {
+        let mut app = wall_with_parallel_frame_holding_app(wall_with_parallel_frame_model());
+        app.core.design_rank_auto = true;
+        app.core.design_frame = sepika_design_jp::secondary::holding_capacity::FrameType::RcWall;
+        let evaluate = |app: &App| {
+            let (review, _, details) = app.holding_evaluation(Ok(()), false);
+            details
+                .evaluation
+                .unwrap_or_else(|| panic!("{:?}", review.calculation.err()))
+        };
+        let base = evaluate(&app);
+        let group = &base.groups[0];
+        assert!(group.maximum_ds.is_none());
+        let default = group
+            .wall_shear
+            .iter()
+            .find(|c| c.wall == ElemId(6))
+            .unwrap();
+        assert_eq!(default.factor, 1.25);
+        assert_eq!(default.purpose, "Ds・Qu");
+
+        app.set_holding_maximum_ds_layers(vec![0, 0]);
+        let selected = evaluate(&app);
+        let group = &selected.groups[0];
+        assert_eq!(group.maximum_ds.map(|s| s.design), Some(0.55), "{group:?}");
+        assert_eq!(group.candidate.as_ref().unwrap().1, 0.55);
+        let check = group
+            .wall_shear
+            .iter()
+            .find(|c| c.wall == ElemId(6))
+            .unwrap();
+        assert_eq!(check.factor, 1.);
+        assert_eq!(check.capacity_n, default.capacity_n);
+        assert_eq!(check.step, default.step);
+        assert!((default.required_n / check.required_n - 1.25).abs() < 1e-10);
+        assert_eq!(
+            base.member_ranks.iter().find(|x| x.0 == ElemId(6)),
+            selected.member_ranks.iter().find(|x| x.0 == ElemId(6))
+        );
+        assert_eq!(base.ds.step, selected.ds.step);
+        assert_eq!(base.capacity.step, selected.capacity.step);
+
+        app.set_holding_maximum_ds_layers(Vec::new());
+        let restored = evaluate(&app);
+        assert!(restored.groups[0].maximum_ds.is_none());
+        let again = restored.groups[0]
+            .wall_shear
+            .iter()
+            .find(|c| c.wall == ElemId(6))
+            .unwrap();
+        assert_eq!(again.required_n, default.required_n);
+    }
+
+    #[test]
     fn 材端集中ばねの側柱を同じ載荷経路の軸力と曲げで照査する() {
         let mut model = wall_with_parallel_frame_model();
         for column in &mut model.elements[..2] {
@@ -3434,6 +3488,8 @@ mod tests {
         assert_eq!(source.capacity_point.run_id, qu.run_id);
         assert_eq!(source.capacity_point.step, qu.step);
         assert_ne!(source.ds_point.run_id, qu.run_id);
+        app.core.design_rank_auto = true;
+        app.set_holding_maximum_ds_layers(vec![0]);
         app.run_holding_review();
         let records = &app
             .core
@@ -3443,16 +3499,8 @@ mod tests {
             .unwrap()
             .calculation_records
             .holding;
-        let history = records
-            .last()
-            .unwrap()
-            .details
-            .evaluation
-            .as_ref()
-            .unwrap()
-            .history
-            .as_ref()
-            .unwrap();
+        let evidence = records.last().unwrap().details.evaluation.as_ref().unwrap();
+        let history = evidence.history.as_ref().unwrap();
         let saved = history
             .series
             .iter()
@@ -3460,6 +3508,15 @@ mod tests {
             .unwrap();
         assert!(saved.missing_steps.is_empty());
         assert_eq!(saved.steps.len(), qu.step as usize + 1);
+        let wall_shear = &evidence.groups[0].wall_shear;
+        // Ds時にせん断終局に達した壁も、先に変形制限に達したQu時は破壊防止の対象。
+        let earlier = wall_shear.iter().find(|c| c.purpose == "Qu").unwrap();
+        assert_eq!(earlier.step, qu.step);
+        assert_eq!(earlier.factor, 1.);
+        assert!(wall_shear
+            .iter()
+            .all(|c| c.wall != earlier.wall || c.purpose == "Qu"));
+
         let id = app.holding_settings_id(SeismicDir::X, PushoverSign::Positive);
         app.core.analysis_cfg.push_drift_denom = qu_denom;
         assert_eq!(

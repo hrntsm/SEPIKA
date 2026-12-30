@@ -763,7 +763,7 @@ pub fn evaluate_columns(
                 let result = match super::rc_column_ds::evaluate_with_amplification(
                     shape,
                     check,
-                    !point.maximum_ds_layers.contains(&layer),
+                    !super::holding_ds::omit_shear_amplification(point, layer),
                 ) {
                     Ok(result) => result,
                     Err(reason) => {

@@ -12,8 +12,26 @@ use sepika_element::{
 use sepika_section::{rc_column_ultimate::UltimateColumn, rc_wall_capacity::wall_shear_guarantee};
 use sepika_solver::nonlinear::pushover::{story_response::ConfirmedStepResponse, RcWallShearCheck};
 
+/// せん断破壊を想定しない壁の評価点別の照査値。せん断力と耐力は N。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct WallShearReview {
+    pub wall: ElemId,
+    pub purpose: String,
+    pub step: u32,
+    pub factor: f64,
+    pub required_n: f64,
+    pub capacity_n: f64,
+}
+
+impl WallShearReview {
+    pub fn passes(&self) -> bool {
+        self.required_n <= self.capacity_n
+    }
+}
+
 #[derive(Default)]
 pub(super) struct WallChecks {
+    pub shear: std::collections::BTreeMap<usize, Vec<WallShearReview>>,
     pub details: Vec<String>,
     pub holds: Vec<String>,
     pub reviews: Vec<MemberReview>,
@@ -56,17 +74,20 @@ impl WallChecks {
                 } else {
                     run.validated_rc_wall_shear_at(input.model, id, point.step)
                 };
-                match response.and_then(|check| shear(input.model, wall, geometry, run, check)) {
+                match response
+                    .and_then(|check| shear(input, wall, geometry, run, check, label, point.step))
+                {
                     Ok(None) => self.details.push(format!("{prefix} せん断力なし")),
-                    Ok(Some((required_n, capacity_n))) => {
+                    Ok(Some((layer, review))) => {
                         let line = format!(
                             "{prefix} 設計用せん断力 {:.3} kN、せん断耐力 {:.3} kN",
-                            required_n / 1000.,
-                            capacity_n / 1000.
+                            review.required_n / 1000.,
+                            review.capacity_n / 1000.
                         );
-                        if required_n > capacity_n {
+                        if !review.passes() {
                             self.holds.push(format!("{line}。せん断耐力超過"));
                         }
+                        self.shear.entry(layer).or_default().push(review);
                         self.details.push(line);
                     }
                     Err(reason) => self
@@ -113,12 +134,15 @@ impl WallChecks {
 }
 
 fn shear(
-    model: &Model,
+    input: &DsInput<'_>,
     wall: &ElementData,
     geometry: &RcWallDsGeometry,
     run: &PushoverResult,
     check: Option<&RcWallShearCheck>,
-) -> Result<Option<(f64, f64)>, String> {
+    label: &str,
+    step: u32,
+) -> Result<Option<(usize, WallShearReview)>, String> {
+    let model = input.model;
     let gravity_n = if run
         .wall_run
         .as_ref()
@@ -153,9 +177,29 @@ fn shear(
     let top_nmm = check.moment_nmm - check.shear_n * geometry.clear_height_mm;
     section.shear_span_ratio =
         top_nmm.abs().max(check.moment_nmm.abs()) / (check.shear_n.abs() * section.d_wall);
+    let factor = if super::omit_shear_amplification(input.point, check.layer) {
+        sepika_core::material_grade::arakawa_shear_rebar_strength_mpa(
+            model
+                .element_shear_rebar_material(wall)
+                .ok_or("壁横筋の材料がありません")?,
+        )?;
+        if section.fc > 60. {
+            return Err("Fcが60 N/mm²を超える壁の割増し省略は自動判定できません".into());
+        }
+        1.
+    } else {
+        1.25
+    };
     Ok(Some((
-        1.25 * (check.shear_n - gravity_n).abs(),
-        wall_shear_guarantee(&section)?,
+        check.layer,
+        WallShearReview {
+            wall: wall.id,
+            purpose: label.into(),
+            step,
+            factor,
+            required_n: factor * (check.shear_n - gravity_n).abs(),
+            capacity_n: wall_shear_guarantee(&section)?,
+        },
     )))
 }
 

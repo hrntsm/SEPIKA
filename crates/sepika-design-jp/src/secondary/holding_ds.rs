@@ -33,6 +33,7 @@ use sepika_solver::nonlinear::pushover::{
     },
     PushoverMemberResponse, PushoverResult, RcWallShearBreak,
 };
+pub use wall::WallShearReview;
 
 /// 同一の壁展開済みモデルとDs評価点について照合済みの応答・設計条件。
 pub struct DsInput<'a> {
@@ -64,6 +65,13 @@ pub enum DsCandidateState {
     Unavailable,
 }
 
+/// 明示指定によりRC柱・耐力壁のせん断力の割増しを省略した階の表値と設計用Ds。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct MaximumDs {
+    pub table: f64,
+    pub design: f64,
+}
+
 /// 層ごとの群種別と採用判定前の候補。層番号は下から0始まり。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DsGroupRecord {
@@ -74,6 +82,10 @@ pub struct DsGroupRecord {
     /// 柱梁群の全列が同値となる場合の表値。代表種別・合否を補わない。
     #[serde(default)]
     pub invariant_ds: Option<f64>,
+    #[serde(default)]
+    pub maximum_ds: Option<MaximumDs>,
+    #[serde(default)]
+    pub wall_shear: Vec<WallShearReview>,
     pub candidate: Result<(MemberRank, f64), String>,
     pub state: DsCandidateState,
     pub noncollapsed: bool,
@@ -462,6 +474,10 @@ pub fn include_noncollapsed(frame: FrameType, failure_step: Option<u32>) -> bool
     failure_step.is_some() && matches!(frame, FrameType::RcFrame | FrameType::RcWall)
 }
 
+pub(super) fn omit_shear_amplification(point: &EvaluationPoint, layer: usize) -> bool {
+    point.maximum_ds_layers.contains(&layer)
+}
+
 fn maximum_rc_ds(frame: FrameType, wall_structure: bool, steel: Option<bool>) -> Option<f64> {
     match (frame, wall_structure, steel) {
         (FrameType::RcFrame, false, Some(false)) => Some(0.45),
@@ -746,6 +762,13 @@ impl DsInput<'_> {
         let include_all_members = include_noncollapsed || self.wall_break.is_none();
         let evaluation_model = self.model;
         let ds_point = self.point;
+        if ds_point
+            .maximum_ds_layers
+            .iter()
+            .any(|&i| i >= layers.len())
+        {
+            return Err("最大Dsを指定した階が現在のモデルにありません".into());
+        }
         let view_dir = ds_point.direction;
         let sign = ds_response.sign;
 
@@ -1321,15 +1344,17 @@ impl DsInput<'_> {
                     None
                 };
 
-                let (candidate, invariant_ds) = if ds_point.maximum_ds_layers.contains(&i) {
-                    let maximum = maximum_rc_ds(self.frame, self.wall_structure, members.steel);
-                    match maximum {
+                let mut maximum_ds = None;
+                let (candidate, invariant_ds) = if omit_shear_amplification(ds_point, i) {
+                    let has_wall = ds_response.cuts[i].forces.iter().any(|f| f.group == ForceGroup::Wall);
+                    match maximum_rc_ds(self.frame, self.wall_structure || has_wall, members.steel) {
                         None => (Err("最大Dsによる割増し省略はRC造の階に限ります".into()), None),
-                        Some(maximum) => {
+                        Some(design) => {
                             if let Some(table) = candidate.as_ref().ok().map(|v| v.1).or(invariant_ds) {
-                                wall_details.push(format!("第{}層 RC柱のせん断力割増し省略。部材種別によるDs={table:.2}、設計用Ds={maximum:.2}", i+1));
+                                maximum_ds = Some(MaximumDs { table, design });
+                                wall_details.push(format!("第{}層 RC柱・耐力壁のせん断力割増し省略。部材種別によるDs={table:.2}、設計用Ds={design:.2}", i+1));
                             }
-                            (candidate.map(|(rank,_)| (rank, maximum)), invariant_ds.map(|_| maximum))
+                            (candidate.map(|(rank,_)| (rank, design)), invariant_ds.map(|_| design))
                         }
                     }
                 } else { (candidate, invariant_ds) };
@@ -1349,6 +1374,8 @@ impl DsInput<'_> {
                     frame: kinds.map(|k| k.0),
                     wall_or_brace: kinds.map(|k| k.1).or(prescribed_wall),
                     invariant_ds,
+                    maximum_ds,
+                    wall_shear: wall_checks.shear.remove(&i).unwrap_or_default(),
                     candidate: candidate.clone(),
                     state: if candidate.is_err() && invariant_ds.is_some() {
                         DsCandidateState::Held(vec![
@@ -1590,6 +1617,8 @@ mod tests {
                 frame: None,
                 wall_or_brace: None,
                 invariant_ds: None,
+                maximum_ds: None,
+                wall_shear: Vec::new(),
                 candidate: Ok((MemberRank::FA, 0.4)),
                 state: DsCandidateState::Candidate,
                 noncollapsed: false,

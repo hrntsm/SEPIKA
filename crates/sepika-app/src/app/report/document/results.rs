@@ -1575,6 +1575,51 @@ impl Report<'_> {
                 c.list(reason.lines());
             }
             if let Some(e) = &r.details.evaluation {
+                for (j, group) in e.groups.iter().enumerate() {
+                    let layer = group.layer + 1;
+                    if let Some(ds) = group.maximum_ds {
+                        c.list([
+                            format!("{label}　層{layer}　最大Dsを指定。部材種別の表値は{:.2}、設計用Dsは{:.2}です。", ds.table, ds.design),
+                            "2025年版技術基準解説書6.4.4（3）p.434の解説に基づき、Qu時のRC柱・耐力壁の設計用せん断力の割増しを省略し、Ds時にも準用します。".into(),
+                        ]);
+                    }
+                    if group.wall_shear.is_empty() {
+                        continue;
+                    }
+                    let t = c.table(
+                        format!("{label}　層{layer}　RC耐力壁のせん断破壊防止"),
+                        &[
+                            "壁ID",
+                            "評価点",
+                            "ステップ",
+                            "割増係数",
+                            "設計用せん断力 (kN)",
+                            "せん断耐力 (kN)",
+                            "判定",
+                        ],
+                    );
+                    for (k, check) in group.wall_shear.iter().enumerate() {
+                        t.row(cells![
+                            check.wall.0,
+                            check.purpose,
+                            check.step,
+                            display::fixed(check.factor, 2),
+                            display::force(check.required_n),
+                            display::force(check.capacity_n),
+                            if check.passes() { "OK" } else { "NG" }
+                        ])
+                        .at(
+                            format!("wall-shear-{}-{j}-{k}", r.evidence_id),
+                            format!(
+                                "{label} 層{layer} RC壁 ID {} {} せん断破壊防止",
+                                check.wall.0, check.purpose
+                            ),
+                            format!("/{i}/record/details/evaluation/groups/{j}/wall_shear/{k}"),
+                        )
+                        .link(&r.evidence_id)
+                        .flag(!check.passes());
+                    }
+                }
                 if !e.through_bar_results.is_empty() {
                     c.list([
                         "RC付着割裂の検定はRC規準2024年版第16条によります。",
