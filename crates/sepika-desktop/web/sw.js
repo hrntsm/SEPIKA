@@ -1,14 +1,18 @@
 const key = "sepika-web-__VERSION__";
-const paths = [
-  "/OFL.txt",
-  "/worker.js",
-  "/bridge.js",
-  "/",
-  "/storage.js",
-  "/sepika.js",
-  "/sepika_bg.wasm",
-];
-self.addEventListener("install", (e) => e.waitUntil(caches.open(key).then((c) => c.addAll(paths))));
+const files = "__FILES__";
+self.addEventListener("install", (e) =>
+  e.waitUntil((async () => {
+    const requests = Object.entries(files).map(([url, integrity]) =>
+      new Request(url, { integrity })
+    );
+    const cache = await caches.open(key);
+    try {
+      await cache.addAll(requests);
+    } catch (error) {
+      await caches.delete(key);
+      throw error;
+    }
+  })()));
 self.addEventListener("activate", (e) =>
   e.waitUntil((async () => {
     for (const k of await caches.keys()) {
@@ -20,7 +24,7 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (
     e.request.method !== "GET" || url.origin !== self.location.origin ||
-    !paths.includes(url.pathname)
+    !Object.hasOwn(files, url.pathname)
   ) return;
   e.respondWith(
     caches.open(key).then((c) => c.match(url.pathname)).then((r) => r || fetch(e.request)),

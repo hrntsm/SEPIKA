@@ -255,10 +255,11 @@ async function session() {
     if (id) {
       const info = await tx(false, (c) => c.get(id));
       load(info, await bytes(id), "resume");
-    } else set("sample", "試用専用　表示例");
+    } else set("sample", "表示例");
   } catch (e) {
     failed(e);
   }
+  await enableOffline();
   await init();
 }
 if (navigator.locks) {
@@ -275,11 +276,40 @@ if (navigator.locks) {
     set("error", "起動できません　" + e);
   });
 } else await session();
-try {
-  await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
-  await navigator.serviceWorker.ready;
-  el("cache").textContent = "オフライン対応";
-} catch (e) {
-  el("cache").textContent = "キャッシュ未確認";
-  console.error(e);
+
+async function enableOffline() {
+  try {
+    const registration = await navigator.serviceWorker.register("./sw.js", {
+      updateViaCache: "none",
+    });
+    const showCache = () => {
+      if (registration.waiting && registration.active) {
+        el("cache").textContent = "更新あり　保存後に全タブを閉じて再起動";
+      } else if (registration.active) {
+        el("cache").textContent = "オフライン対応";
+      } else {
+        el("cache").textContent = registration.installing ? "オフライン準備中" : "キャッシュ未確認";
+      }
+    };
+    const watch = () => {
+      registration.installing?.addEventListener("statechange", showCache);
+      showCache();
+    };
+    registration.addEventListener("updatefound", watch);
+    watch();
+    // 初回はオフライン用に取得した WASM をそのまま起動に使う。
+    const first = registration.installing ?? registration.active;
+    if (!navigator.serviceWorker.controller && first) {
+      await new Promise((resolve) => {
+        const done = () => {
+          if (first.state === "activated" || first.state === "redundant") resolve();
+        };
+        first.addEventListener("statechange", done);
+        done();
+      });
+    }
+  } catch (e) {
+    el("cache").textContent = "キャッシュ未確認";
+    console.error(e);
+  }
 }

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <link rel="icon" href="data:,">
-    <title>SEPIKA | ブラウザ試用版</title>
+    <title>SEPIKA Web版</title>
     <style>
     html,
     body {
@@ -103,6 +103,7 @@
         <h2>このブラウザの物件</h2>
         <form method="dialog"><button>閉じる</button></form>
       </header>
+      <p>Web版は操作や計算を試せます。設計に使う場合は Windows 版で再計算し、未検定項目を確認してください。</p>
       <p>ブラウザのデータを消すと物件も消えます。残したい物件は OVIKA で出力してください。</p>
       <p><a href="/OFL.txt" target="_blank" rel="noopener">BIZ UDPGothic ライセンス</a></p>
       <div id="entries"></div>
@@ -110,7 +111,7 @@
     </dialog>
     <input type="file" id="input" accept=".ovika" hidden>
     <aside
-      style="pointer-events:none;position:fixed;bottom:0;right:0;background:#184f47;color:white;z-index:10;max-width:76%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:12px/26px sans-serif;padding:0 10px"><span id="status">起動中</span>　<span id="cache"></span><button id="library">物件一覧</button></aside>
+      style="pointer-events:none;position:fixed;bottom:0;right:0;background:#184f47;color:white;z-index:10;max-width:76%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:12px/26px sans-serif;padding:0 10px">Web版　<span id="status">起動中</span>　<span id="cache"></span><button id="library">物件一覧</button></aside>
     <script>
     globalThis.sepikaDownloadZip = (bytes, name) => {
       const url = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
