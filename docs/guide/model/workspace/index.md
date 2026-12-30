@@ -35,16 +35,26 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。起動直後�
 
 - Windows 版では、物件ファイルとは別に `%LOCALAPPDATA%\SEPIKA\Recovery` に復元用コピーを作ります。「復元用に保存」と表示されても、物件ファイルへの保存は必要です。正式に保存するか、変更を破棄すると復元用コピーを削除します。
 - 異常終了した場合は、物件を指定せずに Windows 版を起動してください。使用中のコピーを除き、最も新しいコピーの復元を提案します。「復元する」で内容を確認し、改めて保存先を選んでください。「戻る」を選ぶとコピーは残ります。
-- ブラウザ試用版では、同じブラウザの同じプロファイルに作業を保存します。次回は直前の物件を開きます。サイトデータを消すと作業も消えるため、残したい物件は「OVIKA 出力」でファイルに保存してください。Windows 版に引き継げます。試用版での計算書出力は HTML 形式です。
+- Web版では、同じブラウザの同じプロファイルに作業を保存します。次回は直前の物件を開きます。サイトデータを消すと作業も消えるため、残したい物件は「OVIKA 出力」でファイルに保存してください。Windows 版に引き継げます。Web版での計算書出力は HTML 形式です。
 
-「保存失敗・再試行」が表示されたら、空き容量や保存先を確認してボタンを押してください。失敗が続く場合は、Windows 版では「別名保存」、試用版では「OVIKA 出力」で物件を退避してから切り替えてください。
+「保存失敗・再試行」が表示されたら、空き容量や保存先を確認してボタンを押してください。失敗が続く場合は、Windows 版では「別名保存」、Web版では「OVIKA 出力」で物件を退避してから切り替えてください。
+
+## Web版の起動と更新
+
+初回はインターネットに接続して開き、「オフライン対応」と表示されるまで待ってください。以降は同じブラウザとプロファイルで、サイトデータが残っていればオフラインでも起動できます。
+
+「更新あり」と表示されたら、保存の完了を確認し、SEPIKA のタブをすべて閉じてから開き直してください。更新に必要なファイルの取得や照合に失敗した場合は、前の版を引き続き使用します。
+
+Windows 版に引き継ぐには、Web版の「OVIKA 出力」で保存したファイルを Windows 版の「開く」で選択します。設計に使う場合は Windows 版で再計算し、結果を確認してください。
 
 ## 計算結果の扱い
+
+「一括検定」では検定比を確認できます。計算書用の記録は更新しません。実行中に Esc を押すと中断できます。Windows 版では処理が終了してから結果を破棄します。
 
 「応力解析」で図に表示する結果と、[計算実行](../../files/index.md#計算を実行して記録を保存する)で更新する計算書用の記録は区別します。入力を変更した後は、計算時の入力との対応と[準備計算](../../preparation/index.md)の診断を確認してください。
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
+**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
 
 </div>
