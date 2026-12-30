@@ -8,7 +8,7 @@ Windows 版では、[画面と基本操作](model/workspace/index.md)を確認�
 
 ## 画面と基本操作
 
-- [Windows 版の画面と基本操作](model/workspace/index.md)
+- [Windows 版とWeb版の画面と基本操作](model/workspace/index.md)
 - [テーブル編集とグリッド操作](model/07_テーブル編集とグリッド操作.md)
 - [文字と状態表示](model/15_文字と状態表示.md)
 

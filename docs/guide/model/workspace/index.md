@@ -1,6 +1,23 @@
-# Windows 版の画面と基本操作
+# Windows 版とWeb版の画面と基本操作
 
-Windows 版の実行ファイルは `sepika-desktop.exe` です。起動直後の「青葉事務所」は操作確認用の表示例です。作業を始めるには「新規」で[架構を作成](../03_架構作成ウィザード.md)するか、「開く」（Ctrl＋O）で物件（.ovika）を選びます。
+## スタートから物件を開く
+
+Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファイルを指定して起動すると、その物件を直接開きます。通常の起動では、Windows 版・Web版ともに利用状況に応じてスタート画面を表示します。
+
+- 初回は「例題を開く」「新規作成」「物件を開く」「操作ガイド」から選びます。Enter で例題を開けます。例題を開いて見るだけでは履歴に追加しません。
+- 履歴がある場合は物件一覧を表示します。前回の物件を選ぶか、物件名を入力して絞り込みます。Windows 版では開いた物件や保存した物件のパスを直近30件まで記録します。Web版では同じブラウザ内に保存した物件を表示します。
+- 「新規作成」では架構・柱のみ・通り芯のみ・空の建物から選びます。X方向スパン、Y方向スパン、階高を mm で入力し、各項目を `/` で区切ります。例えば `6000,9000 / 6000 / 3600,3600` です。「作成する」で伏図を開きます。[架構の作成手順](../03_架構作成ウィザード.md)も参照してください。
+- 「物件を開く」（Ctrl＋O）で OVIKA ファイルを選べます。作業中にスタートへ戻るには、編集を終了して保存し、画面左上のイカを押すか `start` を実行します。
+
+## 例題で断面を変更する
+
+スタート画面の「青葉事務所」は S造3階の練習用物件です。1階・2階・3階・R階に事務室用途の床板を配置し、壁は「版なし」としています。計算書の[1階RC造・2階S造の例題](../../preparation/11_出力と保存.md)とは建物・荷重条件が異なります。
+
+1. 「例題を開く」で、2階 Y1 通り X2〜X3 の大梁 G1 を立体図・伏図・軸組図で確認します。
+2. 「① 一括検定」で長期・短期の検定比を確認します。画面を開いてから最初に確認した値が比較元です。
+3. 「② 2階の断面を変更」で寸法の変更案を表示します。初期状態では同じ階の G1 全17本に適用されます。変更範囲と寸法を確認し、Enter で確定するか、Esc で取り消します。
+4. 「③ 再検定」で、最初に選んだ梁の初回と現在の検定比・荷重組合せ・検定項目を比較します。例題の変更案では、長期の検定比が下がっても短期は 1 を超えたままです。「短期」に切り替えて、ほかの部材や未検定の表示、診断も確認します。
+5. 計算書用の記録を残すには「計算実行」で断面算定まで実行して保存します。例題は開くたびに元の入力から始まります。比較用の初回値は物件に保存されません。
 
 ## 図の操作
 
@@ -34,8 +51,8 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。起動直後�
 入力を確定したとき、元に戻す・やり直しを行ったとき、計算記録を更新したときに、最後の変更から約 0.35 秒後に自動保存を開始します。確定前の入力は含みません。保存待ちや保存中に終了すると、最後の変更が残らないことがあります。
 
 - Windows 版では、物件ファイルとは別に `%LOCALAPPDATA%\SEPIKA\Recovery` に復元用コピーを作ります。「復元用に保存」と表示されても、物件ファイルへの保存は必要です。正式に保存するか、変更を破棄すると復元用コピーを削除します。
-- 異常終了した場合は、物件を指定せずに Windows 版を起動してください。使用中のコピーを除き、最も新しいコピーの復元を提案します。「復元する」で内容を確認し、改めて保存先を選んでください。「戻る」を選ぶとコピーは残ります。
-- Web版では、同じブラウザの同じプロファイルに作業を保存します。次回は直前の物件を開きます。サイトデータを消すと作業も消えるため、残したい物件は「OVIKA 出力」でファイルに保存してください。Windows 版に引き継げます。Web版での計算書出力は HTML 形式です。
+- 異常終了した場合は、物件を指定せずに Windows 版を起動してください。使用中のコピーを除き、最も新しいコピーの復元を提案します。「復元する」で内容を確認し、改めて保存先を選んでください。スタート画面で「あとで」を選ぶとコピーは残ります。
+- Web版では、同じブラウザの同じプロファイルに作業を保存します。次回は物件一覧から選んで再開します。サイトデータを消すと作業も消えるため、残したい物件は「OVIKA 出力」でファイルに保存してください。Windows 版に引き継げます。Web版での計算書出力は HTML 形式です。
 
 「保存失敗・再試行」が表示されたら、空き容量や保存先を確認してボタンを押してください。失敗が続く場合は、Windows 版では「別名保存」、Web版では「OVIKA 出力」で物件を退避してから切り替えてください。
 
@@ -55,6 +72,6 @@ Windows 版に引き継ぐには、Web版の「OVIKA 出力」で保存したフ
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
+**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
 
 </div>

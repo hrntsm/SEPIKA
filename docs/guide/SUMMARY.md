@@ -4,7 +4,7 @@
 
 # 画面と基本操作
 
-- [Windows 版の画面と基本操作](model/workspace/index.md)
+- [Windows 版とWeb版の画面と基本操作](model/workspace/index.md)
     - [画面の見方](model/workspace/stages.md)
     - [操作を探す](model/workspace/search.md)
     - [図の切り替え](model/workspace/split-view.md)
