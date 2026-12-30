@@ -86,6 +86,7 @@ fn offset(p: [f32; 2], origin: [f32; 2]) -> [f32; 2] {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
+    Contact(contact::Source),
     Home,
     Lesson(lesson::Step),
     Review(review::Cmd),
@@ -172,6 +173,7 @@ enum ProjectOrigin {
 }
 
 pub struct Shell {
+    contact: Option<contact::Form>,
     start: start::Start,
     lesson: lesson::Lesson,
     autosave: autosave::Autosave,
@@ -227,6 +229,7 @@ impl Shell {
         });
         let state = State::default();
         let mut shell = Self {
+            contact: None,
             start: start::Start::default(),
             lesson: lesson::Lesson::default(),
             autosave: autosave::Autosave::opened(&state.project),
@@ -496,6 +499,9 @@ impl Shell {
         cx.notify();
     }
     fn run(&mut self, a: Action, cx: &mut Context<Self>) {
+        if self.contact.is_some() {
+            return;
+        }
         let navigation = self.calculation.running.is_some()
             && matches!(
                 a,
@@ -621,6 +627,10 @@ impl Shell {
             return;
         }
         let msg = match a {
+            Action::Contact(source) => {
+                self.open_contact(source, cx);
+                return;
+            }
             Action::Home => {
                 self.show_start(cx);
                 return;
@@ -1159,6 +1169,10 @@ impl Shell {
         {
             cx.stop_propagation();
         }
+        if self.contact.is_some() {
+            self.contact_key(e, cx);
+            return;
+        }
         if self.start.visible {
             self.start_key(e, cx);
             return;
@@ -1336,6 +1350,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "size" | "断面寸法" => Action::Build(Build::Begin(Tool::Resize)),
         "sizeall" | "共有寸法" => Action::Build(Build::SharedResize),
         "help" | "?" => Action::Dock(Dock::Help),
+        "reportissue" | "お問い合わせ" => Action::Contact(contact::Source::Screen),
         "theme" => Action::Dock(Dock::Palette),
         "calculate" | "計算実行" => Action::Calculation(calculation::Cmd::Show),
         "report" | "計算書" => {
@@ -1459,6 +1474,7 @@ mod autosave;
 mod batch;
 mod build;
 mod calculation;
+mod contact;
 mod detail;
 mod dock;
 #[cfg(windows)]
@@ -1522,7 +1538,7 @@ impl Render for Shell {
         let w = f32::from(size.width);
         let h = f32::from(size.height);
         let scale = window.scale_factor();
-        if self.start.visible {
+        if self.start.visible || self.contact.is_some() {
             if self.started
                 && self.dirty
                 && let Ok(gpu) = &mut self.renderer
@@ -1532,6 +1548,9 @@ impl Render for Shell {
                     Ok(false) => window.request_animation_frame(),
                     Err(e) => self.renderer = Err(format!("{e:#}")),
                 }
+            }
+            if let Some(form) = &self.contact {
+                return form.view(self, w, h, cx).into_any_element();
             }
             return self.start_view(w, h, cx).into_any_element();
         }

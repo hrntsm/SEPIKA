@@ -1,0 +1,17 @@
+name: ご意見・お問い合わせ
+description: SEPIKA の画面から作成したご意見・計算条件の確認・ご要望を受け付けます
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **投稿は一般公開されます。** 内容をご確認の上、物件や顧客を特定できる情報を除いてください。
+        他社製品との違いはご自身の言葉でお知らせください。公開権限のないマニュアルの抜粋や画面は添付しないでください。
+        [報告例と資料の扱い](https://github.com/hrntsm/SEPIKA/blob/main/dev_docs/intellectual_property.md#意見を寄せる方へ) ／ [脆弱性の報告先](https://github.com/hrntsm/SEPIKA/blob/main/SECURITY.md)
+  - type: textarea
+    id: report
+    attributes:
+      label: お問い合わせ内容
+      description: 本文が空欄の場合は SEPIKA の確認画面からコピーして貼り付けてください。画像は必要な範囲だけを追加してください。
+      placeholder: 入力条件、SEPIKA の結果、期待する動作などを分かる範囲でお書きください。
+    validations:
+      required: true

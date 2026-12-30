@@ -17,7 +17,16 @@ impl Shell {
     }
 
     fn composing_text(&self) -> String {
+        if let Some(form) = &self.contact {
+            return form.composing(self.preedit.as_deref().unwrap_or(""));
+        }
         format!("{}{}", self.command, self.preedit.as_deref().unwrap_or(""))
+    }
+    fn input_offset(&self) -> usize {
+        self.contact.as_ref().map_or_else(
+            || self.command.encode_utf16().count(),
+            contact::Form::offset,
+        )
     }
 }
 
@@ -40,14 +49,24 @@ impl EntityInputHandler for Shell {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let end = self.composing_text().encode_utf16().count();
+        if let Some(form) = &self.contact
+            && form.select_all
+            && self.preedit.is_none()
+        {
+            return Some(UTF16Selection {
+                range: 0..form.text().encode_utf16().count(),
+                reversed: false,
+            });
+        }
+        let end =
+            self.input_offset() + self.preedit.as_deref().unwrap_or("").encode_utf16().count();
         Some(UTF16Selection {
             range: end..end,
             reversed: false,
         })
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        let start = self.command.encode_utf16().count();
+        let start = self.input_offset();
         Some(start..start + self.preedit.as_ref()?.encode_utf16().count())
     }
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -98,6 +117,9 @@ impl EntityInputHandler for Shell {
 
 impl Shell {
     fn accepts_text(&self) -> bool {
+        if let Some(form) = &self.contact {
+            return form.editing();
+        }
         !self.loading
             && !self.review.editing_conditions()
             && self.editor.guard.is_none()
@@ -106,6 +128,18 @@ impl Shell {
 
     pub(super) fn commit_text(&mut self, range: Option<Range<usize>>, text: &str) {
         let marked = self.preedit.take();
+        if let Some(form) = &mut self.contact {
+            if !text.chars().any(char::is_control) {
+                let range = range.filter(|r| {
+                    !(r.start == form.offset()
+                        && marked
+                            .as_ref()
+                            .is_some_and(|m| r.end == r.start + m.encode_utf16().count()))
+                });
+                form.insert(text, range);
+            }
+            return;
+        }
         if !self.accepts_text() || text.chars().any(char::is_control) {
             return;
         }

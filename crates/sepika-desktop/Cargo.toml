@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 sepika-app = { path = "../sepika-app" }
 anyhow.workspace = true
+percent-encoding = "2"
 serde.workspace = true
 [dev-dependencies]
 zip.workspace = true

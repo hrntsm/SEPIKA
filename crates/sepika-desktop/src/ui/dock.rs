@@ -57,9 +57,8 @@ impl Controls<'_, '_> {
                 area = area.child(self.input_rows(shell, h - f.bottom - DOCK_TAB - FOOT));
             }
             Dock::Command => {
-                area = area
-                    .children(self.lesson_rows(shell))
-                    .children(shell.history.iter().map(|msg| {
+                area = area.children(self.lesson_rows(shell)).children(
+                    shell.history.iter().enumerate().map(|(i, msg)| {
                         let (label, body) = msg
                             .split_once('　')
                             .filter(|(l, _)| matches!(*l, "Error" | "Warn" | "Info"))
@@ -72,8 +71,16 @@ impl Controls<'_, '_> {
                                     .bg(rgb(if label == "Info" { c.mint } else { PEACH }))
                                     .px(px(8.)),
                             )
-                            .child(body.to_owned())
-                    }));
+                            .child(div().flex_1().child(body.to_owned()))
+                            .when(label != "Info", |d| {
+                                d.child(self.button(
+                                    "問い合わせる",
+                                    Action::Contact(contact::Source::Message(i)),
+                                    false,
+                                ))
+                            })
+                    }),
+                );
             }
             Dock::Members | Dock::Sections => {
                 area = area.child(table::contents(
@@ -201,6 +208,11 @@ impl Controls<'_, '_> {
             Dock::Help => {
                 area = area
                     .child(self.button("スタートに戻る", Action::Home, false))
+                    .child(self.button(
+                        "ご意見・お問い合わせ",
+                        Action::Contact(contact::Source::Screen),
+                        false,
+                    ))
                     .child(bold("コマンド欄に語句を入力すると絞り込みます。Esc で解除"))
                     .children(guide(&shell.command));
             }

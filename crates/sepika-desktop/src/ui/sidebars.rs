@@ -1,6 +1,6 @@
-mod beam;
+pub(super) mod beam;
 mod gravity;
-mod rigidity;
+pub(super) mod rigidity;
 use super::*;
 use sepika_app::units::to_display::{force_kn, moment_kn_m};
 
@@ -483,6 +483,11 @@ impl Controls<'_, '_> {
                     if s.segment && s.part != j {
                         continue;
                     }
+                    box_ = box_.child(self.button(
+                        format!("区間 {} の条件を問い合わせる", j + 1),
+                        Action::Contact(contact::Source::Segment(j)),
+                        false,
+                    ));
                     if let Some(component) = s.rigidity {
                         box_ = box_.child(self.rigidity(part, j, component));
                         continue;

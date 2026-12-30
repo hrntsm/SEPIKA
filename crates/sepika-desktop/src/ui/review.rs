@@ -3,7 +3,7 @@ use sepika_app::analysis::SeismicDir;
 mod conditions;
 pub(super) use conditions::Change;
 mod response;
-mod seismic;
+pub(super) mod seismic;
 use seismic::Page;
 mod weights;
 use sepika_app::app::frame_review::{Correction, Finding, FrameReview, ReviewMode, Stage};
@@ -397,7 +397,7 @@ impl Shell {
     }
 }
 
-fn stage_label(s: Stage) -> &'static str {
+pub(super) fn stage_label(s: Stage) -> &'static str {
     match s {
         Stage::Input => "入力",
         Stage::Connection => "接続",
@@ -512,7 +512,7 @@ impl Controls<'_, '_> {
                                 .cursor_pointer()
                                 .hover(move |d| d.bg(rgb(c.mint)))
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    o.update(cx, |sh, cx| sh.run(Action::Review(a), cx))
+                                    o.update(cx, |sh, cx| sh.run(a, cx))
                                 })
                         };
                         let location = f
@@ -535,7 +535,7 @@ impl Controls<'_, '_> {
                             .border_color(rgb(c.line))
                             .when(sh.review.active == Some(index), |d| d.bg(rgb(c.mint)))
                             .child(
-                                item(Cmd::Locate(index))
+                                item(Action::Review(Cmd::Locate(index)))
                                     .flex_1()
                                     .overflow_hidden()
                                     .child(div().w(px(52.)).text_color(rgb(color)).child(label))
@@ -543,9 +543,15 @@ impl Controls<'_, '_> {
                                     .child(div().w(px(114.)).truncate().child(location))
                                     .child(div().flex_1().truncate().child(f.message.clone())),
                             );
+                        line = line.child(
+                            item(Action::Contact(contact::Source::Diagnostic(index)))
+                                .px(px(8.))
+                                .text_color(rgb(c.accent))
+                                .child("問合せ"),
+                        );
                         if f.correction.is_some() {
                             line = line.child(
-                                item(Cmd::Fix(index))
+                                item(Action::Review(Cmd::Fix(index)))
                                     .px(px(12.))
                                     .text_color(rgb(c.accent))
                                     .child("修正"),

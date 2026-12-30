@@ -24,7 +24,7 @@ fn read_position(stops: &[Station], x: f32, width: f32, free: bool) -> f64 {
     x_mm.clamp(0., length_mm)
 }
 
-fn components(weak: bool) -> [ForceComponent; 3] {
+pub(super) fn components(weak: bool) -> [ForceComponent; 3] {
     use ForceComponent::*;
     if weak { [My, Qz, N] } else { [Mz, Qy, N] }
 }
@@ -223,6 +223,11 @@ impl Controls<'_, '_> {
                         .flex_1()
                         .truncate(),
                     )
+                    .child(self.button(
+                        "問合せ",
+                        Action::Contact(contact::Source::Cut(x_mm)),
+                        false,
+                    ))
                     .child(self.button("部材情報", Action::Detail(false), false))
                     .child(self.button("閉じる", Action::Inspector, false)),
             )

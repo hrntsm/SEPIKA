@@ -80,6 +80,14 @@ impl Comparison {
     }
 }
 
+pub(in crate::ui) fn report(part: &PreparedSegment, model: &Model, k: usize) -> String {
+    let k = if part.beam.is_some() { k } else { AXIAL };
+    format!(
+        "材端解放・剛域変換前\n{}",
+        details(part, model, k).join("\n")
+    )
+}
+
 fn details(part: &PreparedSegment, model: &Model, k: usize) -> Vec<String> {
     let (component, property, direction, unit) = COMPONENTS[k];
     let mut lines = vec![format!("{component}　{direction}")];

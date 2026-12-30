@@ -15,7 +15,11 @@ fn rotation(condition: Option<EndCondition>) -> String {
     }
 }
 
-pub(super) fn details(frame: &PreparedFrame, part: &PreparedSegment, model: &Model) -> Vec<String> {
+pub(in crate::ui) fn details(
+    frame: &PreparedFrame,
+    part: &PreparedSegment,
+    model: &Model,
+) -> Vec<String> {
     let Some(beam) = &part.beam else {
         return vec!["軸力のみ".into()];
     };

@@ -72,7 +72,7 @@ impl Shell {
     }
 }
 
-fn chosen(stations: &[Station], xi: f64) -> Option<&Station> {
+pub(super) fn chosen(stations: &[Station], xi: f64) -> Option<&Station> {
     stations
         .iter()
         .min_by(|a, b| (a.xi - xi).abs().total_cmp(&(b.xi - xi).abs()))
@@ -186,6 +186,7 @@ impl Controls<'_, '_> {
                     .h(px(36.))
                     .px(px(6.))
                     .child(bold(title).truncate().flex_1())
+                    .child(self.button("問合せ", Action::Contact(contact::Source::Screen), false))
                     .child(self.button("部材情報", Action::Detail(false), false))
                     .child(self.button("閉じる", Action::Inspector, false)),
             );
