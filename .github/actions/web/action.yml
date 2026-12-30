@@ -9,13 +9,25 @@ runs:
     - uses: Swatinem/rust-cache@v2
       with:
         shared-key: browser
-    - name: ビルドと試験に使うツールを準備
+    - name: Cargo.lock から wasm-bindgen の版を取得
+      id: binding
       shell: pwsh
       run: |
         $binding = Select-String -Path Cargo.lock -Pattern '^name = "wasm-bindgen"$' -Context 0,1
-        $version = $binding.Context.PostContext[0].Split('"')[1]
-        cargo install wasm-bindgen-cli --version "=$version" --locked
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        if ($binding.Count -ne 1 -or $binding.Context.PostContext[0] -notmatch '^version = "(\d+\.\d+\.\d+)"$') {
+          throw 'Cargo.lock の wasm-bindgen の版を特定できません'
+        }
+        "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: wasm-bindgen@${{ steps.binding.outputs.version }}
+        fallback: none
+    - name: ブラウザ試験の準備
+      shell: pwsh
+      run: |
+        if ((wasm-bindgen --version) -ne 'wasm-bindgen ${{ steps.binding.outputs.version }}') {
+          throw 'wasm-bindgen の版が Cargo.lock と一致しません'
+        }
         npm install --prefix "$env:RUNNER_TEMP/sepika" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
     - name: Web版のビルド
       shell: pwsh
