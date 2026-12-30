@@ -255,28 +255,56 @@ impl App {
         &self,
         scope: CalculationScope,
     ) -> Result<(Vec<u8>, PendingCalculation), String> {
-        self.worker_request(WorkerTask::Record(scope))
+        let pending = self.pending_calculation();
+        let bytes = self.worker_request(&pending, WorkerTask::Record(scope))?;
+        Ok((bytes, pending))
+    }
+
+    /// 計算中に入力が変わった場合に備え、検定比図と開始時の条件を一緒に返す。
+    pub fn checked_ratio_task(
+        &self,
+    ) -> Result<impl FnOnce() -> Result<RatioResponse, String> + Send + 'static + use<>, String>
+    {
+        let settings = super::DesignSettings::capture(&self.core);
+        let pending = self.pending_ratios(&settings)?;
+        let compute = self.ratio_preview_with(settings);
+        Ok(move || {
+            Ok(RatioResponse {
+                pending,
+                result: compute()?,
+            })
+        })
+    }
+
+    fn pending_ratios(&self, settings: &super::DesignSettings) -> Result<PendingRatios, String> {
+        Ok(PendingRatios {
+            calculation: self.pending_calculation(),
+            design: rmp_serde::to_vec_named(settings).map_err(|e| e.to_string())?,
+        })
     }
 
     /// 検定比図の要求。記録用の計算結果は生成しない。
     pub fn web_ratio_request(&self) -> Result<(Vec<u8>, PendingRatios), String> {
         let settings = super::DesignSettings::capture(&self.core);
-        let design = rmp_serde::to_vec_named(&settings).map_err(|e| e.to_string())?;
-        let (bytes, pending) = self.worker_request(WorkerTask::Ratios(Box::new(settings)))?;
-        Ok((bytes, PendingRatios { pending, design }))
+        let pending = self.pending_ratios(&settings)?;
+        let bytes =
+            self.worker_request(&pending.calculation, WorkerTask::Ratios(Box::new(settings)))?;
+        Ok((bytes, pending))
     }
 
-    fn worker_request(&self, task: WorkerTask) -> Result<(Vec<u8>, PendingCalculation), String> {
-        let pending = self.pending_calculation();
-        let bytes = rmp_serde::to_vec_named(&(
+    fn worker_request(
+        &self,
+        pending: &PendingCalculation,
+        task: WorkerTask,
+    ) -> Result<Vec<u8>, String> {
+        rmp_serde::to_vec_named(&(
             pending.id,
             &self.core.model,
             self.core.analysis_cfg,
             self.design_seismic_period(),
             task,
         ))
-        .map_err(|e| e.to_string())?;
-        Ok((bytes, pending))
+        .map_err(|e| e.to_string())
     }
     /// 同じ版の計算用 Worker だけで処理する一時データ。物件には保存しない。
     pub fn web_calculate(
@@ -305,19 +333,35 @@ impl App {
 }
 
 pub struct PendingRatios {
-    pending: PendingCalculation,
+    calculation: PendingCalculation,
     design: Vec<u8>,
 }
 
 impl PendingRatios {
-    pub fn complete(self, app: &App, bytes: &[u8]) -> Result<RatioPreview, String> {
+    pub fn decode(self, bytes: &[u8]) -> Result<RatioResponse, String> {
+        let result = self.calculation.decode(bytes)?;
+        Ok(RatioResponse {
+            pending: self,
+            result,
+        })
+    }
+}
+
+pub struct RatioResponse {
+    pending: PendingRatios,
+    result: RatioPreview,
+}
+
+impl RatioResponse {
+    /// 開始時と同一の物件・入力・解析条件・設計条件でのみ検定比図を返す。
+    pub fn complete(self, app: &App) -> Result<RatioPreview, String> {
         let settings = super::DesignSettings::capture(&app.core);
-        if app.input_reference() != self.pending.input
-            || app.job_input() != self.pending.conditions
-            || rmp_serde::to_vec_named(&settings).map_err(|e| e.to_string())? != self.design
+        if app.input_reference() != self.pending.calculation.input
+            || app.job_input() != self.pending.calculation.conditions
+            || rmp_serde::to_vec_named(&settings).map_err(|e| e.to_string())? != self.pending.design
         {
             return Err("一括検定中に入力または条件が変わりました。再計算してください".into());
         }
-        self.pending.decode(bytes)
+        Ok(self.result)
     }
 }

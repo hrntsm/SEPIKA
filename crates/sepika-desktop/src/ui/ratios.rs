@@ -13,13 +13,7 @@ impl Shell {
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.sheets.clear();
         self.dirty = true;
-        #[cfg(windows)]
-        let task = {
-            let compute = s.project.session.ratio_preview_task();
-            cx.background_executor().spawn(async move { compute() })
-        };
-        #[cfg(target_arch = "wasm32")]
-        let task = match super::calculation::preview(&s.project.session) {
+        let task = match super::calculation::preview(&s.project.session, cx) {
             Ok(task) => task,
             Err(e) => {
                 self.log(format!("Error　断面算定　{e}"));
@@ -40,10 +34,7 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                #[cfg(target_arch = "wasm32")]
-                let result = result.and_then(|(pending, bytes)| {
-                    pending.complete(&shell.state.project.session, &bytes)
-                });
+                let result = result.and_then(|response| response.complete(&shell.state.project.session));
                 match &result {
                     Err(e) => shell.log(format!("Error　断面算定　{e}")),
                     Ok(v) => {

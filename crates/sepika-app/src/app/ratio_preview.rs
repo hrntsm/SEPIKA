@@ -222,9 +222,15 @@ impl App {
     pub fn ratio_preview_task(
         &self,
     ) -> impl FnOnce() -> Result<RatioPreview, String> + Send + 'static {
+        self.ratio_preview_with(DesignSettings::capture(&self.core))
+    }
+
+    pub(super) fn ratio_preview_with(
+        &self,
+        settings: DesignSettings,
+    ) -> impl FnOnce() -> Result<RatioPreview, String> + Send + 'static + use<> {
         let model = self.core.model.clone();
         let analysis = self.core.analysis_cfg;
-        let settings = DesignSettings::capture(&self.core);
         move || RatioPreview::compute(model, analysis, settings)
     }
 }

@@ -54,3 +54,14 @@ impl Run {
         }
     }
 }
+
+pub(in crate::ui) fn preview(
+    app: &App,
+    cx: &mut Context<Shell>,
+) -> Result<gpui::Task<super::PreviewResult>, String> {
+    let compute = app.checked_ratio_task()?;
+    Ok(cx.background_executor().spawn(async move {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(compute))
+            .unwrap_or_else(|_| Err("一括検定を完了できませんでした".into()))
+    }))
+}

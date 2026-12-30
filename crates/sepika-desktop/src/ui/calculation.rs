@@ -1,16 +1,20 @@
 use super::*;
 use sepika_app::app::calculation::{
-    Calculation, CalculationScope as Scope, CalculationStage as Stage,
+    Calculation, CalculationScope as Scope, CalculationStage as Stage, RatioResponse,
 };
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
+type PreviewResult = Result<RatioResponse, String>;
+
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
 use native::Run;
+#[cfg(windows)]
+pub(super) use native::preview;
 #[cfg(target_arch = "wasm32")]
 mod worker;
 #[cfg(target_arch = "wasm32")]
@@ -259,21 +263,29 @@ mod tests {
         let mut p = Project::example();
         let app = &mut p.session;
         let start = app.save_revision();
-        let expected = app.ratio_preview_task()().unwrap();
+        let expected = app.checked_ratio_task().unwrap()()
+            .unwrap()
+            .complete(app)
+            .unwrap();
         assert!(!expected.long.members.is_empty() && !expected.short.members.is_empty());
         let (request, pending) = app.web_ratio_request().unwrap();
         let response = App::web_calculate(&request, |_| Ok(())).unwrap();
         let (_, other) = app.web_ratio_request().unwrap();
-        assert!(other.complete(app, &response).is_err());
-        assert_eq!(pending.complete(app, &response).unwrap(), expected);
+        assert!(other.decode(&response).is_err());
+        assert_eq!(
+            pending.decode(&response).unwrap().complete(app).unwrap(),
+            expected
+        );
         assert_eq!(app.save_revision(), start);
         assert!(app.state().scoped.results.is_none());
         let (request, pending) = app.web_ratio_request().unwrap();
         let response = App::web_calculate(&request, |_| Ok(())).unwrap();
+        let direct = app.checked_ratio_task().unwrap();
         let mut settings = app.state().analysis_cfg;
         settings.z = 0.9;
         assert!(app.commit_analysis_settings(settings));
-        assert!(pending.complete(app, &response).is_err());
+        assert!(pending.decode(&response).unwrap().complete(app).is_err());
+        assert!(direct().unwrap().complete(app).is_err());
     }
 
     #[test]

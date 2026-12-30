@@ -64,9 +64,9 @@ pub(super) async fn receive(mut update: impl FnMut(String) -> bool) -> Result<Ve
 
 pub(in crate::ui) fn preview(
     app: &App,
-) -> Result<impl Future<Output = Result<PreviewResponse, String>> + use<>, String> {
+    _: &mut Context<Shell>,
+) -> Result<impl Future<Output = super::PreviewResult> + use<>, String> {
     let (data, pending) = app.web_ratio_request()?;
     begin(&data);
-    Ok(async move { Ok((pending, receive(|_| true).await?)) })
+    Ok(async move { pending.decode(&receive(|_| true).await?) })
 }
-type PreviewResponse = (sepika_app::app::calculation::PendingRatios, Vec<u8>);
