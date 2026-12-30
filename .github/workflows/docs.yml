@@ -8,11 +8,8 @@ on:
     types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
-# GitHub Pages へのデプロイに必要な権限
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # マージ時の ref は main になるため、PR の更新とマージは PR 番号でまとめる。
 # 未マージのまま閉じた場合とデプロイは ref に分け、保留中の実行も置き換えない。
@@ -24,8 +21,26 @@ env:
   MDBOOK_VERSION: "0.4.52"
 
 jobs:
+  # PR では CI の必須チェックが同じビルドと操作試験を実行する。
+  web:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'hrntsm/SEPIKA'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sepika-web
+          path: target/sepika-pages
+          if-no-files-found: error
+          retention-days: 1
+
   build:
-    if: github.event.action != 'closed'
+    needs: web
+    if: >-
+      !cancelled() && github.event.action != 'closed' &&
+      (needs.web.result == 'success' || needs.web.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,16 +70,37 @@ jobs:
       - name: Build documentation site
         run: cargo run -p xtask -- build-docs --with-api
 
+      - name: 検証済みの Web版をドキュメントと同じサイトに配置
+        if: needs.web.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: sepika-web
+          path: book/app
+
+      - name: 公開ファイルと容量を確認
+        if: needs.web.result == 'success'
+        run: |
+          test -s book/app/index.html
+          test -s book/app/sepika_bg.wasm
+          test -s book/app/sw.js
+          grep -q 'href="app/"' book/index.html
+          bytes=$(du -sb book | cut -f1)
+          echo "Pages の公開サイズ ${bytes} bytes"
+          test "$bytes" -lt 1000000000
+
       - name: Upload Pages artifact
+        if: needs.web.result == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: book
 
   deploy:
-    needs: build
-    # PR ではビルド検証のみ行いデプロイしない。またフォークは Pages 未構成で
-    # デプロイが必ず失敗するため、upstream リポジトリに限定する。
-    if: github.event_name != 'pull_request' && github.repository == 'hrntsm/SEPIKA'
+    needs: [web, build]
+    if: needs.web.result == 'success' && needs.build.result == 'success'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
     environment:
       name: github-pages

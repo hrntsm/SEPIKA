@@ -1,0 +1,31 @@
+name: SEPIKA Web版
+description: Pages に配置するファイルを作り、Chrome と Edge で検証する
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-unknown-unknown
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: browser
+    - name: ビルドと試験に使うツールを準備
+      shell: pwsh
+      run: |
+        $binding = Select-String -Path Cargo.lock -Pattern '^name = "wasm-bindgen"$' -Context 0,1
+        $version = $binding.Context.PostContext[0].Split('"')[1]
+        cargo install wasm-bindgen-cli --version "=$version" --locked
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        npm install --prefix "$env:RUNNER_TEMP/sepika" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
+    - name: Web版のビルド
+      shell: pwsh
+      run: ./crates/sepika-desktop/web/build.ps1 -Pages
+    - name: Pages の公開パスで例題の編集・再開・計算・OVIKA の入出力
+      shell: pwsh
+      run: |
+        $env:SEPIKA_BASE_PATH = "/SEPIKA/app/"
+        $env:NODE_PATH = "$env:RUNNER_TEMP/sepika/node_modules"
+        foreach ($browser in "chrome","msedge") {
+          node crates/sepika-desktop/web/smoke.cjs target/sepika-pages $browser
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }

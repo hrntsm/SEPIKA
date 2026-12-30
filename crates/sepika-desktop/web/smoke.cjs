@@ -1,6 +1,7 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 process.env.SEPIKA_PORT = "0";
+const base = process.env.SEPIKA_BASE_PATH || "/";
 const server = require("./serve.cjs");
 
 async function test(channel) {
@@ -54,7 +55,8 @@ async function test(channel) {
     return Buffer.concat(data);
   };
   try {
-    await page.goto("http://127.0.0.1:" + server.address().port + "/");
+    const url = "http://127.0.0.1:" + server.address().port + base;
+    await page.goto(url);
     const start = async () => {
       await mark("start");
       await page.waitForFunction(() =>
@@ -72,6 +74,8 @@ async function test(channel) {
     assert.match(await page.locator("#status").innerText(), /青葉事務所/);
     assert.equal(await page.title(), "SEPIKA Web版");
     await ready();
+    const scope = await page.evaluate(async () => (await navigator.serviceWorker.ready).scope);
+    assert.equal(scope, url);
     const cdp = await page.context().newCDPSession(page);
     const compose = (text) =>
       cdp.send("Input.imeSetComposition", {
@@ -152,6 +156,9 @@ async function test(channel) {
     await page.context().setOffline(true);
     const response = await page.reload();
     assert(response.fromServiceWorker());
+    for (const license of ["OFL.txt", "LICENSE.txt", "LICENSE-LAPACK.txt"]) {
+      assert(await page.evaluate(async (name) => (await fetch(name)).ok, license));
+    }
     await start();
     await page.keyboard.press("Enter");
     await mark("opened");
