@@ -18,3 +18,6 @@ bincode = { workspace = true }
 
 [dev-dependencies]
 rmp-serde = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time.workspace = true

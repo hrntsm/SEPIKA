@@ -70,6 +70,7 @@ pub(super) enum Command {
     SpliceOrigin(&'static str),
     ProfileField(usize),
     RemoveSetting,
+    RetrySave,
     Save(bool),
     History(bool),
     Section(Option<SectionId>),
@@ -97,7 +98,10 @@ pub(super) enum Guard {
     Close,
     Open,
     New(Box<Project>),
+    #[cfg(windows)]
     Overwrite(PathBuf),
+    #[cfg(windows)]
+    Recover(sepika_app::app::Recovery),
 }
 
 #[derive(Default)]
@@ -591,66 +595,6 @@ impl Shell {
         self.dirty = true;
         cx.notify();
     }
-    fn persist(&mut self, path: PathBuf) -> Result<String> {
-        self.state.project.save(path)?;
-        crate::prefs::save(&self.state)?;
-        Ok(format!("保存しました　{}", self.state.project.title))
-    }
-    fn request_save(&mut self, as_new: bool, cx: &mut Context<Self>) -> Result<String> {
-        let path = self.state.project.path.clone();
-        if !as_new && let Some(p) = path {
-            self.ask(Guard::Overwrite(p), cx);
-            return Ok(String::new());
-        }
-        let dir = path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        let prompt = cx.prompt_for_new_path(&dir, Some("建物.ovika"));
-        self.loading = true;
-        cx.spawn(async move |this, cx| {
-            let result = prompt.await;
-            let _ = this.update(cx, |shell, cx| {
-                shell.loading = false;
-                let msg = match result {
-                    Ok(Ok(Some(mut path))) => {
-                        if !path
-                            .extension()
-                            .is_some_and(|s| s.eq_ignore_ascii_case("ovika"))
-                        {
-                            path.as_mut_os_string().push(".ovika")
-                        }
-                        if path.exists() {
-                            shell.ask(Guard::Overwrite(path), cx);
-                            Ok(String::new())
-                        } else {
-                            shell.persist(path)
-                        }
-                    }
-                    Ok(Ok(None)) => Ok("保存を取り消しました".into()),
-                    _ => Err(anyhow!("保存先を選択できません")),
-                };
-                shell.note_build(msg, cx)
-            });
-        })
-        .detach();
-        Ok(String::new())
-    }
-    fn install_new(&mut self, p: Project) {
-        let _ = crate::prefs::save(&self.state);
-        self.review = Default::default();
-        self.state.load(p);
-        self.state.stage = 0;
-        self.editor = Editor::default();
-        self.command.clear();
-        self.previous.clear();
-        self.repeat_tool = None;
-        self.table_scroll = Default::default();
-        self.sheets.clear();
-        self.drag = None;
-        self.picking = None;
-    }
     pub(super) fn refresh_after_edit(&mut self, keys: &[String]) {
         let s = &mut self.state;
         s.set_level(
@@ -778,10 +722,18 @@ impl Shell {
                     return Ok(String::new());
                 }
                 Some(Guard::New(p)) => {
-                    self.install_new(*p);
+                    self.install_project(*p, true);
                     return Ok("新規物件を作成しました".into());
                 }
+                #[cfg(windows)]
                 Some(Guard::Overwrite(p)) => return self.persist(p),
+                #[cfg(windows)]
+                Some(Guard::Recover(copy)) => {
+                    let project = Project::recovered(&copy)?;
+                    self.install_project(project, false);
+                    self.recovery = Some(copy);
+                    return Ok("復元しました。正式な保存先を指定して保存してください".into());
+                }
                 _ => return Ok(String::new()),
             },
             Cancel => {
@@ -792,6 +744,11 @@ impl Shell {
                 return Ok("取消".into());
             }
             _ if self.editor.guard.is_some() => bail!("確認中の操作を完了してください"),
+            RetrySave => {
+                self.autosave.retry();
+                cx.notify();
+                return Ok(String::new());
+            }
             Save(as_new) => {
                 ensure!(
                     !self.editor.in_progress(),
@@ -1305,11 +1262,11 @@ impl Shell {
         }
         if t == Tool::New && self.editor.mode < 4 {
             let p = editing::frame(&self.command, self.editor.mode)?;
-            if self.state.project.unsaved() {
+            if self.autosave.needs_confirmation(&self.state.project) {
                 self.ask(Guard::New(Box::new(p)), cx);
                 return Ok("未保存の変更があります".into());
             }
-            self.install_new(p);
+            self.install_project(p, true);
             return Ok("新規物件を作成しました".into());
         }
         if let Tool::Transform(k) = t
@@ -1967,7 +1924,7 @@ impl Controls<'_, '_> {
             .px(px(10.))
             .py(px(8.));
         if let Some(guard) = &e.guard {
-            let (title, desc, ok) = match guard {
+            let (title, desc, ok): (&str, String, &str) = match guard {
                 Guard::Close => (
                     "未保存の変更",
                     "変更を保存する場合は、戻って保存してください。".into(),
@@ -1983,6 +1940,16 @@ impl Controls<'_, '_> {
                     "次の物件を開くと、現在の未保存の変更を破棄します。".into(),
                     "開く",
                 ),
+                #[cfg(windows)]
+                Guard::Recover(copy) => (
+                    "前回の作業を復元",
+                    format!(
+                        "{} の復元用コピーがあります。戻るとコピーを残して起動します。",
+                        copy.title()
+                    ),
+                    "復元する",
+                ),
+                #[cfg(windows)]
                 Guard::Overwrite(path) => (
                     "上書き保存",
                     format!(
@@ -2006,7 +1973,14 @@ impl Controls<'_, '_> {
                         .text_color(rgb(HOT))
                         .rounded(px(8.))
                         .child(ok)
-                        .on_mouse_down(MouseButton::Left, |_, w, _| w.remove_window()),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            self.cx.listener(|_shell, _, w, _| {
+                                #[cfg(windows)]
+                                _shell.discard_recovery();
+                                w.remove_window()
+                            }),
+                        ),
                 )
             } else {
                 box_.child(

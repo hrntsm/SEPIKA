@@ -247,8 +247,9 @@ impl<'m> Analysis<'m> {
         items: &[T],
         f: impl Fn(&T) -> R + Send + Sync,
     ) -> Vec<R> {
-        use rayon::prelude::*;
+        #[cfg(not(target_arch = "wasm32"))]
         if sepika_math::parallelism::is_parallel() && items.len() > 1 {
+            use rayon::prelude::*;
             let cores = sepika_math::parallelism::effective_threads();
             let outer = items.len().min(cores);
             let inner = (cores / outer).max(1);
@@ -259,10 +260,9 @@ impl<'m> Analysis<'m> {
             }
             let out = sepika_math::parallelism::run(|| items.par_iter().map(f).collect());
             sepika_math::parallelism::apply_to_faer();
-            out
-        } else {
-            items.iter().map(f).collect()
+            return out;
         }
+        items.iter().map(f).collect()
     }
 
     /// 時刻歴応答解析（Newmark-β、減衰込み）。

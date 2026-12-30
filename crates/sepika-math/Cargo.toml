@@ -5,9 +5,12 @@ edition = "2021"
 license = "MIT AND BSD-3-Clause"
 
 [dependencies]
-faer      = { workspace = true }
+faer      = { workspace = true, features = ["std", "sparse-linalg"] }
 rayon     = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 approx = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+faer = { workspace = true, features = ["default"] }

@@ -1,11 +1,14 @@
 use super::*;
 use crate::project::{Output, OutputKind};
-use sepika_app::app::{ReportFormat, ReportOutput, ReportRoute};
+#[cfg(windows)]
+use sepika_app::app::ReportFormat;
+use sepika_app::app::{ReportOutput, ReportRoute};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Cmd {
     Show(OutputKind),
+    #[cfg(windows)]
     Format(ReportFormat),
     Route(bool),
     Analysis,
@@ -13,7 +16,9 @@ pub(super) enum Cmd {
     Drift,
     Metrics,
     Holding,
+    #[cfg(windows)]
     Size,
+    #[cfg(windows)]
     Binding,
     Inspect,
     Generate,
@@ -26,6 +31,7 @@ impl Output {
         match cmd {
             Cmd::Show(kind) if kind == self.kind => return,
             Cmd::Show(kind) => self.kind = kind,
+            #[cfg(windows)]
             Cmd::Format(f) => self.format = f,
             Cmd::Route(y) => {
                 let route = if y { &mut o.route_y } else { &mut o.route_x };
@@ -41,7 +47,9 @@ impl Output {
             Cmd::Drift => o.drift = !o.drift,
             Cmd::Metrics => o.metrics = !o.metrics,
             Cmd::Holding => o.holding = !o.holding,
+            #[cfg(windows)]
             Cmd::Size => self.print.a3 = !self.print.a3,
+            #[cfg(windows)]
             Cmd::Binding => self.print.binding_margin = !self.print.binding_margin,
             Cmd::Inspect | Cmd::Generate | Cmd::Save => return,
         }
@@ -77,6 +85,7 @@ fn generate(p: &Project) -> Result<Generate, String> {
     }
 }
 
+#[cfg(windows)]
 fn destination(mut path: PathBuf, ext: &str) -> Result<PathBuf, String> {
     if path.extension().is_none() {
         path.set_extension(ext);
@@ -93,6 +102,12 @@ fn destination(mut path: PathBuf, ext: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_name=sepikaDownloadZip)]
+    fn download_zip(data: &[u8], name: &str);
+}
 impl Shell {
     pub(super) fn export_action(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
         if self.editor.in_progress() {
@@ -164,47 +179,66 @@ impl Shell {
                     p.output.ready = Some(Err("入力変更のため出力を作り直してください".into()));
                     return;
                 }
-                let output = output.clone();
-                let dir = p
-                    .path
-                    .as_deref()
-                    .and_then(|p| p.parent())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                let ext = p.output.extension();
-                let stem = match p.output.kind {
-                    OutputKind::Report => "計算書",
-                    OutputKind::InputSheets => "構造図",
-                    OutputKind::ResultSheets => "計算結果図",
-                };
-                let prompt = cx.prompt_for_new_path(&dir, Some(&format!("{stem}.{ext}")));
-                self.loading = true;
-                cx.spawn(async move |this, cx| {
-                    let msg = match prompt.await {
-                        Ok(Ok(Some(path))) => match destination(path, ext) {
-                            Err(e) => format!("Error　{e}"),
-                            Ok(path) => {
-                                let name = path.display().to_string();
-                                match cx
-                                    .background_executor()
-                                    .spawn(async move { output.save(&path) })
-                                    .await
-                                {
-                                    Ok(()) => format!("保存完了　{name}"),
-                                    Err(e) => format!("Error　保存失敗　{e}"),
-                                }
-                            }
-                        },
-                        Ok(Ok(None)) => "保存を取り消しました".into(),
-                        _ => "Error　保存先を選択できません".into(),
+                #[cfg(windows)]
+                {
+                    let output = output.clone();
+                    let dir = p
+                        .path
+                        .as_deref()
+                        .and_then(|p| p.parent())
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                    let ext = p.output.extension();
+                    let stem = match p.output.kind {
+                        OutputKind::Report => "計算書",
+                        OutputKind::InputSheets => "構造図",
+                        OutputKind::ResultSheets => "計算結果図",
                     };
-                    let _ = this.update(cx, |sh, cx| {
-                        sh.loading = false;
-                        sh.log(msg);
-                        cx.notify();
-                    });
-                })
-                .detach();
+                    let prompt = cx.prompt_for_new_path(&dir, Some(&format!("{stem}.{ext}")));
+                    self.loading = true;
+                    cx.spawn(async move |this, cx| {
+                        let msg = match prompt.await {
+                            Ok(Ok(Some(path))) => match destination(path, ext) {
+                                Err(e) => format!("Error　{e}"),
+                                Ok(path) => {
+                                    let name = path.display().to_string();
+                                    match cx
+                                        .background_executor()
+                                        .spawn(async move { output.save(&path) })
+                                        .await
+                                    {
+                                        Ok(()) => format!("保存完了　{name}"),
+                                        Err(e) => format!("Error　保存失敗　{e}"),
+                                    }
+                                }
+                            },
+                            Ok(Ok(None)) => "保存を取り消しました".into(),
+                            _ => "Error　保存先を選択できません".into(),
+                        };
+                        let _ = this.update(cx, |sh, cx| {
+                            sh.loading = false;
+                            sh.log(msg);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let result = output.electronic_archive();
+                    let name = if p.output.kind == OutputKind::Report {
+                        "SEPIKA-計算書.zip"
+                    } else {
+                        "SEPIKA-図面.zip"
+                    };
+                    match result {
+                        Ok(data) => {
+                            download_zip(&data, name);
+                            self.log("ダウンロードを開始しました".into())
+                        }
+                        Err(e) => self.log(format!("Error　{e}")),
+                    }
+                }
             }
             _ => {
                 p.output.update(cmd);
@@ -216,6 +250,7 @@ impl Shell {
 
 impl Controls<'_, '_> {
     pub(super) fn output_rows(&self) -> Div {
+        #[cfg(windows)]
         use ReportFormat::*;
         let p = &self.s.project;
         let cfg = &p.output;
@@ -262,24 +297,30 @@ impl Controls<'_, '_> {
                 )
                 .child(div().child("現在の入力が対象です。解析結果・検定時の配筋は含みません。"));
         } else {
-            let mut forms = row()
-                .child(bold("計算書抜粋"))
-                .child(btn(
-                    "電子版",
-                    Cmd::Format(Electronic),
-                    cfg.format == Electronic,
-                ))
-                .child(btn("PDF", Cmd::Format(Pdf), cfg.format == Pdf))
-                .child(btn("両方", Cmd::Format(Combined), cfg.format == Combined));
-            if cfg.format != Electronic {
-                forms = forms
+            #[cfg(windows)]
+            let forms = {
+                let mut forms = row()
+                    .child(bold("計算書抜粋"))
                     .child(btn(
-                        if cfg.print.a3 { "A3" } else { "A4" },
-                        Cmd::Size,
-                        cfg.print.a3,
+                        "電子版",
+                        Cmd::Format(Electronic),
+                        cfg.format == Electronic,
                     ))
-                    .child(btn("とじしろ", Cmd::Binding, cfg.print.binding_margin));
-            }
+                    .child(btn("PDF", Cmd::Format(Pdf), cfg.format == Pdf))
+                    .child(btn("両方", Cmd::Format(Combined), cfg.format == Combined));
+                if cfg.format != Electronic {
+                    forms = forms
+                        .child(btn(
+                            if cfg.print.a3 { "A3" } else { "A4" },
+                            Cmd::Size,
+                            cfg.print.a3,
+                        ))
+                        .child(btn("とじしろ", Cmd::Binding, cfg.print.binding_margin));
+                }
+                forms
+            };
+            #[cfg(target_arch = "wasm32")]
+            let forms = row().child(bold("計算書抜粋　HTML（ZIP）"));
             body = body
                 .child(forms)
                 .child(
@@ -311,6 +352,9 @@ impl Controls<'_, '_> {
         }
         match &cfg.ready {
             Some(Ok(doc)) => {
+                #[cfg(target_arch = "wasm32")]
+                let pages = "";
+                #[cfg(windows)]
                 let pages = if doc.page_count() > 0 {
                     format!("　{} 頁", doc.page_count())
                 } else {

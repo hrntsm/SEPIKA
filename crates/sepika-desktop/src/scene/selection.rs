@@ -62,7 +62,7 @@ impl Sheet {
         let window = b.filter(|p| p[0] >= a[0]).map(|p| pick::region(a, p));
         // ID面には隠れた部材が残らない。貫通では同じメッシュを投影し、穴と凹部を除く。
         if !through {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_arch = "wasm32"))]
             hits.extend(
                 self.gpu
                     .visible_ids(a, b)

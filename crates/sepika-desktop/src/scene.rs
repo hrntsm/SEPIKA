@@ -144,7 +144,7 @@ pub enum FaceHighlight {
 
 pub struct Sheet {
     pub solid: Option<std::sync::Arc<solid::Geometry>>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_arch = "wasm32"))]
     pub gpu: crate::gpu::SheetCache,
     pub face_highlights: Vec<(usize, FaceHighlight)>,
     targets: snapping::Targets,
@@ -341,7 +341,7 @@ impl Sheet {
         let proj = Projection::new(s, &key);
         let mut sheet = Self {
             solid: key.solid().then(|| solid::geometry(&s.project).clone()),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_arch = "wasm32"))]
             gpu: Default::default(),
             face_highlights: vec![],
             targets: Default::default(),
@@ -963,7 +963,7 @@ impl Sheet {
             self.highlight_mpc(s, frame, row);
         }
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_arch = "wasm32"))]
     pub fn camera_vectors(&self, [w, h]: Point, anchor: Coord) -> [[f32; 4]; 5] {
         let p = self.projection;
         let row = |[a, b, c]: Coord, center: f64, f: f64| {

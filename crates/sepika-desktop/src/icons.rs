@@ -52,5 +52,8 @@ pub fn icon(name: &str, side: f32) -> Svg {
         }
         _ => "",
     };
-    svg().size(px(side)).data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="black" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>"#).as_bytes())
+    let image = svg().size(px(side));
+    #[cfg(target_arch = "wasm32")]
+    let image = image.flex_shrink_0();
+    image.data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="black" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>"#).as_bytes())
 }

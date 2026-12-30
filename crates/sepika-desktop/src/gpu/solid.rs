@@ -2,17 +2,26 @@ use crate::{
     scene::{FaceHighlight, Point, Sheet, solid::Geometry},
     state::Rect,
 };
-use std::{cell::OnceCell, collections::BTreeSet, ops::Range, sync::Arc};
+use std::{collections::BTreeSet, ops::Range, sync::Arc};
 use wgpu::{self as w, util::DeviceExt};
 
+fn decode_ids(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&v| u32::from_le_bytes(v))
+        .collect()
+}
+
+mod readback;
+use readback::Readback;
 pub(super) struct IdMap {
-    device: w::Device,
-    buffer: w::Buffer,
+    readback: Readback,
     scale: f32,
     offset: [u32; 2],
     size: [u32; 2],
     stride: u32,
-    data: OnceCell<Vec<u32>>,
 }
 
 impl IdMap {
@@ -52,44 +61,30 @@ impl IdMap {
             },
         );
         Self {
-            device: device.clone(),
-            buffer,
+            readback: Readback::new(device, encoder, buffer),
             scale,
             offset: [x, y],
             size: [width, height],
             stride: stride / 4,
-            data: OnceCell::new(),
         }
     }
-    fn pixels(&self) -> &[u32] {
-        self.data.get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.buffer
-                .slice(..)
-                .map_async(w::MapMode::Read, move |status| {
-                    let _ = tx.send(status);
-                });
-            if self.device.poll(w::PollType::wait_indefinitely()).is_err()
-                || !matches!(rx.recv(), Ok(Ok(())))
-            {
-                return vec![];
-            }
-            let pixels = self
-                .buffer
-                .slice(..)
-                .get_mapped_range()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&v| u32::from_le_bytes(v))
-                .collect();
-            self.buffer.unmap();
-            pixels
-        })
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn pending(&self) -> bool {
+        self.readback.pending()
     }
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn error(&self) -> Option<&str> {
+        self.readback.error()
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn tag(&self) -> u64 {
+        self.readback.tag()
+    }
+
     pub(super) fn hits(&self, a: Point, b: Option<Point>) -> BTreeSet<usize> {
         let mut hits = BTreeSet::new();
-        let pixels = self.pixels();
+        let pixels = self.readback.pixels();
         if pixels.is_empty() {
             return hits;
         }
@@ -241,6 +236,19 @@ impl Solids {
             1 => Float32x3, 2 => Float32x3, 3 => Float32x3,
             4 => Float32x3, 5 => Uint32, 6 => Uint32
         ];
+        let layouts = [
+            w::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: w::VertexStepMode::Vertex,
+                attributes: &vertex_attributes,
+            },
+            w::VertexBufferLayout {
+                array_stride: 56,
+                step_mode: w::VertexStepMode::Instance,
+                attributes: &instance_attributes,
+            },
+        ];
+        let layouts = layouts.map(Some);
         let pipeline = device.create_render_pipeline(&w::RenderPipelineDescriptor {
             label: Some("実断面と部材ID"),
             layout: None,
@@ -248,18 +256,7 @@ impl Solids {
                 module: &shader,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                buffers: &[
-                    w::VertexBufferLayout {
-                        array_stride: 12,
-                        step_mode: w::VertexStepMode::Vertex,
-                        attributes: &vertex_attributes,
-                    },
-                    w::VertexBufferLayout {
-                        array_stride: 56,
-                        step_mode: w::VertexStepMode::Instance,
-                        attributes: &instance_attributes,
-                    },
-                ],
+                buffers: &layouts,
             },
             fragment: Some(w::FragmentState {
                 module: &shader,
@@ -346,6 +343,7 @@ impl Solids {
                     format,
                     usage: w::TextureUsages::RENDER_ATTACHMENT | usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             self.targets = Some(Targets {

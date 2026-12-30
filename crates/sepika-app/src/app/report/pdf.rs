@@ -1,5 +1,7 @@
 //! 選択・検証済みの章から印刷に使う文字列と図だけを渡す。
+#[cfg(not(target_arch = "wasm32"))]
 use super::{document, links, svg, PrintOptions, ReportInfo, ReportOptions};
+#[cfg(not(target_arch = "wasm32"))]
 use sepika_pdf::{Block, Chapter, Item, PrintDocument, Reference, Row};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -22,6 +24,7 @@ impl super::Report<'_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn print_document<'a>(
     chapters: &'a [document::Chapter],
     index: &links::Index<'a>,
@@ -152,6 +155,7 @@ pub(super) struct Location {
     pub printed_page: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<'a> Pages<'a> {
     pub(super) fn build(
         layout: &sepika_pdf::Layout,

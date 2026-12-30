@@ -19,24 +19,35 @@ pub fn save_report_zip(
     path: &Path,
     files: &[(impl AsRef<str>, impl AsRef<[u8]>)],
 ) -> io::Result<()> {
-    save(path, |file| {
-        let mut archive = zip::ZipWriter::new(file);
-        let options = zip::write::FileOptions::<()>::default()
-            .compression_method(zip::CompressionMethod::Deflated);
-        for (name, body) in files {
-            let name = name.as_ref();
-            if name.contains(['\\', ':']) || name.split('/').any(|s| matches!(s, "" | "." | "..")) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "計算書内の相対パスが不正です",
-                ));
-            }
-            archive.start_file(name, options)?;
-            archive.write_all(body.as_ref())?;
+    save(path, |file| write_report_zip(file, files))
+}
+
+pub fn report_archive(files: &[(impl AsRef<str>, impl AsRef<[u8]>)]) -> io::Result<Vec<u8>> {
+    let mut output = io::Cursor::new(Vec::new());
+    write_report_zip(&mut output, files)?;
+    Ok(output.into_inner())
+}
+
+fn write_report_zip(
+    file: impl Write + io::Seek,
+    files: &[(impl AsRef<str>, impl AsRef<[u8]>)],
+) -> io::Result<()> {
+    let mut archive = zip::ZipWriter::new(file);
+    let options = zip::write::FileOptions::<()>::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, body) in files {
+        let name = name.as_ref();
+        if name.contains(['\\', ':']) || name.split('/').any(|s| matches!(s, "" | "." | "..")) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "計算書内の相対パスが不正です",
+            ));
         }
-        archive.finish()?;
-        Ok(())
-    })
+        archive.start_file(name, options)?;
+        archive.write_all(body.as_ref())?;
+    }
+    archive.finish()?;
+    Ok(())
 }
 
 #[cfg(test)]

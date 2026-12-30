@@ -13,7 +13,13 @@ use gpui::{
     MouseUpEvent, Render, ScrollDelta, ScrollEvent, Window, div, prelude::*, px, rgb, svg,
 };
 use sepika_app::model::DiagSeverity;
+#[cfg(windows)]
 use std::path::PathBuf;
+const UI_FONT: &str = if cfg!(windows) {
+    "Yu Gothic UI"
+} else {
+    "BIZ UDPGothic"
+};
 
 fn diagnostic_text(level: DiagSeverity, message: &str) -> String {
     let label = match level {
@@ -157,6 +163,13 @@ impl WindowPick {
     }
 }
 pub struct Shell {
+    autosave: autosave::Autosave,
+    #[cfg(windows)]
+    recovery: Option<sepika_app::app::Recovery>,
+    #[cfg(target_arch = "wasm32")]
+    waiting: Option<(u64, WindowPick)>,
+    #[cfg(target_arch = "wasm32")]
+    hover_wait: Option<(u64, [f32; 2])>,
     picking: Option<WindowPick>,
     calculation: calculation::Panel,
     loading: bool,
@@ -168,6 +181,7 @@ pub struct Shell {
     state: State,
     sheets: Vec<Sheet>,
     drag: Option<Drag>,
+    preedit: Option<String>,
     command: String,
     previous: String,
     repeat_tool: Option<Tool>,
@@ -182,6 +196,7 @@ impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        #[cfg(windows)]
         cx.on_release(|shell, _| {
             let _ = crate::prefs::save(&shell.state);
         })
@@ -190,7 +205,7 @@ impl Shell {
         window.on_window_should_close(cx, move |_, cx| {
             owner
                 .update(cx, |shell, cx| {
-                    if shell.state.project.unsaved() {
+                    if shell.autosave.needs_confirmation(&shell.state.project) {
                         shell.ask(Guard::Close, cx);
                         false
                     } else {
@@ -199,7 +214,15 @@ impl Shell {
                 })
                 .unwrap_or(true)
         });
+        let state = State::default();
         let mut shell = Self {
+            autosave: autosave::Autosave::opened(&state.project),
+            #[cfg(windows)]
+            recovery: None,
+            #[cfg(target_arch = "wasm32")]
+            waiting: None,
+            #[cfg(target_arch = "wasm32")]
+            hover_wait: None,
             picking: None,
             calculation: Default::default(),
             loading: false,
@@ -208,9 +231,10 @@ impl Shell {
             table_scroll: Default::default(),
             focus,
             renderer: Renderer::new(window).map_err(|e| format!("{e:#}")),
-            state: State::default(),
+            state,
             sheets: vec![],
             drag: None,
+            preedit: None,
             command: String::new(),
             previous: String::new(),
             repeat_tool: None,
@@ -220,90 +244,53 @@ impl Shell {
             detached: false,
             last: None,
         };
+        #[cfg(windows)]
         if let Some(path) = std::env::args_os().nth(1) {
             shell.open(path.into(), cx)
+        } else {
+            shell.offer_recovery(cx);
         }
+        #[cfg(target_arch = "wasm32")]
+        shell.listen_storage(cx);
         shell
     }
-    fn choose_file(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("SEPIKA 物件（.ovika）を開く".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let result = paths.await;
-            let _ = this.update(cx, |shell, cx| match result {
-                Ok(Ok(Some(mut paths))) => {
-                    if let Some(path) = paths.pop() {
-                        shell.open(path, cx)
-                    }
-                }
-                Ok(Ok(None)) => {}
-                _ => {
-                    shell.log("Error　ファイル選択に失敗しました".into());
-                    cx.notify()
-                }
-            });
-        })
-        .detach();
-    }
-    fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.loading {
-            return;
+    fn install_project(&mut self, p: Project, new: bool) {
+        for warning in &p.warnings {
+            self.log(format!("Warn　{warning}"))
         }
-        self.loading = true;
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        self.log(format!("読込中　{}", path.display()));
-        let task = cx
-            .background_executor()
-            .spawn(async move { Project::open(path) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |shell, cx| {
-                shell.loading = false;
-                match result {
-                    Ok(p) => {
-                        shell.log(format!(
-                            "{}　{} 件を読み込みました",
-                            p.title,
-                            p.members.len()
-                        ));
-                        for warning in &p.warnings {
-                            shell.log(format!("Warn　{warning}"))
-                        }
-                        shell.drag = None;
-                        shell.picking = None;
-                        shell.command.clear();
-                        shell.previous.clear();
-                        shell.repeat_tool = None;
-                        if let Err(e) = crate::prefs::save(&shell.state) {
-                            shell.log(format!("Warn　配置の保存に失敗しました　{e}"))
-                        }
-                        shell.editor = Editor::default();
-                        shell.review = Default::default();
-                        shell.state.load(p);
-                        crate::prefs::restore(&mut shell.state);
-                        shell.table_scroll = Default::default();
-                        shell.sheets.clear();
-                        shell.dirty = true;
-                    }
-                    Err(e) => {
-                        shell.state.dock = Dock::Command;
-                        shell.dirty = true;
-                        shell.log(format!("Error　{name}　{e}"))
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+        self.drag = None;
+        self.picking = None;
+        self.command.clear();
+        self.previous.clear();
+        self.repeat_tool = None;
+        #[cfg(windows)]
+        if let Err(e) = crate::prefs::save(&self.state) {
+            self.log(format!("Warn　配置の保存に失敗しました　{e}"))
+        }
+        self.editor = Editor::default();
+        self.review = Default::default();
+        self.calculation = Default::default();
+        #[cfg(windows)]
+        self.discard_recovery();
+        self.autosave.reset(&p, new);
+        self.state.load(p);
+        self.preedit = None;
+        if new {
+            self.state.stage = 0;
+            #[cfg(target_arch = "wasm32")]
+            storage::new_project();
+        } else {
+            #[cfg(windows)]
+            crate::prefs::restore(&mut self.state);
+        }
+        self.table_scroll = Default::default();
+        self.sheets.clear();
+        self.dirty = true;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.waiting = None;
+            self.hover_wait = None;
+        }
     }
     fn choose(&mut self, i: usize, mode: Selection, cx: &mut Context<Self>) {
         if self.loading
@@ -378,6 +365,23 @@ impl Shell {
             return;
         };
         drag.end = p;
+        #[cfg(target_arch = "wasm32")]
+        if !self.state.through && sheet.solid.is_some() {
+            self.hover_wait = None;
+            if let Some(gen_id) = sheet.gpu.pending() {
+                self.waiting = Some((gen_id, drag));
+                cx.notify();
+                return;
+            }
+            if let Some(reason) = sheet.gpu.error() {
+                self.log(format!("Error　部材選択の読取り失敗　{reason}"));
+                cx.notify();
+                return;
+            }
+            if sheet.gpu.generation().is_none() {
+                return;
+            }
+        }
         let r = sheet.rect;
         let b = [p[0].clamp(r.x, r.x + r.w), p[1].clamp(r.y, r.y + r.h)];
         let ids = if drag.moved() {
@@ -470,7 +474,17 @@ impl Shell {
         cx.notify();
     }
     fn run(&mut self, a: Action, cx: &mut Context<Self>) {
-        if self.loading {
+        let navigation = self.calculation.running.is_some()
+            && matches!(
+                a,
+                Action::View(_)
+                    | Action::Level(_)
+                    | Action::Axis(_)
+                    | Action::Fit
+                    | Action::Layout(_)
+                    | Action::Solid
+            );
+        if self.loading && !navigation {
             if matches!(
                 a,
                 Action::Calculation(calculation::Cmd::Stop) | Action::Cancel
@@ -485,6 +499,9 @@ impl Shell {
                 Action::Build(Build::Proceed | Build::Cancel) | Action::Cancel
             )
         {
+            return;
+        }
+        if self.preedit.is_some() {
             return;
         }
         if self.review.editing_conditions() && self.editor.guard.is_none() {
@@ -849,7 +866,7 @@ impl Shell {
                 return;
             }
             Action::Open => {
-                if s.project.unsaved() {
+                if cfg!(windows) && s.project.unsaved() {
                     self.ask(Guard::Open, cx)
                 } else {
                     self.choose_file(cx)
@@ -1099,11 +1116,23 @@ impl Shell {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.preedit.is_some() {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if e.keystroke.key_char.is_some() && !e.keystroke.modifiers.control {
+            cx.stop_propagation();
+        }
         if self.review.editing_conditions() && self.editor.guard.is_none() {
             self.conditions_key(e, cx);
             return;
         }
         let k = &e.keystroke;
+        #[cfg(target_arch = "wasm32")]
+        if k.key == "escape" {
+            self.waiting = None;
+            self.hover_wait = None;
+        }
         if self.calculation.running.is_some() {
             if k.key == "escape" {
                 self.stop_calculation(cx);
@@ -1198,21 +1227,19 @@ impl Shell {
                 self.dirty = true;
                 self.command = self.previous.clone();
             }
+            // Windows では同じ文字が WM_CHAR で入力ハンドラに届く。
+            #[cfg(target_arch = "wasm32")]
             _ => {
                 if let Some(t) = k
                     .key_char
                     .as_ref()
                     .or_else(|| (k.key.len() == 1).then_some(&k.key))
-                    && self.command.len() < 2048
-                    && !t.chars().any(char::is_control)
                 {
-                    self.editor.input_changed();
-                    self.dirty = true;
-                    if !self.editor.edit_field(&mut self.command, t) {
-                        self.command.push_str(t);
-                    }
+                    self.commit_text(None, t);
                 }
             }
+            #[cfg(windows)]
+            _ => {}
         }
         cx.notify();
     }
@@ -1387,12 +1414,16 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         }
     })
 }
+mod autosave;
 mod batch;
 mod build;
 mod calculation;
 mod detail;
 mod dock;
+#[cfg(windows)]
+mod files;
 mod floor_checks;
+mod ime;
 mod mpc;
 mod output;
 mod ratios;
@@ -1443,6 +1474,7 @@ impl Controls<'_, '_> {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.observe_changes(cx);
         let size = window.viewport_size();
         let w = f32::from(size.width);
         let h = f32::from(size.height);
@@ -1508,19 +1540,47 @@ impl Render for Shell {
                 }
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((g, drag)) = self.waiting.take()
+            && let Some(sheet) = self.sheets.iter().find(|sh| sh.gpu.generation() == Some(g))
+        {
+            if sheet.gpu.pending().is_some() {
+                self.waiting = Some((g, drag));
+                window.request_animation_frame();
+            } else {
+                let end = drag.end;
+                self.picking = Some(drag);
+                self.finish_pick(end, cx);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((g, p)) = self.hover_wait.take()
+            && let Some(sheet) = self.sheets.iter().find(|sh| sh.gpu.generation() == Some(g))
+        {
+            if sheet.gpu.pending().is_some() {
+                self.hover_wait = Some((g, p));
+                window.request_animation_frame();
+            } else {
+                self.state.hover = sheet.pick(p, None, false).first().copied();
+                self.dirty = true;
+                cx.notify();
+            }
+        }
         let mut root = div()
             .relative()
             .size_full()
             .overflow_hidden()
             .bg(rgb(c.line))
-            .font_family("Yu Gothic UI")
+            .font_family(UI_FONT)
             .text_size(px(13.))
             .line_height(px(18.))
             .text_color(rgb(c.ink))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|shell, e: &MouseMoveEvent, _, cx| {
-                if shell.state.sources_open || shell.loading {
+                if shell.state.sources_open
+                    || (shell.loading && shell.calculation.running.is_none())
+                {
                     return;
                 }
                 let p = xy(e.position);
@@ -1562,6 +1622,19 @@ impl Render for Shell {
                     return;
                 }
                 if shell.drag.is_none() {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        shell.hover_wait = shell
+                            .sheets
+                            .iter()
+                            .find(|sh| sh.rect.contains(p))
+                            .and_then(|sh| sh.gpu.pending())
+                            .map(|g| (g, p));
+                        if shell.hover_wait.is_some() {
+                            cx.notify();
+                            return;
+                        }
+                    }
                     let id = shell
                         .sheets
                         .iter()
@@ -1621,7 +1694,7 @@ impl Render for Shell {
             cx,
         };
         root = root
-            .child(controls.header(w))
+            .child(controls.header(w, &self.autosave))
             .child(controls.dock(self, &f, w, h));
         if !self.state.expanded {
             if f.nav > 0. {
@@ -1712,3 +1785,6 @@ mod tests {
         assert!(parse("FRONT", &p) == Some(Action::View(View::Elevation)));
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+mod storage;

@@ -40,6 +40,7 @@ impl TestFrame {
                 format,
                 usage: w::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
         let renderer = Solids::new(&device, format);
@@ -224,4 +225,50 @@ fn 十万部材の描画と選択() {
         );
         assert!(!hits.is_empty());
     }
+}
+
+#[test]
+#[ignore = "Windows の DirectComposition と DX12 アダプターを使用"]
+fn 合成面の初回描画とサイズ変更後に実断面を選べる() -> anyhow::Result<()> {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_OVERLAPPEDWINDOW},
+    };
+    use windows::core::w;
+    struct Window(HWND);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+    let window = Window(unsafe {
+        CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            w!("SEPIKA"),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            1280,
+            720,
+            None,
+            None,
+            None,
+            None,
+        )?
+    });
+    let mut layer = crate::gpu::Layer::from_hwnd(window.0)?;
+    let state = example();
+    let mut drawing = sheet(&state);
+    drawing.solid = Some(Arc::new(solid::Geometry::build(&state.project)));
+    drawing.highlight(&state);
+    for size in [SIZE, [1440., 900.]] {
+        assert!(layer.draw(std::slice::from_mut(&mut drawing), size, 1.)?);
+        let hits = drawing.gpu.visible_ids([0., 0.], Some(size));
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|&id| id < state.project.members.len()));
+    }
+    Ok(())
 }

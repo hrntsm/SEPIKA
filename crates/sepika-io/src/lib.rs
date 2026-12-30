@@ -1,6 +1,8 @@
 pub mod manifest;
 pub mod ovika;
 pub mod preferences;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod recovery;
 pub mod report;
 #[cfg(feature = "parquet")]
 pub mod results;

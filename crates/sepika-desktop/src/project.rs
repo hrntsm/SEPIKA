@@ -153,9 +153,25 @@ impl Project {
         p.created = true;
         Ok(p)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: PathBuf) -> Result<Self> {
         let mut app = Box::<App>::default();
         app.open_project_from(path.clone());
+        Self::opened(path, app)
+    }
+    pub fn from_ovika(path: PathBuf, data: &[u8]) -> Result<Self> {
+        let mut app = Box::<App>::default();
+        app.open_ovika_bytes(path.clone(), data);
+        Self::opened(path, app)
+    }
+    #[cfg(windows)]
+    pub fn recovered(copy: &sepika_app::app::Recovery) -> Result<Self> {
+        let mut p = Self::from_ovika(format!("{}（復元）", copy.title()).into(), &copy.read()?)?;
+        p.path = None;
+        p.created = true;
+        Ok(p)
+    }
+    fn opened(path: PathBuf, app: Box<App>) -> Result<Self> {
         let state = app.state();
         if let Some(e) = &state.scoped.last_error {
             bail!("{e}");
@@ -171,6 +187,7 @@ impl Project {
     pub fn unsaved(&self) -> bool {
         self.created || self.session.state().scoped.staleness.unsaved_changes
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&mut self, path: PathBuf) -> Result<()> {
         self.session.save_project_to_opts(path.clone(), Some(true));
         if let Some(e) = &self.session.state().scoped.last_error {

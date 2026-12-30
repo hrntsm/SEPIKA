@@ -5,6 +5,7 @@ use super::{document::Chapter, BTreeMap, Serialize};
 pub(super) struct Index<'a> {
     pub report_id: &'a str,
     #[serde(skip)]
+    #[cfg(not(target_arch = "wasm32"))]
     pub figure_ids: BTreeMap<&'a str, &'a str>,
     pub locations: BTreeMap<&'a str, Location<'a>>,
 }
@@ -99,6 +100,7 @@ impl<'a> Index<'a> {
         }
         Ok(Self {
             report_id,
+            #[cfg(not(target_arch = "wasm32"))]
             figure_ids,
             locations,
         })

@@ -369,7 +369,7 @@ impl App {
                     self.core.scoped.results = Some(bundle);
                     self.set_lumped_mass_view(None, result);
                     self.core.scoped.staleness.mark_non_calc_edited();
-                    self.core.scoped.staleness.last_run = Some(SystemTime::now());
+                    self.core.scoped.staleness.last_run = Some(sepika_job::record_time());
                 }
                 self.core.scoped.last_error = None;
             }

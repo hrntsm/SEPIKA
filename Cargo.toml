@@ -11,14 +11,16 @@ members = [
 ]
 
 [workspace.dependencies]
-faer        = "0.24"
+faer        = { version = "0.24", default-features = false }
+web-time    = "1"
+wgpu        = { version = "=31.0.1", default-features = false, features = ["std", "wgsl"] }
 rayon       = "1"
 serde       = { version = "1", features = ["derive"] }
 serde_json  = "1.0.157"
 rmp-serde   = "1"
 smallvec    = { version = "1", features = ["serde"] }
 thiserror   = "1"
-zip         = { version = "9", default-features = false, features = ["aes-crypto", "bzip2", "deflate64", "deflate", "lzma", "time", "zstd", "xz"] }
+zip         = { version = "9", default-features = false, features = ["aes-crypto", "bzip2", "deflate64", "deflate", "lzma", "xz"] }
 sha2        = "0.10"
 approx      = "0.5"
 insta       = "1"

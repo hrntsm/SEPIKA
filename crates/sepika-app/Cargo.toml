@@ -8,7 +8,7 @@ license = "MIT"
 test-support = []
 
 [dependencies]
-sepika-pdf = { path = "../sepika-pdf" }
+web-time.workspace = true
 sepika-section = { path = "../sepika-section" }
 sepika-core = { path = "../sepika-core" }
 sepika-element = { path = "../sepika-element" }
@@ -31,3 +31,9 @@ csv = "1"
 smallvec = { workspace = true }
 zip = { workspace = true }
 insta = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sepika-pdf = { path = "../sepika-pdf" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { version = "1.23.3", features = ["js"] }

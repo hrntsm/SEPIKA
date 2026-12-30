@@ -2,7 +2,7 @@
 use super::*;
 use sepika_app::catalog::{self, CatalogShape};
 mod shape;
-#[cfg(windows)]
+#[cfg(any(windows, target_arch = "wasm32"))]
 pub use shape::HOOPS;
 pub use shape::Kind;
 #[cfg(test)]

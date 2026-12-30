@@ -57,14 +57,14 @@ impl CombinationJob {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum StaticFailure {
     Case(LoadCaseId, String),
     Combination(LoadCombinationId, String),
 }
 
 /// 成功したケースと組合せはモデル順。失敗には水平力不足による除外も含む。
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct StaticAllComputed {
     pub cases: Vec<(LoadCaseId, StaticOnce)>,
     pub combos: Vec<(LoadCombinationId, Vec<(LoadCaseId, f64)>)>,
