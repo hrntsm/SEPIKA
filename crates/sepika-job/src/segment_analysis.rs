@@ -400,7 +400,7 @@ fn review_segments(
     })
 }
 
-pub(crate) fn prepare_segments(
+pub fn prepare_segments(
     input: &Model,
     settings: &AnalysisSettings,
 ) -> JobResult<(Model, crate::PrepareReport)> {

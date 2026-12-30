@@ -229,26 +229,7 @@ impl App {
             if !model.combinations.iter().any(|c| !c.display_only) {
                 return Err("断面検定の対象となる荷重組合せがありません".into());
             }
-            let split = !model.frame_connections.is_empty()
-                && model
-                    .linear_frame_topology()?
-                    .segments
-                    .values()
-                    .any(|parts| parts.len() > 1);
-            if split
-                || !model.girder_runs.is_empty()
-                || !model.elastic_members.is_empty()
-                || model.has_column_base_springs()
-                || model.needs_wall_segments()
-                || !model.edge_slabs.is_empty()
-                || !model.resolve_girder_profiles()?.is_empty()
-                || (model.beams().next().is_some()
-                    && model.wall_plates.is_empty()
-                    && !model
-                        .elements
-                        .iter()
-                        .any(|e| e.kind == sepika_core::model::ElementKind::Wall))
-            {
+            if sepika_job::member_design::needs_segments(&model)? {
                 let run = sepika_job::member_design::check_girders(&model, &analysis)?;
                 let bundle = ResultsBundle {
                     design_rows: run.rows,
@@ -265,32 +246,13 @@ impl App {
                             .map(|msg| (DiagSeverity::Error, msg)),
                     )
                     .collect();
-                let mut preview =
-                    RatioPreview::with_cuts(&run.prepared, &bundle, notices, &run.cuts);
-                for period in [&mut preview.long, &mut preview.short] {
-                    for (id, points) in &run.attachments {
-                        let Some(member) = period.members.get_mut(id) else {
-                            continue;
-                        };
-                        let length_mm = run
-                            .prepared
-                            .member_length(&run.prepared.elements[id.index()]);
-                        for station in &mut member.stations {
-                            if points.contains(&station.xi) {
-                                station.label = if run.prepared.elements[id.index()].kind
-                                    == sepika_core::model::ElementKind::Brace
-                                {
-                                    format!("交差 {:.0} mm", station.xi * length_mm)
-                                } else if station.xi == 0.5 {
-                                    "中央・取付".into()
-                                } else {
-                                    format!("取付 {:.0} mm", station.xi * length_mm)
-                                };
-                            }
-                        }
-                    }
-                }
-                return Ok(preview);
+                return Ok(RatioPreview::with_details(
+                    &run.prepared,
+                    &bundle,
+                    notices,
+                    &run.cuts,
+                    &run.attachments,
+                ));
             }
             model.check_frame_analysis()?;
             let mut app = Box::<App>::default();
@@ -334,6 +296,38 @@ impl App {
 }
 
 impl RatioPreview {
+    pub(super) fn with_details(
+        model: &Model,
+        bundle: &ResultsBundle,
+        notices: Vec<(DiagSeverity, String)>,
+        cuts: &GirderCuts,
+        attachments: &std::collections::HashMap<ElemId, Vec<f64>>,
+    ) -> Self {
+        let mut preview = RatioPreview::with_cuts(model, bundle, notices, cuts);
+        for period in [&mut preview.long, &mut preview.short] {
+            for (id, points) in attachments {
+                let Some(member) = period.members.get_mut(id) else {
+                    continue;
+                };
+                let length_mm = model.member_length(&model.elements[id.index()]);
+                for station in &mut member.stations {
+                    if points.contains(&station.xi) {
+                        station.label = if model.elements[id.index()].kind
+                            == sepika_core::model::ElementKind::Brace
+                        {
+                            format!("交差 {:.0} mm", station.xi * length_mm)
+                        } else if station.xi == 0.5 {
+                            "中央・取付".into()
+                        } else {
+                            format!("取付 {:.0} mm", station.xi * length_mm)
+                        };
+                    }
+                }
+            }
+        }
+
+        preview
+    }
     pub(super) fn from_batch(
         model: &Model,
         bundle: &ResultsBundle,

@@ -81,6 +81,7 @@ fn offset(p: [f32; 2], origin: [f32; 2]) -> [f32; 2] {
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
     Review(review::Cmd),
+    Calculation(calculation::Cmd),
     Output(output::Cmd),
     Layout(Layout),
     Dock(Dock),
@@ -157,6 +158,7 @@ impl WindowPick {
 }
 pub struct Shell {
     picking: Option<WindowPick>,
+    calculation: calculation::Panel,
     loading: bool,
     editor: Editor,
     review: review::Panel,
@@ -199,6 +201,7 @@ impl Shell {
         });
         let mut shell = Self {
             picking: None,
+            calculation: Default::default(),
             loading: false,
             editor: Editor::default(),
             review: Default::default(),
@@ -468,6 +471,12 @@ impl Shell {
     }
     fn run(&mut self, a: Action, cx: &mut Context<Self>) {
         if self.loading {
+            if matches!(
+                a,
+                Action::Calculation(calculation::Cmd::Stop) | Action::Cancel
+            ) {
+                self.stop_calculation(cx);
+            }
             return;
         }
         if self.editor.guard.is_some()
@@ -644,6 +653,10 @@ impl Shell {
                 s.detail = true;
                 s.expanded = false;
                 "検定記録　小梁・間柱・床板を選択してください".into()
+            }
+            Action::Calculation(cmd) => {
+                self.calculation_action(cmd, cx);
+                return;
             }
             Action::Output(cmd) => {
                 self.export_action(cmd, cx);
@@ -1091,6 +1104,12 @@ impl Shell {
             return;
         }
         let k = &e.keystroke;
+        if self.calculation.running.is_some() {
+            if k.key == "escape" {
+                self.stop_calculation(cx);
+            }
+            return;
+        }
         if self.editor.tool == Some(Tool::Grid)
             && self.editor.guard.is_none()
             && self.grid_key(e, cx)
@@ -1251,6 +1270,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "sizeall" | "共有寸法" => Action::Build(Build::SharedResize),
         "help" | "?" => Action::Dock(Dock::Help),
         "theme" => Action::Dock(Dock::Palette),
+        "calculate" | "計算実行" => Action::Calculation(calculation::Cmd::Show),
         "report" | "計算書" => Action::Output(output::Cmd::Show(false)),
         "drawings" | "図面" => Action::Output(output::Cmd::Show(true)),
         "recorded" | "検定記録" => Action::Recorded,
@@ -1365,6 +1385,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
 }
 mod batch;
 mod build;
+mod calculation;
 mod detail;
 mod dock;
 mod floor_checks;

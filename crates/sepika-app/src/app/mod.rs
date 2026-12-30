@@ -1,3 +1,5 @@
+pub mod calculation;
+
 mod check_positions;
 mod combination;
 pub mod design_batch;

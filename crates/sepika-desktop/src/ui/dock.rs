@@ -83,6 +83,7 @@ impl Controls<'_, '_> {
                     shell.editor.profile_preview.as_ref(),
                 ));
             }
+            Dock::Calculation => area = area.child(self.calculation_rows(shell)),
             Dock::Output => area = area.child(self.output_rows()),
             Dock::Review => {
                 area = area.child(self.review_rows(shell, h - f.bottom - DOCK_TAB - FOOT));
@@ -274,7 +275,7 @@ impl Controls<'_, '_> {
                     } else if shell.command.is_empty() && shell.editor.tool.is_some() {
                         "Enter で確認・確定　／　Esc で取消".into()
                     } else if shell.command.is_empty() {
-                        if matches!(s.dock, Dock::Review | Dock::Output) {
+                        if matches!(s.dock, Dock::Review | Dock::Calculation | Dock::Output) {
                             shell.history.first().cloned().unwrap_or_default()
                         } else {
                             "コマンドを入力　　open  /  plan  /  3d  /  front  /  fit  /  部材番号"

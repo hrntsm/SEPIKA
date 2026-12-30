@@ -369,11 +369,28 @@ impl App {
                 return;
             }
         };
-        let source = self.selected_design_source();
-        let mut unassigned = FrameChecks::default();
+
         let rows = targets
             .map(|target| self.check_saved_frames(target, override_cases))
             .unwrap_or_default();
+        self.finish_design(
+            batch,
+            frame_design_requested,
+            rows,
+            (beam_checks, slab_checks, support_errors),
+        );
+    }
+
+    pub(in crate::app) fn finish_design(
+        &mut self,
+        batch: bool,
+        frame_design_requested: bool,
+        rows: Vec<DesignCheck>,
+        floor: sepika_design_jp::floor::FloorDesignChecks,
+    ) {
+        let (beam_checks, slab_checks, support_errors) = floor;
+        let source = self.selected_design_source();
+        let mut unassigned = FrameChecks::default();
         let mut detail_index = None;
         if batch {
             detail_index = rows

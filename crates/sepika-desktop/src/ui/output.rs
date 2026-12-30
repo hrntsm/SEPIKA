@@ -323,6 +323,59 @@ mod tests {
     }
 
     #[test]
+    fn 計算実行の記録を計算書で参照し停止時は保持して応力だけの更新で検定を解除する() {
+        use sepika_app::app::calculation::{CalculationScope as Scope, CalculationStage as Stage};
+        let mut p = Project::example();
+        let app = &mut p.session;
+        let run = app.calculation_task(Scope::Preparation, |stage| {
+            assert_eq!(stage, Stage::Preparation);
+            Ok(())
+        })()
+        .unwrap();
+        app.apply_calculation(run).unwrap();
+        assert!(app.state().scoped.preparation.is_some());
+        assert!(app.state().scoped.results.is_none());
+        let run = app.calculation_task(Scope::Design, |_| Ok(()))().unwrap();
+        app.apply_calculation(run).unwrap();
+        assert!(p.unsaved());
+        let doc = generate(&p).unwrap()().unwrap();
+        assert!(
+            !doc.notes
+                .iter()
+                .any(|n| n.contains("出力可能な静的解析結果なし")),
+            "{:?}",
+            doc.notes
+        );
+        let app = &mut p.session;
+        let stopped = app.calculation_task(Scope::Design, |stage| {
+            if stage == Stage::Frame {
+                Err("停止".into())
+            } else {
+                Ok(())
+            }
+        })();
+        assert_eq!(stopped.err().as_deref(), Some("停止"));
+        assert!(app.recorded_ratios().is_ok());
+        assert!(matches!(
+            app.calculation_status(),
+            sepika_app::app::calculation::CalculationStatus::Recorded { failed: 0, .. }
+        ));
+        let run = app.calculation_task(Scope::Static, |stage| {
+            assert!(matches!(stage, Stage::Preparation | Stage::Static));
+            Ok(())
+        })()
+        .unwrap();
+        app.apply_calculation(run).unwrap();
+        assert!(app.require_selected_static_input().is_ok());
+        assert_eq!(
+            app.calculation_status(),
+            sepika_app::app::calculation::CalculationStatus::RecalculateDesign
+        );
+        assert!(app.recorded_ratios().is_err());
+        assert!(app.recorded_floor_checks().is_err());
+    }
+
+    #[test]
     fn 表示用解析は計算書の確定記録に加えず不足を示す() {
         let mut p = Project::example();
         p.linear = Some(p.session.linear_preview_task("DL".to_owned())().unwrap());

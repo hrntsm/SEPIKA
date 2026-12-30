@@ -9,6 +9,19 @@ use sepika_design_jp::{CheckOutcome, CheckRatioFilter};
 use sepika_solver::nonlinear::pushover::PushoverSign;
 use serde::{Deserialize, Serialize};
 
+pub(super) fn is_recorded_support(
+    model: &sepika_core::model::Model,
+    id: sepika_core::ids::NodeId,
+    forces: &[f64; 6],
+) -> bool {
+    *forces != [0.; 6]
+        || !model.is_automatic_seismic_master_restraint(id)
+        || model
+            .node(id)
+            .and_then(|n| n.support_spring)
+            .is_some_and(|k| k.iter().any(|v| *v > 0.))
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CalculationRecords {
     #[serde(default)]
@@ -67,6 +80,8 @@ impl CalculationRecords {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct DesignRecord {
+    #[serde(default)]
+    pub details: Option<super::calculation::MemberDetails>,
     pub run: String,
     pub upstream: Vec<(ResultInputKey, String, String)>,
     pub positions: Vec<PositionRecord>,
@@ -377,6 +392,7 @@ impl App {
         let mut diagnostics = Vec::new();
         self.design_sections(bundle, &mut diagnostics);
         let record = bundle.design_runs().ok().map(|upstream| DesignRecord {
+            details: None,
             run: bundle
                 .run_id(&ResultInputKey::Design)
                 .expect("記録直後の実行ID")

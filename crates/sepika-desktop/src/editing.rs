@@ -2033,6 +2033,38 @@ mod tests {
     }
 
     #[test]
+    fn 計算実行で剛接取付点の左右と未検定を保存し再読込する() {
+        use sepika_app::app::calculation::CalculationScope;
+        let (mut s, host, _, _) = branch_without_plates();
+        let run = s
+            .project
+            .session
+            .calculation_task(CalculationScope::Design, |_| Ok(()))()
+        .unwrap();
+        s.project.session.apply_calculation(run).unwrap();
+        let path = std::env::temp_dir().join(format!("sepika-record-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let p = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        for project in [&s.project, &p] {
+            let v = project.session.recorded_ratios().unwrap();
+            for period in [&v.long, &v.short] {
+                assert!(period.failures.is_empty(), "{:?}", period.failures);
+                let member = &period.members[&host];
+                assert_ne!(member.peak.verdict, "OK");
+                let cut = &member.stations[1];
+                assert_eq!(cut.xi, 2400. / 9000.);
+                assert!(!cut.cases.is_empty());
+                for case in &cut.cases {
+                    let [left, right] = case.moment_sides_nmm.unwrap();
+                    assert!((left[0] - right[0]).abs() > 1.);
+                    assert!(case.incomplete && case.detail.contains("ねじり"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn ハンチ途中の剛接でも元の大梁の検定位置とねじり判定を保つ() {
         let (mut s, host, _, _) = branch_without_plates();
         let index = s
@@ -4556,6 +4588,36 @@ mod tests {
         }
 
         #[test]
+        fn 計算実行で小梁と床板を同時に記録して設計条件の変更で失効する() {
+            use sepika_app::app::calculation::CalculationScope;
+            let mut s = bay();
+            let r = regions(&s, View::Plan);
+            let d = divide(&s.project, &r[0], Some(SectionId(2)), 2, false).unwrap();
+            s.project.commit(d.ops, "小梁").unwrap();
+            s.project.beam_bolts("bolts B1 F10T M20 1 3").unwrap();
+            let id = place_slabs(&mut s, 2);
+            let f = Form {
+                floor: FloorMode::Usage,
+                ..Default::default()
+            };
+            apply(&mut s, Kind::Floor, &f, "3,2,1,0.4");
+            let run = s
+                .project
+                .session
+                .calculation_task(CalculationScope::Design, |_| Ok(()))()
+            .unwrap();
+            s.project.session.apply_calculation(run).unwrap();
+            let floor = s.project.session.recorded_floor_checks().unwrap();
+            assert!(floor.slab(id).is_some());
+            let b = s.project.session.current_design_results().unwrap();
+            assert_eq!(b.beam_checks.len(), 1);
+            assert_eq!(b.slab_checks.len(), 2);
+            s.project.beam_bolts("bolts B1 F10T M20 1 4").unwrap();
+            assert!(s.project.session.recorded_floor_checks().is_err());
+            assert!(s.project.session.recorded_ratios().is_err());
+        }
+
+        #[test]
         fn 一枚の仕上げだけを小梁端と大梁と支点まで追い全体荷重と切り替える() {
             use sepika_app::analysis::{FloorAction, GravityBasis, GravitySource, TransferTarget};
             let mut s = bay();
@@ -4810,6 +4872,47 @@ mod tests {
                     .lk_z_direct,
                 Some(4000.)
             );
+        }
+    }
+
+    #[test]
+    fn 計算実行は一本材のハンチ変更前の応答を採用せず各材三点を記録する() {
+        use sepika_app::app::calculation::CalculationScope;
+        let mut s = run_example();
+        let d = girder_run::preview(&s, false, "").unwrap();
+        s.project.commit(d.ops, "一本材").unwrap();
+        let ids = s.project.model().girder_runs[0].members.clone();
+        let old = s
+            .project
+            .session
+            .calculation_task(CalculationScope::Design, |_| Ok(()));
+        let left = s
+            .project
+            .members
+            .iter()
+            .position(|m| m.element == Some(ids[0].index()))
+            .unwrap();
+        s.select([left], crate::state::Selection::Replace);
+        let (d, _) = profile::edit(&s, 0, false, 0, "1/8 1/2 650,200,10,16,13").unwrap();
+        s.project.commit(d.ops, "ハンチ").unwrap();
+        let app = &mut s.project.session;
+        assert!(app.apply_calculation(old().unwrap()).is_err());
+        assert!(app.recorded_ratios().is_err());
+        let run = app.calculation_task(CalculationScope::Design, |_| Ok(()))().unwrap();
+        app.apply_calculation(run).unwrap();
+        let v = app.recorded_ratios().unwrap();
+        for period in [&v.long, &v.short] {
+            assert!(period.failures.is_empty(), "{:?}", period.failures);
+            for id in &ids {
+                assert_eq!(
+                    period.members[id]
+                        .stations
+                        .iter()
+                        .map(|p| p.xi)
+                        .collect::<Vec<_>>(),
+                    [0., 0.5, 1.]
+                );
+            }
         }
     }
 

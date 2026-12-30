@@ -68,6 +68,7 @@ pub struct Output {
 
 pub struct Project {
     pub solids: std::cell::OnceCell<std::sync::Arc<crate::scene::solid::Geometry>>,
+    pub calculation_status: std::cell::OnceCell<sepika_app::app::calculation::CalculationStatus>,
     pub output: Output,
     pub path: Option<PathBuf>,
     pub title: String,
@@ -182,6 +183,7 @@ impl Project {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "新規物件".into());
         let mut p = Self {
+            calculation_status: Default::default(),
             output: Default::default(),
             path,
             title,
@@ -241,6 +243,7 @@ impl Project {
         self.linear = None;
         self.review = None;
         self.ratios = None;
+        self.calculation_status.take();
         self.floor_checks.take();
         self.output.ready = None;
     }
