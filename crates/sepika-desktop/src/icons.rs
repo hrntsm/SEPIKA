@@ -11,6 +11,8 @@ pub fn squid() -> &'static [u8] {
 
 pub fn icon(name: &str, side: f32) -> Svg {
     let path = match name {
+        "folder" => "M2 18V5Q2 4 3 4H9L12 7H20Q21 7 21 8V10M2 19L5 11H23L20 20H3Z",
+        "book" => "M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20",
         "pick" => "M4 3L20.5 12.5L13 14L10.5 21Z M13 14L18.5 21",
         "plane" => "M2 10L12 5L22 10L12 15Z M2 10V14L12 19L22 14V10 M12 15V19",
         "column" => "M6 5L12 2L18 5V19L12 22L6 19Z M6 5L12 8L18 5 M12 8V22",

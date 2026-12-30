@@ -51,10 +51,12 @@ impl Shell {
                             p.members.len()
                         ));
                         shell.install_project(p, false);
+                        shell.remember_project();
                     }
                     Err(e) => {
                         shell.state.dock = Dock::Command;
                         shell.dirty = true;
+                        shell.start.message = format!("読込失敗　{name}　{e}");
                         shell.log(format!("Error　{name}　{e}"))
                     }
                 }
@@ -66,6 +68,7 @@ impl Shell {
     }
     pub(super) fn persist(&mut self, path: PathBuf) -> Result<String> {
         self.state.project.save(path)?;
+        self.remember_project();
         self.discard_recovery();
         self.autosave.reset(&self.state.project, false);
         crate::prefs::save(&self.state)?;
@@ -114,6 +117,14 @@ impl Shell {
     }
 }
 impl Shell {
+    fn remember_project(&mut self) {
+        if let Some(path) = &self.state.project.path
+            && let Err(e) = sepika_app::app::App::remember_project(path)
+        {
+            self.log(format!("Warn　物件履歴を保存できません　{e}"));
+        }
+    }
+
     pub(super) fn offer_recovery(&mut self, cx: &mut Context<Self>) {
         match sepika_app::app::Recovery::latest() {
             Ok(Some(copy)) => self.ask(super::Guard::Recover(copy), cx),

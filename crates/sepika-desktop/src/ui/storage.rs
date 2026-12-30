@@ -9,6 +9,10 @@ extern "C" {
     fn project_bytes() -> Vec<u8>;
     #[wasm_bindgen(js_namespace=globalThis,js_name=pickOvika)]
     pub(super) fn pick();
+    #[wasm_bindgen(js_namespace=globalThis,js_name=refreshStart)]
+    pub(super) fn refresh_start();
+    #[wasm_bindgen(js_namespace=globalThis,js_name=openRecent)]
+    pub(super) fn open_recent(id: &str);
     #[wasm_bindgen(js_namespace=globalThis,js_name=storeOvika)]
     fn store(bytes: &[u8], name: &str, download: bool, serial: u32);
     #[wasm_bindgen(js_namespace=globalThis,js_name=projectOpened)]
@@ -16,7 +20,7 @@ extern "C" {
     #[wasm_bindgen(js_namespace=globalThis,js_name=projectChanged)]
     pub(crate) fn changed();
     #[wasm_bindgen(js_namespace=globalThis,js_name=newBrowserProject)]
-    pub(crate) fn new_project();
+    pub(crate) fn new_project(sample: bool);
     #[wasm_bindgen(js_namespace=globalThis,js_name=projectError)]
     pub(super) fn error(text: &str);
 }
@@ -52,6 +56,16 @@ impl Shell {
                 if this
                     .update(cx, |shell, cx| {
                         if let Some((mode, name)) = event.split_once(':') {
+                            if mode == "catalog" {
+                                match serde_json::from_str(name) {
+                                    Ok(rows) => shell.start.recent = rows,
+                                    Err(_) => {
+                                        shell.start.message = "物件一覧を読み込めません".into()
+                                    }
+                                }
+                                cx.notify();
+                                return;
+                            }
                             if matches!(mode, "saved" | "failed") {
                                 if let Ok(serial) = name.parse() {
                                     shell.autosave.finish(serial, mode == "saved");
@@ -74,11 +88,7 @@ impl Shell {
                             let data = project_bytes();
                             match Project::from_ovika(name.into(), &data) {
                                 Ok(p) => {
-                                    let text = if mode == "resume" {
-                                        "自動保存から復元しました"
-                                    } else {
-                                        "読み込みました"
-                                    };
+                                    let text = "読み込みました";
                                     shell.log(format!("{name}　{} 件を{text}", p.members.len()));
                                     shell.install_project(p, false);
                                     let serial = if mode == "import" {
@@ -90,6 +100,7 @@ impl Shell {
                                 }
                                 Err(e) => {
                                     shell.log(format!("Error　{name}　{e}"));
+                                    shell.start.message = format!("読込失敗　{e}");
                                     opened(false, &e.to_string(), 0);
                                 }
                             }

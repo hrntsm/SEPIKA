@@ -57,21 +57,23 @@ impl Controls<'_, '_> {
                 area = area.child(self.input_rows(shell, h - f.bottom - DOCK_TAB - FOOT));
             }
             Dock::Command => {
-                area = area.children(shell.history.iter().map(|msg| {
-                    let (label, body) = msg
-                        .split_once('　')
-                        .filter(|(l, _)| matches!(*l, "Error" | "Warn" | "Info"))
-                        .unwrap_or(("Info", msg.as_str()));
-                    row()
-                        .min_h(px(32.))
-                        .child(
-                            bold(label)
-                                .rounded(px(9.))
-                                .bg(rgb(if label == "Info" { c.mint } else { PEACH }))
-                                .px(px(8.)),
-                        )
-                        .child(body.to_owned())
-                }));
+                area = area
+                    .children(self.lesson_rows(shell))
+                    .children(shell.history.iter().map(|msg| {
+                        let (label, body) = msg
+                            .split_once('　')
+                            .filter(|(l, _)| matches!(*l, "Error" | "Warn" | "Info"))
+                            .unwrap_or(("Info", msg.as_str()));
+                        row()
+                            .min_h(px(32.))
+                            .child(
+                                bold(label)
+                                    .rounded(px(9.))
+                                    .bg(rgb(if label == "Info" { c.mint } else { PEACH }))
+                                    .px(px(8.)),
+                            )
+                            .child(body.to_owned())
+                    }));
             }
             Dock::Members | Dock::Sections => {
                 area = area.child(table::contents(
@@ -197,23 +199,10 @@ impl Controls<'_, '_> {
                 }
             }
             Dock::Help => {
-                let help = [
-                    "断面算定 または check で一括検定。長期・短期を切り替え、部材を選んで各検定位置を確認。",
-                    "鋼小梁端部　bolts 符号 種類 径 摩擦面数 片端本数　例 bolts B1 F10T M20 1 3",
-                    "recorded 検定記録　小梁・間柱・床板を選択　／　report 計算書　drawings 図面",
-                    "sections 断面リスト　行をダブルクリックで寸法変更。柱・大梁・ブレースは size 選択階のみ、sizeall 共有先すべて",
-                    "drawing 断面図　haunch 大梁の端部断面長・ハンチ長　例 900 600 650,200,10,16,13",
-                    "splice 鉄骨の継手　例 fi600 mid j900　複数階の柱は節の下端からの距離を入力",
-                    "cantilever 片持ちスラブ・バルコニー・出隅　大梁を選択して張出し側と面荷重・先端荷重を入力",
-                    "prepare で準備計算 → mesh で準備後のモデル。mpc 1 で多点拘束。Ctrl＋Shift＋クリックで要素と両端節点を確認。building で建物に戻る。",
-                    "解析 → 応力解析 で DL を計算。解析結果の「荷重」で単独・長期・短期を切替。solve LL や solve DL + LL + EX も使用可能。",
-                    "右ドラッグ　平面は移動、立体は回転　／　Shift＋右　移動　／　Ctrl＋右・ホイール　ズーム",
-                    "作図編集　move 部材移動、movei・movej 端部移動、movenode 節点移動、rotate 中心→角度（度）",
-                    "copy 連続複写、array 配列（count 3,2 は元を含め3×2）、copystory 階複製。Enter で一括確定",
-                    "左ドラッグ　右へ完全包含、左へ交差　／　Shift 追加・Ctrl 除外・Ctrl＋Shift 個別区間　／　貫通で奥も選択",
-                    "open ・ plan ・ 3d ・ front ・ triple ・ fit ・ 階名 ・ 通り名 ・ 部材番号 ・ table ・ theme　　Enter 確定、Esc 取消",
-                ];
-                area = area.children(help.into_iter().map(|line| div().mt(px(7.)).child(line)));
+                area = area
+                    .child(self.button("スタートに戻る", Action::Home, false))
+                    .child(bold("コマンド欄に語句を入力すると絞り込みます。Esc で解除"))
+                    .children(guide(&shell.command));
             }
             Dock::Palette => {
                 let settings = |title: &'static str,
@@ -326,4 +315,35 @@ impl Controls<'_, '_> {
             .child(input)
             .child(status)
     }
+}
+
+pub(super) const HELP: &[&str] = &[
+    "はじめに　新規 → X・Yスパンと階高（mm）を入力 → 伏図で柱・大梁、床板・壁の割当と荷重を確認。",
+    "階と通り芯　new で Xスパン / Yスパン / 階高を入力。各方向はカンマ区切り。例 6000,9000 / 6000 / 3600,3600",
+    "階・剛床　levels で階と床レベルを編集。geometry で通り芯と所属節点の追従を確認。",
+    "例題　2階 Y1 通り X2〜X3 の G1 を三図で確認 → 一括検定 → 階別寸法を変更 → 再検定で比較。",
+    "例題の検定比　断面を変更しても短期の検定比は 1 を超えます。短期に切り替えて支配する荷重組合せと検定項目を確認してください。",
+    "保存　save で物件を保存。Web版は OVIKA 出力。左上のイカ または start でスタートに戻ります。",
+    "計算　prepare で診断を確認し、calculate で計算実行。check の検定比図は計算書用記録を更新しません。",
+    "断面算定 または check で一括検定。長期・短期を切り替え、部材を選んで各検定位置を確認。",
+    "鋼小梁端部　bolts 符号 種類 径 摩擦面数 片端本数　例 bolts B1 F10T M20 1 3",
+    "recorded 検定記録　小梁・間柱・床板を選択　／　report 計算書　drawings 図面",
+    "sections 断面リスト　行をダブルクリックで寸法変更。柱・大梁・ブレースは size 選択階のみ、sizeall 共有先すべて",
+    "drawing 断面図　haunch 大梁の端部断面長・ハンチ長　例 900 600 650,200,10,16,13",
+    "splice 鉄骨の継手　例 fi600 mid j900　複数階の柱は節の下端からの距離を入力",
+    "cantilever 片持ちスラブ・バルコニー・出隅　大梁を選択して張出し側と面荷重・先端荷重を入力",
+    "prepare で準備計算 → mesh で準備後のモデル。mpc 1 で多点拘束。Ctrl＋Shift＋クリックで要素と両端節点を確認。building で建物に戻る。",
+    "解析 → 応力解析 で DL を計算。解析結果の「荷重」で単独・長期・短期を切替。solve LL や solve DL + LL + EX も使用可能。",
+    "右ドラッグ　平面は移動、立体は回転　／　Shift＋右　移動　／　Ctrl＋右・ホイール　ズーム",
+    "作図編集　move 部材移動、movei・movej 端部移動、movenode 節点移動、rotate 中心→角度（度）",
+    "copy 連続複写、array 配列（count 3,2 は元を含め3×2）、copystory 階複製。Enter で一括確定",
+    "左ドラッグ　右へ完全包含、左へ交差　／　Shift 追加・Ctrl 除外・Ctrl＋Shift 個別区間　／　貫通で奥も選択",
+    "open ・ plan ・ 3d ・ front ・ triple ・ fit ・ 階名 ・ 通り名 ・ 部材番号 ・ table ・ theme　　Enter 確定、Esc 取消",
+];
+
+pub(super) fn guide(query: &str) -> impl Iterator<Item = Div> + use<> {
+    let key = query.trim().to_lowercase();
+    HELP.iter()
+        .filter(move |line| line.to_lowercase().contains(&key))
+        .map(|line| div().mt(px(8.)).child(*line))
 }

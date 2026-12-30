@@ -96,6 +96,15 @@ pub struct Frame {
     pub inspector: f32,
 }
 
+impl Frame {
+    pub fn reserve_dock(&mut self, h: f32, height: f32) {
+        self.bottom = h - FOOT - DOCK_TAB - height;
+        for (_, r) in &mut self.panes {
+            r.h = self.bottom - r.y;
+        }
+    }
+}
+
 pub const SHEET_HEADER: f32 = 38.;
 pub const HEADER: f32 = 148.;
 pub const FOOT: f32 = 58.;

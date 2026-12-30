@@ -76,8 +76,10 @@ function commit(data, name, serial) {
     notify("failed:" + serial);
   });
 }
-globalThis.newBrowserProject = () => {
-  active = fresh("新規物件 " + new Date().toLocaleString("sv-SE").replace(/:/g, "-") + ".ovika");
+globalThis.newBrowserProject = (sample) => {
+  const base = sample ? "青葉事務所（例題）" : "新規物件";
+  active = fresh(base + " " + new Date().toLocaleString("sv-SE").replace(/:/g, "-") + ".ovika");
+  set(sample ? "sample" : "new", base);
 };
 globalThis.projectChanged = () => {
   saveFailed = false;
@@ -119,10 +121,6 @@ globalThis.projectOpened = (ok, text, serial) => {
   saveFailed = false;
   if (mode === "import") {
     commit(data, info.name, serial);
-    return;
-  }
-  if (mode === "resume") {
-    set("restored", "復元済み　" + info.name);
     return;
   }
   const current = ++rev;
@@ -243,19 +241,43 @@ document.addEventListener("calculation-state", (e) => {
   button.disabled = busy;
 });
 const refocus = () => document.querySelector("textarea")?.focus({ preventScroll: true });
-dlg.onclose = refocus;
+dlg.onclose = () => {
+  refocus();
+  globalThis.refreshStart();
+};
 for (const name of ["pointerdown", "pointerup", "mousedown", "mouseup", "keydown", "keyup"]) {
   dlg.addEventListener(name, (e) => e.stopPropagation());
   button.addEventListener(name, (e) => e.stopPropagation());
 }
+async function refreshStart() {
+  const id = await tx(false, (_, __, s) => s.get("active"));
+  const rows = (await catalog()).sort((a, b) =>
+    Number(b.id === id) - Number(a.id === id) || b.saved - a.saved
+  );
+  notify(
+    "catalog:" + JSON.stringify(rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      detail: new Date(r.saved).toLocaleString("ja-JP"),
+    }))),
+  );
+}
+globalThis.refreshStart = () => refreshStart().catch(failed);
+globalThis.openRecent = async (id) => {
+  try {
+    const info = await tx(false, (c) => c.get(id));
+    if (!info) throw Error("物件が見つかりません");
+    load(info, await bytes(id), "switch");
+  } catch (error) {
+    set("rejected", "読込失敗　" + error);
+    globalThis.refreshStart();
+  }
+};
 async function session() {
   try {
     db = await database();
-    const id = await tx(false, (_, __, s) => s.get("active"));
-    if (id) {
-      const info = await tx(false, (c) => c.get(id));
-      load(info, await bytes(id), "resume");
-    } else set("sample", "表示例");
+    await refreshStart();
+    set("start", "スタート");
   } catch (e) {
     failed(e);
   }

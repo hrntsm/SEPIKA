@@ -120,6 +120,43 @@ pub fn save_desktop<T: Serialize>(project: &Path, value: &T) -> std::io::Result<
     write_json(&desktop_file(project)?, value)
 }
 
+/// 成功した読込・保存の順で物件のパスを返す。物件自体は読み込まない。
+pub fn recent_projects() -> std::io::Result<Vec<PathBuf>> {
+    Ok(read_json(&desktop_directory()?.join("recent.json"))?.unwrap_or_default())
+}
+
+pub fn remember_project(path: &Path) -> std::io::Result<()> {
+    let mut list = recent_projects()?;
+    let path = std::path::absolute(path)?;
+    add_recent(&mut list, path);
+    write_json(&desktop_directory()?.join("recent.json"), &list)
+}
+
+fn add_recent(list: &mut Vec<PathBuf>, path: PathBuf) {
+    list.retain(|p| p != &path);
+    list.insert(0, path);
+    list.truncate(30);
+}
+
+#[test]
+fn 同名の別物件を区別して直近三十件を重複なく並べる() {
+    let mut list = Vec::new();
+    for i in 0..32 {
+        add_recent(&mut list, PathBuf::from(format!("{i}/事務所.ovika")));
+    }
+    add_recent(&mut list, PathBuf::from("6/事務所.ovika"));
+    assert_eq!(list.len(), 30);
+    assert_eq!(list[0], Path::new("6/事務所.ovika"));
+    assert_eq!(list[1], Path::new("31/事務所.ovika"));
+    assert_eq!(list[29], Path::new("2/事務所.ovika"));
+    assert_eq!(
+        list.iter()
+            .filter(|&item| item == Path::new("6/事務所.ovika"))
+            .count(),
+        1
+    );
+}
+
 pub fn user_materials() -> std::io::Result<Vec<Material>> {
     Ok(read_json(&desktop_directory()?.join("materials.json"))?.unwrap_or_default())
 }

@@ -2049,6 +2049,69 @@ mod tests {
     }
 
     #[test]
+    fn 空の建物から架構と支点を入力し再読込した計算記録から計算書を出力する() {
+        complete_empty_project(frame("5000/3000/3200", 3).unwrap(), "startup-empty");
+    }
+
+    #[test]
+    #[ignore = "Web版の操作試験で出力した両ブラウザの空の物件が必要"]
+    fn web版の空の建物をwindowsで編集し計算書を作成する() {
+        let dir = std::path::PathBuf::from(std::env::var_os("SEPIKA_HANDOFF_DIR").unwrap());
+        for name in ["chrome-empty", "msedge-empty"] {
+            let p = Project::open(dir.join(format!("{name}.ovika"))).unwrap();
+            complete_empty_project(p, name);
+        }
+    }
+
+    fn complete_empty_project(project: Project, name: &str) {
+        use sepika_app::app::{ReportFormat, ReportOptions, calculation::CalculationScope};
+        let mut s = State::default();
+        s.load(project);
+        assert!(s.project.model().nodes.is_empty());
+        assert!(s.project.model().elements.is_empty());
+        assert_eq!(s.project.model().stories.len(), 2);
+        let d = arrangement::extend(&s.project, "0,0 / 5000 / 3000 / 1F,2F / C1,G1", true).unwrap();
+        s.project.commit(d.ops, "架構追加").unwrap();
+        let supports: Vec<Edit> = s
+            .project
+            .model()
+            .nodes
+            .iter()
+            .filter(|n| n.coord[2] == 0.)
+            .map(|n| {
+                Box::new(SetNodeRestraint {
+                    node: n.id,
+                    restraint: Dof6Mask::PINNED,
+                }) as Edit
+            })
+            .collect();
+        assert_eq!(supports.len(), 4);
+        s.project.commit(supports, "支点").unwrap();
+        omit_plates(&mut s);
+        let run = s
+            .project
+            .session
+            .calculation_task(CalculationScope::Design, |_| Ok(()))()
+        .unwrap();
+        s.project.session.apply_calculation(run).unwrap();
+        let bytes = s.project.session.ovika_bytes().unwrap();
+        let p = Project::from_ovika("新規物件.ovika".into(), &bytes).unwrap();
+        assert!(p.session.recorded_ratios().is_ok());
+        let report = p
+            .session
+            .report_snapshot(
+                ReportOptions::for_drawings(true, true).unwrap(),
+                ReportFormat::Electronic,
+                Default::default(),
+            )
+            .unwrap()
+            .generate()
+            .unwrap();
+        let pages = export_files(&report, name, &["html/06_応力解析.html"]);
+        assert!(pages[0].contains("応力解析"));
+    }
+
+    #[test]
     fn 計算実行で剛接取付点の左右と未検定を保存し再読込する() {
         use sepika_app::app::calculation::CalculationScope;
         let (mut s, host, _, _) = branch_without_plates();

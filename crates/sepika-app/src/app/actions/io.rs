@@ -24,6 +24,14 @@ impl App {
         (self.input_generation(), self.core.scoped.recorded_revision)
     }
 
+    pub fn recent_projects() -> std::io::Result<Vec<std::path::PathBuf>> {
+        sepika_io::preferences::recent_projects()
+    }
+
+    pub fn remember_project(path: &std::path::Path) -> std::io::Result<()> {
+        sepika_io::preferences::remember_project(path)
+    }
+
     pub fn load_desktop_workspace<T: serde::de::DeserializeOwned>(
         project: &std::path::Path,
     ) -> Option<T> {

@@ -94,6 +94,7 @@ pub(super) enum Command {
     Check(usize),
     RepairRow(usize),
 }
+pub(super) const FRAME_DEFAULT: &str = "6000,9000,6000 / 6000,6000 / 3600,3600,3600";
 pub(super) enum Guard {
     Close,
     Open,
@@ -1127,7 +1128,7 @@ impl Shell {
                     editor.section = s.selected.and_then(|i| s.project.members[i].sections[1])
                 }
                 if t == Tool::New {
-                    self.command = "6000,9000,6000 / 6000,6000 / 3600,3600,3600".into()
+                    self.command = FRAME_DEFAULT.into()
                 }
                 self.editor = editor;
                 return Ok(format!("{}　設定を確認して入力してください", t.name()));
