@@ -76,14 +76,14 @@ impl<'a> Report<'a> {
         {
             return Ok(());
         }
-        let Ok((b, details)) = app.recorded_batch() else {
+        let Ok((design_run, cuts)) = app.recorded_cuts() else {
             self.gaps.push(
                 "応力解析　取付点の左右は「断面算定まで」の照合済み記録がある場合に収録します"
                     .into(),
             );
             return Ok(());
         };
-        if details.cuts.is_empty() {
+        if cuts.is_empty() {
             return Ok(());
         }
         if self.diagnostics.iter().any(|s| {
@@ -95,16 +95,11 @@ impl<'a> Report<'a> {
                 .push("応力解析　検定記録が無効のため取付点の左右を除外しました".into());
             return Ok(());
         }
-        let record = b
-            .calculation_records
-            .design
-            .as_ref()
-            .ok_or("検定記録がありません")?;
         for a in &mut self.analysis {
             let ResultInputKey::Combo(id) = a.key else {
                 continue;
             };
-            let Some(points) = details.cuts.get(&id) else {
+            let Some(points) = cuts.get(&id) else {
                 continue;
             };
             if points.is_empty() {
@@ -132,7 +127,7 @@ impl<'a> Report<'a> {
                         ));
                     }
                     a.cuts.push(Cut {
-                        design_run: &record.run,
+                        design_run,
                         member,
                         point,
                     });

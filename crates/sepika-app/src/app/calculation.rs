@@ -8,9 +8,24 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct MemberDetails {
     #[serde(default)]
-    pub(super) shapes: calculation::CheckedShapes,
-    pub(super) cuts: GirderCuts,
+    shapes: calculation::CheckedShapes,
+    cuts: GirderCuts,
     attachments: HashMap<ElemId, Vec<f64>>,
+}
+
+impl MemberDetails {
+    pub(super) fn shape_at(
+        &self,
+        member: ElemId,
+        xi: f64,
+    ) -> Option<&sepika_core::section_shape::SectionShape> {
+        self.shapes
+            .get(&member)?
+            .iter()
+            .find(|(station, _)| *station == xi)?
+            .1
+            .as_ref()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +132,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn recorded_batch(&self) -> Result<(&super::ResultsBundle, &MemberDetails), String> {
+    fn recorded_batch(&self) -> Result<(&super::ResultsBundle, &MemberDetails), String> {
         let scoped = &self.core.scoped;
         if scoped.staleness.results_stale || scoped.staleness.design_stale {
             return Err("応力解析または断面算定の再計算が必要です".into());
@@ -138,6 +153,11 @@ impl App {
             .as_ref()
             .ok_or("計算実行で一括検定してください")?;
         Ok((bundle, details))
+    }
+
+    pub(super) fn recorded_cuts(&self) -> Result<(&str, &GirderCuts), String> {
+        let (bundle, details) = self.recorded_batch()?;
+        Ok((bundle.run_id(&ResultInputKey::Design)?, &details.cuts))
     }
 
     pub fn recorded_ratios(&self) -> Result<RatioPreview, String> {

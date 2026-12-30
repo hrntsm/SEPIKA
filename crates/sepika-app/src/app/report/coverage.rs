@@ -262,10 +262,10 @@ impl Report<'_> {
             );
             d.evidence_id = Some(p.evidence_id.clone());
             d.verdict = p.ok;
-            d.calculation = Some(if p.envelope_incomplete {
-                "一部未検定"
-            } else if p.ok.is_some() {
+            d.calculation = Some(if p.fully_checked() {
                 "検定済み"
+            } else if p.ok.is_some() {
+                "一部未検定"
             } else {
                 "判定なし"
             });

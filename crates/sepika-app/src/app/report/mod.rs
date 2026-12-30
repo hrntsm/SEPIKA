@@ -305,6 +305,12 @@ struct Position<'a> {
     components: Vec<Component<'a>>,
 }
 
+impl Position<'_> {
+    fn fully_checked(&self) -> bool {
+        self.ok.is_some() && self.reason.is_none()
+    }
+}
+
 #[derive(Serialize)]
 struct Component<'a> {
     evidence_id: String,

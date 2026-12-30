@@ -37,11 +37,7 @@ impl<'a> Report<'a> {
         }
         if self.options.checks {
             let c = &self.checks;
-            let pending = c
-                .positions
-                .iter()
-                .filter(|p| p.ok.is_none() || p.envelope_incomplete)
-                .count();
+            let pending = c.positions.iter().filter(|p| !p.fully_checked()).count();
             rows.push(format!(
                 "断面検定　延べ {} 位置（未検定を含む {pending}）　床板 {}　小梁・間柱 {}",
                 c.positions.len(),
@@ -596,9 +592,7 @@ impl<'a> Report<'a> {
                     let checked_shape = record
                         .details
                         .as_ref()
-                        .and_then(|d| d.shapes.get(&m.elem))
-                        .and_then(|v| v.iter().find(|(xi, _)| *xi == p.xi))
-                        .and_then(|(_, shape)| shape.as_ref());
+                        .and_then(|d| d.shape_at(m.elem, p.xi));
                     let run_position_mm = model.girder_run(m.elem).and_then(|_| {
                         let e = model.element(m.elem)?;
                         let span = model.girder_profile_span(m.elem, &profiles);

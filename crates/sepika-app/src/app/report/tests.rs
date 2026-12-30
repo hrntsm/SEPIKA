@@ -1849,6 +1849,57 @@ fn beam_with_recorded_verdicts() -> App {
 }
 
 #[test]
+fn 部材の包絡が未確定でも照合件数と記載状況は位置ごとの判定を使う() {
+    let mut app = beam_with_recorded_verdicts();
+    let positions = &mut app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .calculation_records
+        .design
+        .as_mut()
+        .unwrap()
+        .positions;
+    for p in positions.iter_mut() {
+        p.incomplete = true;
+        p.ok = Some(true);
+        p.reason = None;
+    }
+    positions[0].ok = Some(false);
+    positions[0].reason = Some("一部の検定項目が未検定".into());
+    positions[1].ok = None;
+    let ids: Vec<_> = positions
+        .iter()
+        .take(3)
+        .map(|p| format!("member-{}", p.id))
+        .collect();
+    let summary = app.report_summary(Default::default()).unwrap();
+    assert!(
+        summary.iter().any(|s| s.contains("未検定を含む 2）")),
+        "{summary:?}"
+    );
+    let requirements = app.preview_calculation_report(Default::default()).unwrap();
+    let details = &requirements
+        .iter()
+        .find(|r| r.id == "C28")
+        .unwrap()
+        .x
+        .details;
+    for (i, expected) in ["一部未検定", "判定なし", "検定済み"]
+        .into_iter()
+        .enumerate()
+    {
+        let row = details
+            .iter()
+            .find(|r| r.evidence_id.as_deref() == Some(ids[i].as_str()))
+            .unwrap();
+        assert_eq!(row.calculation, Some(expected));
+    }
+}
+
+#[test]
 fn 検定比図は丸め前の判定と期間別最大の記録を使い未記録の配筋位置を補わない() {
     let app = beam_with_recorded_verdicts();
     let files = Report::collect(&app).unwrap().files().unwrap();
