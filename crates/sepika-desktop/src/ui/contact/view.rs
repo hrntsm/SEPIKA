@@ -28,6 +28,8 @@ impl Form {
                 .rounded(px(12.))
                 .bg(rgb(c.paper))
         };
+        let side_width = width * 0.39;
+        let content = || card().w(px(width - side_width - 16.)).min_w(px(0.));
         let mut main = row().w_full().items_start().gap(px(16.));
         let mut footer = row().w(px(width)).gap(px(9.));
         if self.preview {
@@ -35,8 +37,7 @@ impl Form {
             let long = issue.link().1;
             let instruction = "長文のため件名だけを開き、本文をコピーします。GitHub の本文欄に貼り付けてください。";
             main = main.child(
-                card()
-                    .flex_1()
+                content()
                     .child(bold("GitHub に渡す内容").text_color(rgb(c.accent)))
                     .when(long, |d| {
                         d.child(div().bg(rgb(PEACH)).p(px(10.)).child(instruction))
@@ -66,8 +67,7 @@ impl Form {
                     true,
                 ));
         } else {
-            let mut edit = card()
-                .flex_1()
+            let mut edit = content()
                 .child(bold("種類").text_color(rgb(c.accent)))
                 .child(
                     row().flex_wrap().gap(px(6.)).children(
@@ -134,7 +134,7 @@ impl Form {
                 .child(button("内容をコピー", Op::Copy, false))
                 .child(button("内容を確認", Op::Preview, true));
         }
-        let mut side = card().w(px(width * 0.39));
+        let mut side = card().w(px(side_width)).min_w(px(0.));
         if !self.preview {
             side = side
                 .child(bold("報告に含める情報").text_color(rgb(c.accent)))

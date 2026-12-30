@@ -115,6 +115,8 @@ async function test(channel) {
     });
     await command("reportissue");
     assert(await page.locator("#library").isHidden());
+    const evidence = () => page.screenshot({ clip: { x: 857, y: 90, width: 240, height: 50 } });
+    const originalEvidence = await evidence();
     await page.keyboard.type("G1 & A");
     await page.keyboard.press("Tab");
     await compose("はり");
@@ -138,6 +140,8 @@ async function test(channel) {
     await page.keyboard.press("Control+a");
     const long = "比較した条件".repeat(70);
     await cdp.send("Input.insertText", { text: long });
+    await frame();
+    assert((await evidence()).equals(originalEvidence), "長文で報告項目の欄が移動しました");
     assert(!(await reviewIssue()).searchParams.has("report"));
     const copied = await page.evaluate(() => globalThis.issueCopy);
     assert(copied.includes(long) && !copied.includes("梁の検定条件"));
