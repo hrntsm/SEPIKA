@@ -1,9 +1,20 @@
 use super::*;
-use sepika_app::app::calculation::{CalculationScope as Scope, CalculationStage as Stage};
+use sepika_app::app::calculation::{
+    Calculation, CalculationScope as Scope, CalculationStage as Stage,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+#[cfg(windows)]
+mod native;
+#[cfg(windows)]
+use native::Run;
+#[cfg(target_arch = "wasm32")]
+mod worker;
+#[cfg(target_arch = "wasm32")]
+use worker::Run;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Cmd {
@@ -91,99 +102,28 @@ impl Shell {
         }
         let scope = self.calculation.scope;
         let cancelled = Arc::new(AtomicBool::new(false));
+        let work = match Run::start(&self.state.project.session, scope, cancelled.clone(), cx) {
+            Ok(work) => work,
+            Err(reason) => {
+                self.calculation.message = format!("Error　{reason}");
+                return;
+            }
+        };
         self.calculation.running = Some(cancelled.clone());
         self.calculation.message = progress(Stage::Preparation).into();
         self.loading = true;
-        #[cfg(windows)]
-        let (rx, task) = {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let work = self
-                .state
-                .project
-                .session
-                .calculation_task(scope, move |stage| {
-                    if cancelled.load(Ordering::Acquire) {
-                        return Err("計算を停止しました".into());
-                    }
-                    tx.send(stage)
-                        .map_err(|_| "画面を閉じたため計算を停止しました".to_string())
-                });
-            let task = cx.background_executor().spawn(async move {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                    .unwrap_or_else(|_| Err("計算を完了できませんでした".into()))
-            });
-            (rx, task)
-        };
-        #[cfg(target_arch = "wasm32")]
-        let pending = {
-            let (data, complete) = match self.state.project.session.web_request(scope) {
-                Ok(request) => request,
-                Err(reason) => {
-                    self.calculation.message = format!("Error　{reason}");
-                    self.loading = false;
-                    self.calculation.running = None;
-                    cx.notify();
-                    return;
-                }
-            };
-            worker::begin(&data);
-            complete
-        };
         cx.spawn(async move |this, cx| {
-            #[cfg(windows)]
-            let result = {
-                loop {
-                    match rx.try_recv() {
-                        Ok(stage) => {
-                            if this
-                                .update(cx, |sh, cx| {
-                                    if sh
-                                        .calculation
-                                        .running
-                                        .as_ref()
-                                        .is_some_and(|f| !f.load(Ordering::Acquire))
-                                    {
-                                        sh.calculation.message = progress(stage).into();
-                                        cx.notify();
-                                    }
-                                })
-                                .is_err()
-                            {
-                                return;
-                            }
+            let result = work
+                .wait(|message| {
+                    this.update(cx, |sh, cx| {
+                        if !cancelled.load(Ordering::Acquire) {
+                            sh.calculation.message = message;
+                            cx.notify();
                         }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(80))
-                                .await
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
-                    }
-                }
-                task.await
-            };
-            #[cfg(target_arch = "wasm32")]
-            let result = loop {
-                let event = worker::next().await.as_string().unwrap_or_default();
-                if event == "done" {
-                    break pending.complete(&worker::response());
-                }
-                if let Some(text) = event.strip_prefix("progress:") {
-                    if this
-                        .update(cx, |sh, cx| {
-                            sh.calculation.message = text.to_owned();
-                            cx.notify()
-                        })
-                        .is_err()
-                    {
-                        worker::cancel();
-                        return;
-                    }
-                } else {
-                    break Err(event);
-                }
-            };
-
+                    })
+                    .is_ok()
+                })
+                .await;
             let _ = this.update(cx, |sh, cx| {
                 sh.loading = false;
                 let stopped = sh
@@ -306,33 +246,6 @@ impl Controls<'_, '_> {
         body
     }
 }
-#[cfg(target_arch = "wasm32")]
-mod worker {
-    use super::progress;
-    use wasm_bindgen::prelude::*;
-    #[wasm_bindgen]
-    extern "C" {
-        #[wasm_bindgen(js_namespace=globalThis,js_name=beginCalculation)]
-        pub(super) fn begin(data: &[u8]);
-        #[wasm_bindgen(js_namespace=globalThis,js_name=cancelCalculation)]
-        pub(super) fn cancel();
-        #[wasm_bindgen(js_namespace=globalThis,js_name=nextCalculation)]
-        pub(super) async fn next() -> JsValue;
-        #[wasm_bindgen(js_namespace=globalThis,js_name=calculationBytes)]
-        pub(super) fn response() -> Vec<u8>;
-        #[wasm_bindgen(js_namespace=globalThis,js_name=calculationProgress)]
-        pub(super) fn advance(stage: &str);
-    }
-    #[wasm_bindgen]
-    pub fn execute(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
-        sepika_app::app::App::web_calculate(bytes, |stage| {
-            advance(progress(stage));
-            Ok(())
-        })
-        .map_err(|e| JsValue::from_str(&e))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,16 +258,29 @@ mod tests {
         let (request, pending) = app.web_request(Scope::Preparation).unwrap();
         let result = App::web_calculate(&request, |_| Ok(())).unwrap();
         let (_, other) = app.web_request(Scope::Preparation).unwrap();
+        assert!(other.complete(&result).is_err());
+        let (another, other) = app.web_request(Scope::Preparation).unwrap();
+        let response = App::web_calculate(&another, |_| Ok(())).unwrap();
         let mut different = Project::example();
         assert!(
             different
                 .session
-                .apply_calculation(other.complete(&result).unwrap())
+                .apply_calculation(other.complete(&response).unwrap())
                 .is_err()
         );
         assert!(different.session.state().scoped.preparation.is_none());
         app.apply_calculation(pending.complete(&result).unwrap())
             .unwrap();
+        assert!(app.state().scoped.preparation.is_some());
+        let task = app.calculation_task(Scope::Preparation, |_| Err("停止".into()));
+        assert!(task().is_err());
+        let stale = app.calculation_task(Scope::Preparation, |_| Ok(()))().unwrap();
+        let mut settings = app.state().analysis_cfg;
+        settings.z = 0.9;
+        assert!(app.commit_analysis_settings(settings));
+        let revision = app.save_revision();
+        assert!(app.apply_calculation(stale).is_err());
+        assert_eq!(app.save_revision(), revision);
         assert!(app.state().scoped.preparation.is_some());
         let before = app.input_reference();
         let dirty = project.unsaved();

@@ -64,8 +64,7 @@ impl App {
         scope: CalculationScope,
         advance: impl FnMut(CalculationStage) -> Result<(), String> + Send + 'static,
     ) -> impl FnOnce() -> Result<Calculation, String> + Send + 'static {
-        let input = self.input_reference();
-        let conditions = self.job_input();
+        let pending = self.pending_calculation();
         let model = self.core.model.clone();
         let settings = self.core.analysis_cfg;
         let period = self.design_seismic_period();
@@ -78,11 +77,7 @@ impl App {
                 Self::diagnose_input,
                 advance,
             )?;
-            Ok(Calculation {
-                input,
-                conditions,
-                results,
-            })
+            Ok(pending.finish(results))
         }
     }
 
@@ -213,30 +208,45 @@ impl App {
 
 /// Worker に渡した入力と戻り値を対応付ける。開始後に生じた編集は適用時に照合する。
 pub struct PendingCalculation {
+    id: [u8; 16],
     input: super::references::InputReference,
     conditions: Vec<u8>,
 }
 impl PendingCalculation {
     pub fn complete(self, bytes: &[u8]) -> Result<Calculation, String> {
-        let results = rmp_serde::from_slice(bytes).map_err(|e| e.to_string())?;
-        Ok(Calculation {
+        let (id, results): ([u8; 16], _) =
+            rmp_serde::from_slice(bytes).map_err(|e| e.to_string())?;
+        if self.id != id {
+            return Err("別の計算要求への応答のため、記録を更新できません".into());
+        }
+        Ok(self.finish(results))
+    }
+
+    fn finish(self, results: CalculationResults) -> Calculation {
+        Calculation {
             input: self.input,
             conditions: self.conditions,
             results,
-        })
+        }
     }
 }
 
 impl App {
+    fn pending_calculation(&self) -> PendingCalculation {
+        PendingCalculation {
+            id: *uuid::Uuid::new_v4().as_bytes(),
+            input: self.input_reference(),
+            conditions: self.job_input(),
+        }
+    }
+
     pub fn web_request(
         &self,
         scope: CalculationScope,
     ) -> Result<(Vec<u8>, PendingCalculation), String> {
-        let pending = PendingCalculation {
-            input: self.input_reference(),
-            conditions: self.job_input(),
-        };
+        let pending = self.pending_calculation();
         let bytes = rmp_serde::to_vec_named(&(
+            pending.id,
             &self.core.model,
             self.core.analysis_cfg,
             self.design_seismic_period(),
@@ -250,7 +260,7 @@ impl App {
         bytes: &[u8],
         advance: impl FnMut(CalculationStage) -> Result<(), String>,
     ) -> Result<Vec<u8>, String> {
-        let (model, settings, period, scope) =
+        let (id, model, settings, period, scope): ([u8; 16], _, _, _, _) =
             rmp_serde::from_slice(bytes).map_err(|e| e.to_string())?;
         let results = calculation::run(
             &model,
@@ -260,6 +270,6 @@ impl App {
             Self::diagnose_input,
             advance,
         )?;
-        rmp_serde::to_vec_named(&results).map_err(|e| e.to_string())
+        rmp_serde::to_vec_named(&(id, results)).map_err(|e| e.to_string())
     }
 }
