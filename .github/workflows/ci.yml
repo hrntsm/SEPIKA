@@ -1,8 +1,7 @@
 name: CI
 
 on:
-  # main への push は、新規 PR が復元するテスト用キャッシュ（rust-cache、shared-key=test）の
-  # 生成・更新のため。品質ゲート（テスト実行・静的解析）は PR でのみ実施する。
+  # main では次の PR が復元する OS 別の依存キャッシュを作る。品質ゲートは PR で実施する。
   push:
     branches: [main]
   pull_request:
@@ -15,20 +14,25 @@ concurrency:
   group: ${{ github.workflow }}-${{ (github.event.action != 'closed' || github.event.pull_request.merged) && github.event.number || github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-  RUSTFLAGS: "-D warnings"
-  CARGO_PROFILE_DEV_DEBUG: "0"
-  CARGO_PROFILE_TEST_DEBUG: "0"
-
 jobs:
-  # main のUbuntu構成は品質ゲートではなくキャッシュ生成のみを担うため、1 ジョブで直列に --no-run で
-  # ビルドして単一のキャッシュへまとめる。PR 側の復元元を 1 つに保つため、構成ごとに
-  # shared-key を分けない。
+  # Web版は公開時と同じ環境でキャッシュを引くため、ネイティブ用のフラグを継承させない。
   test-cache:
-    name: テスト（キャッシュ生成）
+    name: テスト（キャッシュ生成・${{ matrix.os }}）
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    env: &native
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: "-D warnings"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            command: &workspace cargo test --workspace --locked
+          - os: windows-latest
+            command: &desktop cargo test -p sepika-desktop --locked
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -38,26 +42,28 @@ jobs:
         with:
           shared-key: test
       - name: ディスク使用量（ビルド前）
+        shell: bash
         run: |
           df -h .
           if [ -d target ]; then du -sh target; fi
       # 完全一致で復元できた場合、同一キーへは再保存できない（キャッシュは上書き不可）ためスキップする。
       - name: テストビルド
         if: steps.rust-cache.outputs.cache-hit != 'true'
-        run: cargo test --workspace --locked --no-run
+        run: ${{ matrix.command }} --no-run
       # Parquet は非デフォルト feature のため --workspace では検証されない。
       - name: featureテストビルド（アプリ・Parquet）
-        if: steps.rust-cache.outputs.cache-hit != 'true'
+        if: runner.os == 'Linux' && steps.rust-cache.outputs.cache-hit != 'true'
         run: cargo test -p sepika-app -p sepika-io --features sepika-io/parquet --locked --no-run
       - name: ディスク使用量（ビルド後）
+        shell: bash
         if: always()
         run: |
           df -h .
           if [ -d target ]; then du -sh target; fi
 
-  # PR の Ubuntu 2 構成は独立ジョブで並列実行する。各ジョブは main の同一キャッシュを復元するだけで、
-  # 保存はしない（同一キーへの競合保存を避ける）。
+  # Ubuntu の 2 構成は同じキーへの競合保存を避ける。Windows は同じ PR の更新にも再利用する。
   test:
+    env: *native
     name: テスト（${{ matrix.name }}）
     if: &pr_check github.event_name == 'pull_request' && github.event.action != 'closed'
     runs-on: ${{ matrix.os }}
@@ -67,20 +73,20 @@ jobs:
         include:
           - name: workspace
             os: ubuntu-latest
-            command: cargo test --workspace --locked
+            command: *workspace
           - name: アプリ・Parquet
             os: ubuntu-latest
             command: cargo test -p sepika-app -p sepika-io --features sepika-io/parquet --locked
           - name: Windowsデスクトップ
             os: windows-latest
-            command: cargo test -p sepika-desktop --locked
+            command: *desktop
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: test
-          save-if: ${{ github.event_name == 'push' }}
+          save-if: ${{ runner.os == 'Windows' }}
       - name: ディスク使用量（ビルド前）
         shell: bash
         run: |
@@ -116,6 +122,7 @@ jobs:
         run: exit 1
 
   clippy:
+    env: *native
     name: Clippy静的解析
     if: *pr_check
     runs-on: ubuntu-latest
