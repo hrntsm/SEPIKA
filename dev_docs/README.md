@@ -18,6 +18,7 @@
 | [README.md](../README.md) | 初見の読者向けのプロジェクト紹介と各正本への入口 |
 | [AGENTS.md](../AGENTS.md) | 実装・テスト・安全性の判断原則 |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | 開発参加の基本フロー。言語、コミット形式、ローカル検証の考え方、Issue / PR の手順 |
+| [知的財産・他社製品参照に関する開発方針](intellectual_property.md) | 比較の受付、第三者の資料・成果物の利用判断、独立した実装と検証 |
 | [testing.md](testing.md) | テスト入力・補助コードの配置、共有先と検証範囲の調べ方 |
 | [issue_management.md](issue_management.md) | Issue の種類・分野ごとのラベルの選び方 |
 | [GitHub Issues](https://github.com/hrntsm/SEPIKA/issues) | 未完了の開発課題・不具合報告・提案 |
@@ -47,6 +48,8 @@ UI用パレットと、モデル・結果の意味を表す配色を分け、UI�
 装飾は描画だけを追加し、入力IDや当たり判定を増やさない。
 
 ## 資料と比較の記載ルール（正本）
+
+資料を利用する前に[開発時の判断](intellectual_property.md#開発時の判断)を確認する。
 
 `docs/` と `dev_docs/` では、SEPIKA と同種の構造解析・構造設計ソフト名（製品名・略称を含む）と、
 その文脈で挙げる他社名を、見出し・本文・表・脚注・リンク表示名に記載しない。

@@ -5,6 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
+        **投稿は公開されます。** 他社製品との違いは、入力条件と困っていることをご自身の言葉でお知らせください。
+        他社マニュアルの抜粋・画面・実物件の情報など、公開する権限を確認できないものは本文や添付に含めないでください。[報告例と資料の扱い](https://github.com/hrntsm/SEPIKA/blob/main/dev_docs/intellectual_property.md#意見を寄せる方へ)
+
         分かっている現象と、修正によって達成したい状態を記載してください。
         再現条件や影響が未判明でも起票できます。詳細な実装手順は不要です。
         1 Issueで独立して完了を判断できる成果を1つに絞り、必要なテスト・文書更新も含めてください。
@@ -17,7 +20,7 @@ body:
       description: どのような状況で何が起き、なぜ修正が必要かを記載してください。
       placeholder: |
         例: 保存したモデルを開き直すと、入力した荷重が表示されず、作業を再開できない。
-        エラーメッセージや画面があれば添付してください。
+        必要に応じて、物件情報を除いた SEPIKA のエラーメッセージや画面を添えてください。
     validations:
       required: true
   - type: textarea
@@ -75,6 +78,6 @@ body:
     attributes:
       label: 関連情報
       description: 関連 Issue・資料・コード・ログなどがあれば記載してください。
-      placeholder: "例: 関連 Issue #123、期待値の根拠となる資料の版・ページ、ログや最小再現モデル"
+      placeholder: "例: 関連 Issue #123、期待値の根拠となる資料の版・ページ、公開できるログや架空の最小再現モデル"
     validations:
       required: false
