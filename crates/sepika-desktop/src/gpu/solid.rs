@@ -1,11 +1,11 @@
 use crate::{
-    scene::{Point, Sheet, solid::Geometry},
-    state::{Rect, State},
+    scene::{FaceHighlight, Point, Sheet, solid::Geometry},
+    state::Rect,
 };
 use std::{cell::OnceCell, collections::BTreeSet, ops::Range, sync::Arc};
 use wgpu::{self as w, util::DeviceExt};
 
-pub struct IdMap {
+pub(super) struct IdMap {
     device: w::Device,
     buffer: w::Buffer,
     scale: f32,
@@ -87,7 +87,7 @@ impl IdMap {
             pixels
         })
     }
-    pub fn hits(&self, a: Point, b: Option<Point>) -> BTreeSet<usize> {
+    pub(super) fn hits(&self, a: Point, b: Option<Point>) -> BTreeSet<usize> {
         let mut hits = BTreeSet::new();
         let pixels = self.pixels();
         if pixels.is_empty() {
@@ -236,17 +236,48 @@ pub(super) struct Solids {
 impl Solids {
     pub fn new(device: &w::Device, format: w::TextureFormat) -> Self {
         let shader = device.create_shader_module(w::include_wgsl!("solid.wgsl"));
-        let pipeline=device.create_render_pipeline(&w::RenderPipelineDescriptor{
-            label:Some("実断面と部材ID"), layout:None,
-            vertex:w::VertexState{module:&shader,entry_point:Some("vs"),compilation_options:Default::default(),buffers:&[
-                w::VertexBufferLayout{array_stride:12,step_mode:w::VertexStepMode::Vertex,attributes:&w::vertex_attr_array![0=>Float32x3]},
-                w::VertexBufferLayout{array_stride:56,step_mode:w::VertexStepMode::Instance,attributes:&w::vertex_attr_array![1=>Float32x3,2=>Float32x3,3=>Float32x3,4=>Float32x3,5=>Uint32,6=>Uint32]},
-            ]},
-            fragment:Some(w::FragmentState{module:&shader,entry_point:Some("fs"),compilation_options:Default::default(),
-            targets:&[Some(format.into()),Some(w::TextureFormat::R32Uint.into())]}),
+        let vertex_attributes = w::vertex_attr_array![0 => Float32x3];
+        let instance_attributes = w::vertex_attr_array![
+            1 => Float32x3, 2 => Float32x3, 3 => Float32x3,
+            4 => Float32x3, 5 => Uint32, 6 => Uint32
+        ];
+        let pipeline = device.create_render_pipeline(&w::RenderPipelineDescriptor {
+            label: Some("実断面と部材ID"),
+            layout: None,
+            vertex: w::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    w::VertexBufferLayout {
+                        array_stride: 12,
+                        step_mode: w::VertexStepMode::Vertex,
+                        attributes: &vertex_attributes,
+                    },
+                    w::VertexBufferLayout {
+                        array_stride: 56,
+                        step_mode: w::VertexStepMode::Instance,
+                        attributes: &instance_attributes,
+                    },
+                ],
+            },
+            fragment: Some(w::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into()), Some(w::TextureFormat::R32Uint.into())],
+            }),
             primitive: Default::default(),
-            depth_stencil:Some(w::DepthStencilState{format:w::TextureFormat::Depth32Float,depth_write_enabled:Some(true),depth_compare:Some(w::CompareFunction::Less),stencil:Default::default(),bias:Default::default()}),
-            multisample:Default::default(),multiview_mask:None,cache:None,
+            depth_stencil: Some(w::DepthStencilState {
+                format: w::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(w::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
         });
         let camera = device.create_buffer(&w::BufferDescriptor {
             label: None,
@@ -262,7 +293,7 @@ impl Solids {
         }
     }
 
-    pub fn draw(&mut self, frame: Frame<'_>, sheet: &mut Sheet, state: &State) {
+    pub fn draw(&mut self, frame: Frame<'_>, sheet: &mut Sheet) {
         let Frame {
             device,
             queue,
@@ -332,14 +363,12 @@ impl Solids {
             .collect();
         queue.write_buffer(&self.camera, 0, &camera);
         let mut flags = vec![0; source.parts.len().max(1) * 4];
-        for (id, flag) in state
-            .hover
-            .into_iter()
-            .map(|i| (i, 1))
-            .chain(state.selection.iter().map(|&i| (i, 2)))
-        {
+        for &(id, highlight) in &sheet.face_highlights {
             if let Some(value) = flags.get_mut(4 * id) {
-                *value = flag
+                *value = match highlight {
+                    FaceHighlight::Hover => 1,
+                    FaceHighlight::Selected => 2,
+                };
             }
         }
         queue.write_buffer(&batch.flags, 0, &flags);
@@ -386,11 +415,11 @@ impl Solids {
             }
         }
         if !sheet.key.moving
-            && sheet.ids.as_ref().is_none_or(|v| {
+            && sheet.gpu.ids.as_ref().is_none_or(|v| {
                 v.scale != scale || v.size != [x1 - x, y1 - y] || v.offset != [x, y]
             })
         {
-            sheet.ids = Some(IdMap::copy(
+            sheet.gpu.ids = Some(IdMap::copy(
                 device,
                 encoder,
                 &targets.ids,

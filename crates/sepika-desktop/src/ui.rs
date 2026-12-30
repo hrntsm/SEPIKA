@@ -1476,7 +1476,7 @@ impl Render for Shell {
                 })
                 .collect();
             if let Ok(gpu) = &mut self.renderer {
-                match gpu.draw(&mut self.sheets, [w, h], scale, &self.state) {
+                match gpu.draw(&mut self.sheets, [w, h], scale) {
                     Ok(true) => self.dirty = false,
                     Ok(false) => window.request_animation_frame(),
                     Err(e) => self.renderer = Err(format!("{e:#}")),

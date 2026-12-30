@@ -9,7 +9,24 @@ use windows::{
 };
 
 mod solid;
-pub use solid::IdMap;
+#[derive(Default)]
+pub struct SheetCache {
+    lines: Option<(crate::scene::Point, w::Buffer)>,
+    ids: Option<solid::IdMap>,
+}
+impl SheetCache {
+    pub fn visible_ids(
+        &self,
+        a: crate::scene::Point,
+        b: Option<crate::scene::Point>,
+    ) -> std::collections::BTreeSet<usize> {
+        self.ids
+            .as_ref()
+            .map(|ids| ids.hits(a, b))
+            .unwrap_or_default()
+    }
+}
+
 pub struct Renderer {
     solids: solid::Solids,
     // Surface が参照する Visual と合成先は、Surface より後で破棄する。
@@ -110,13 +127,7 @@ impl Renderer {
         })
     }
 
-    pub fn draw(
-        &mut self,
-        sheets: &mut [Sheet],
-        size: [f32; 2],
-        scale: f32,
-        state: &crate::state::State,
-    ) -> Result<bool> {
+    pub fn draw(&mut self, sheets: &mut [Sheet], size: [f32; 2], scale: f32) -> Result<bool> {
         let [w, h] = size.map(|v| (v * scale).round() as u32);
         if w == 0 || h == 0 {
             return Ok(false);
@@ -156,8 +167,8 @@ impl Renderer {
                 })
         };
         for sheet in sheets.iter_mut() {
-            if sheet.base > 0 && sheet.lines_gpu.as_ref().is_none_or(|(s, _)| *s != size) {
-                sheet.lines_gpu = Some((size, upload(&sheet.lines[..sheet.base])));
+            if sheet.base > 0 && sheet.gpu.lines.as_ref().is_none_or(|(s, _)| *s != size) {
+                sheet.gpu.lines = Some((size, upload(&sheet.lines[..sheet.base])));
             }
         }
         let has_solid = sheets.iter().any(|s| s.solid.is_some());
@@ -174,7 +185,6 @@ impl Renderer {
                             scale,
                         },
                         sheet,
-                        state,
                     );
                 }
             }
@@ -214,7 +224,7 @@ impl Renderer {
                     0..sheet.base
                 };
                 if !range.is_empty()
-                    && let Some((_, buffer)) = &sheet.lines_gpu
+                    && let Some((_, buffer)) = &sheet.gpu.lines
                 {
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..6, range.start as u32..range.end as u32);

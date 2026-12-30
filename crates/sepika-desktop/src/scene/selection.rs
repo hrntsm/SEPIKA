@@ -61,10 +61,11 @@ impl Sheet {
         }
         let window = b.filter(|p| p[0] >= a[0]).map(|p| pick::region(a, p));
         // ID面には隠れた部材が残らない。貫通では同じメッシュを投影し、穴と凹部を除く。
-        #[cfg(windows)]
-        if !through && let Some(ids) = &self.ids {
+        if !through {
+            #[cfg(windows)]
             hits.extend(
-                ids.hits(a, b)
+                self.gpu
+                    .visible_ids(a, b)
                     .into_iter()
                     .filter(|&id| window.is_none_or(|r| self.enclosed(geometry, id, r))),
             );
@@ -168,6 +169,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn 描画前の通常選択で奥の部材を拾わず選択中は候補色を優先しない() {
+        use crate::scene::FaceHighlight;
+        let mut s = State::default();
+        s.styles[1] = MemberStyle::Solid;
+        let rect = Rect {
+            x: 0.,
+            y: 0.,
+            w: 1200.,
+            h: 850.,
+        };
+        let mut sh = Sheet::new(&s, Key::new(&s, View::Orbit, rect, 0), 0);
+        let id = s.selected.unwrap();
+        let p = sh.map([9200., 12000., 7200.]);
+        assert!(sh.pick(p, None, false).is_empty());
+        assert!(sh.pick([0., 0.], Some([1200., 850.]), false).is_empty());
+        assert!(sh.pick(p, None, true).contains(&id));
+        s.hover = Some(id);
+        sh.highlight(&s);
+        assert_eq!(sh.face_highlights, [(id, FaceHighlight::Selected)]);
+        s.selection.clear();
+        sh.highlight(&s);
+        assert_eq!(sh.face_highlights, [(id, FaceHighlight::Hover)]);
+        s.hover = None;
+        sh.highlight(&s);
+        assert!(sh.face_highlights.is_empty());
+    }
     #[test]
     fn 貫通の候補絞り込みは全三角形の判定と一致する() {
         let mut s = State::default();

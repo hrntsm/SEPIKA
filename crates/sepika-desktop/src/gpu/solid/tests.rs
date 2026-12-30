@@ -4,7 +4,7 @@ use crate::{
         Key,
         solid::{self, Part},
     },
-    state::{Layer, MemberStyle, View},
+    state::{Layer, MemberStyle, State, View},
 };
 use sepika_app::geometry::vec3::{add, scale};
 use std::time::{Duration, Instant};
@@ -51,6 +51,7 @@ impl TestFrame {
         }
     }
     fn draw(&mut self, s: &State, sh: &mut Sheet) {
+        sh.highlight(s);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.renderer.draw(
             Frame {
@@ -62,7 +63,6 @@ impl TestFrame {
                 scale: 1.,
             },
             sh,
-            s,
         );
         self.queue.submit([encoder.finish()]);
         self.device.poll(w::PollType::wait_indefinitely()).unwrap();

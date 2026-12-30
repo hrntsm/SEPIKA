@@ -136,10 +136,17 @@ impl Key {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceHighlight {
+    Hover,
+    Selected,
+}
+
 pub struct Sheet {
     pub solid: Option<std::sync::Arc<solid::Geometry>>,
     #[cfg(windows)]
-    pub ids: Option<crate::gpu::IdMap>,
+    pub gpu: crate::gpu::SheetCache,
+    pub face_highlights: Vec<(usize, FaceHighlight)>,
     targets: snapping::Targets,
     pub key: Key,
     pub rect: Rect,
@@ -151,8 +158,6 @@ pub struct Sheet {
     unresolved: Vec<Shape>,
     pub base: usize,
     pub background: usize,
-    #[cfg(windows)]
-    pub lines_gpu: Option<(Point, wgpu::Buffer)>,
     base_notes: usize,
     projection: Projection,
     pub sites: Vec<crate::editing::Snap>,
@@ -337,7 +342,8 @@ impl Sheet {
         let mut sheet = Self {
             solid: key.solid().then(|| solid::geometry(&s.project).clone()),
             #[cfg(windows)]
-            ids: None,
+            gpu: Default::default(),
+            face_highlights: vec![],
             targets: Default::default(),
             key,
             rect,
@@ -349,8 +355,6 @@ impl Sheet {
             unresolved: vec![],
             base: 0,
             background: 0,
-            #[cfg(windows)]
-            lines_gpu: None,
             base_notes: 0,
             projection: proj,
             sites: vec![],
@@ -875,6 +879,16 @@ impl Sheet {
         }
     }
     pub fn highlight(&mut self, s: &State) {
+        self.face_highlights.clear();
+        if self.solid.is_some() {
+            if let Some(id) = s.hover
+                && !s.selection.contains(&id)
+            {
+                self.face_highlights.push((id, FaceHighlight::Hover));
+            }
+            self.face_highlights
+                .extend(s.selection.iter().map(|&id| (id, FaceHighlight::Selected)));
+        }
         self.lines.truncate(self.base);
         self.notes.truncate(self.base_notes);
         let shapes = std::mem::take(&mut self.shapes);
