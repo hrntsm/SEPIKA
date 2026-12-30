@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SEPIKA　起動画面の比較案</title>
+<style>
+*{box-sizing:border-box}
+body{--bar:#1f594f;--accent:#146c55;--ink:#203e37;--mint:#dceee3;--rail:#f1f5ee;--line:#cdded3;--paper:#fefffc;--hot:#b94712;--orange:#fc8a36;--dim:color-mix(in srgb,var(--ink) 69%,white);margin:0;color:var(--ink);font:15px/1.55 "Yu Gothic UI","BIZ UDPGothic",sans-serif;background:var(--rail)}
+body.藍{--bar:#234c69;--accent:#27688c;--ink:#20394d;--mint:#ddebf6;--rail:#f0f5fa;--line:#cadbe6;--paper:#f2f6fa}
+body.胡桃{--bar:#754c36;--accent:#8a5536;--ink:#513c2e;--mint:#f4e5d5;--rail:#f9f4ec;--line:#e1d4c6;--paper:#fffbef}
+button,input,select{font:inherit;color:inherit;border:none;background:transparent}
+button,select{cursor:pointer}
+button, .row,header,footer,.tag,nav, .tabs, .tool, .recovery, .appname{display:flex;align-items:center;gap:10px}
+button{padding:0;text-align:left;font-weight:600;justify-content:center;border-radius:8px}
+button:hover{background:var(--mint)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--orange);outline-offset:2px}
+h1,h2,p{margin:0}
+h1{font-size:28px;line-height:1.45}
+h2{font-size:18px}
+small,.sub,.info{font-size:13px;color:var(--dim);font-weight:400}
+.grow{flex:1}
+.ic{flex:none;width:1.35em;height:1.35em}
+header{height:54px;background:var(--bar);color:white;padding:0 24px;gap:16px}
+.appname{font:700 18px "Segoe UI",sans-serif;letter-spacing:.19em}
+.mark{width:34px;height:34px;border-radius:8px;background:var(--mint);color:var(--bar);padding:2px}
+.label{border-left:1px solid #ffffff55;padding-left:16px;font-size:14px}
+header button{background:#ffffff1a;padding:5px 13px;font-size:14px}
+header button:hover{background:#ffffff33}
+.preview{min-height:calc(100vh - 59px);display:flex;flex-direction:column}
+main{display:flex;flex:1;flex-direction:column;justify-content:center;width:min(1080px,93%);margin:auto;gap:24px;padding:30px 0}
+.panel, .action,dialog{background:var(--paper);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 2px 0 #1839280a}
+.grid{background-color:var(--paper);background-image:linear-gradient(90deg,#65958413 1px,transparent 1px),linear-gradient(#65958413 1px,transparent 1px);background-size:24px 24px}
+.start{display:grid;grid-template-columns:2.07fr 1fr;gap:21px}
+.hero{position:relative;display:flex;align-items:center;padding:30px;min-height:282px;isolation:isolate}
+.hero:before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(98deg,var(--paper) 22%,transparent 76%),linear-gradient(170deg,transparent 48%,var(--mint))}
+.hero .art{width:57%;height:97%;position:absolute;right:0;z-index:-1;top:1%}
+.tag{font-weight:650;color:var(--accent);font-size:13px;gap:6px;background:var(--mint);display:inline-flex;padding:3px 10px;border-radius:7px}
+.hero h1{margin:10px 0 3px}
+.hero p,.caption{font-size:14px;color:var(--dim)}
+.primary{background:var(--accent);color:white;box-shadow:0 3px var(--bar);min-height:42px;padding:0 20px;gap:18px}
+.primary:hover{background:var(--bar)}
+.hero .primary{margin:22px 0 3px}
+.actions{display:grid;gap:12px}
+.action{padding:14px 20px;gap:15px;justify-content:flex-start;font-size:17px}
+.tile{background:var(--mint);width:46px;height:46px;display:grid;place-items:center;border-radius:12px;color:var(--accent)}
+.tile .ic{width:26px;height:26px}
+.action:hover,.secondary:hover{background:color-mix(in srgb,var(--mint) 45%,white);border-color:var(--accent)}
+.action small{display:block;margin-top:2px}
+.action>.ic,.recent>.ic:last-child{margin-left:auto;color:var(--dim);width:18px}
+.section{padding:13px 23px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--mint) 69%,white);color:var(--bar);min-height:53px}
+.section h2{font-size:16px}
+.section button{font-size:13px;gap:3px}
+.entries{padding:0 22px}
+.recent{width:100%;border-radius:0;justify-content:flex-start;height:59px;text-align:left;font-size:15px;gap:14px}
+.recent+.recent{border-top:1px solid var(--line)}
+.recent>.ic{color:var(--accent)}
+.recent time{width:150px;color:var(--dim);text-align:right;font:14px "Segoe UI"}
+.recent small{width:27%}
+.recent b{font-weight:600;flex:1}
+.recent:hover,.section button:hover{color:var(--accent);text-decoration:underline}
+.empty{padding:30px;color:var(--dim);font-size:14px;text-align:center}
+.empty .ic{font-size:24px;display:block;margin:0 auto 9px}
+footer{background:var(--paper);border-top:1px solid var(--line);color:var(--dim);font-size:13px;padding:9px 24px;gap:22px}
+footer span{display:flex;align-items:center;gap:6px}
+kbd{border:1px solid var(--line);box-shadow:0 1px var(--line);border-radius:5px;padding:1px 7px;font:12px/1.5 "Segoe UI";background:white;color:var(--ink)}
+.recovery{padding:13px 20px;background:#fff4e0;border:1px solid #f1c78f;border-radius:12px;color:#703c21;gap:14px;font-size:14px}
+.recovery button{padding:6px 12px;border:1px solid #d8b88e;background:#fffdfa}
+.recovery button:hover{border-color:var(--hot)}
+.recovery .recover{color:white;background:var(--hot)}
+main.B{display:grid;grid-template-columns:252px minmax(0,1fr);align-content:center}
+.B .recovery{grid-column:span 2}
+.B aside{align-self:start;display:grid;gap:10px}
+.B .action{padding:12px 15px;font-size:15px;gap:12px}
+.B .action small{display:none}
+.B .tile{height:31px;width:31px;background:transparent}
+.B .tile .ic{width:23px;height:23px}
+.B .action:first-child{background:var(--accent);color:white}
+.B .action:first-child .tile,.B .action:first-child>.ic{color:white}
+.B .action:first-child:hover{background:var(--bar)}
+.B .recent{height:54px}
+.B .panel{min-height:464px}
+.B .section{height:68px}
+.search{background:white;padding:5px 10px;border-radius:7px;border:1px solid var(--line);font-size:14px}
+.search input{min-width:0;width:160px}
+.B .empty{padding:12px 12px 25px}
+.B .empty .art{width:260px;height:202px}
+.B .empty button{margin:14px auto}
+.mini{margin-top:10px;padding:17px 12px 15px;border-top:1px solid var(--line);font-size:13px}
+.mini .art{display:block;width:100%;height:136px}
+.mini button{font-size:14px;margin:5px auto;color:var(--accent)}
+main.C{display:grid;grid-template-columns:322px minmax(0,1fr);width:100%;gap:0;padding:0}
+.C .recovery{grid-column:span 2;align-self:start;border-radius:0}
+.C:has(.recovery){grid-template-rows:auto 1fr}
+.C aside{background:var(--paper);border-right:1px solid var(--line);padding:28px 21px;display:flex;flex-direction:column;gap:12px}
+.C aside h2{margin:6px 0 2px}
+.C .action{padding:10px 14px;font-size:15px;gap:10px}
+.C .tile{width:35px;height:35px;border-radius:8px}
+.C .tile .ic{width:21px;height:21px}
+.C .recent{font-size:14px;height:47px;gap:8px}
+.C .recent time,.C .recent small,.C .recent>.ic:last-child{display:none}
+.C .entries{padding:0}
+.C .empty{padding:12px}
+.C .panel{box-shadow:none;border:none;border-radius:0}
+.C .section{background:transparent;padding:0 0 8px 0;border-bottom:1px solid var(--line)}
+.canvas{display:flex;flex-direction:column;position:relative;min-height:510px;overflow:hidden}
+.canvas .art{position:absolute;top:10%;height:72%;width:90%;left:5%}
+.tabs{align-self:center;margin:16px 12px 0;border-radius:10px;background:white;border:1px solid var(--line);gap:3px;padding:4px;position:relative;z-index:1}
+.tabs button{padding:6px 18px;gap:7px;font-size:14px}
+.tabs button[aria-pressed=true]{background:var(--mint);color:var(--bar)}
+.legend{margin:auto 5% 22px;padding:12px 20px;position:relative;border:1px solid var(--line);box-shadow:0 2px 4px #16453010;background:var(--paper);border-radius:12px;gap:15px}
+.legend .primary{font-size:14px}
+.legend .tag{background:#ffecd0;color:var(--hot)}
+.legend small{display:block}
+nav{background:#222f31;color:#faffff;min-height:59px;font-size:13px;justify-content:center;gap:16px;flex-wrap:wrap;padding:8px 12px}
+nav strong{letter-spacing:.05em}
+.tool{background:#111b1d;padding:3px;border-radius:8px;gap:2px}
+nav button,select{padding:5px 12px;border-radius:6px;color:#d2e0df;font-size:13px}
+nav button[aria-pressed=true]{background:white;color:#203e37}
+nav button:hover{background:#475f5e}
+select{background:#304344;color:white}
+dialog{padding:26px;width:min(420px,92%);color:var(--ink);box-shadow:0 16px 70px #102e3344}
+dialog::backdrop{background:#16393366}
+dialog p{margin:12px 0 20px;white-space:pre-line}
+dialog .primary{margin-left:auto}
+dialog small{display:block;border-top:1px solid var(--line);padding-top:13px;margin:17px 0 0}
+@media(max-width:1060px){
+.hero{padding:20px;min-height:250px}
+.hero .art{right:-1%;width:54%}
+.action{font-size:15px;gap:10px;padding:10px 12px}
+.actions{gap:10px}
+.action small{font-size:12px}
+main.C{grid-template-columns:256px minmax(0,1fr)}
+.C aside{padding:16px}
+.B{gap:14px}
+main.B{grid-template-columns:220px minmax(0,1fr)}
+.legend{margin:auto 3% 15px;padding:10px;gap:8px}
+.legend .primary{padding:0 12px;gap:5px}
+nav{gap:8px}nav button{padding:5px 8px}
+}
+@media(max-width:860px){
+main{gap:16px;padding:18px 0}
+.start,main.B,main.C{display:flex;flex-direction:column;gap:12px}
+main.C{flex-direction:column-reverse}
+.C .recovery{order:2}
+.B aside{width:100%}
+.B aside,.actions{display:grid;grid-template-columns:repeat(2,1fr)}
+.action small,.mini,.recent small,footer span:not(:first-child),.label,.legend .tag{display:none}
+.recovery{flex-wrap:wrap}.recovery b{width:100%}
+.hero .art{max-width:330px}
+.C aside{padding:12px 24px}
+}
+@media(max-width:560px){
+.hero{align-items:start;flex-direction:column-reverse;padding:16px}
+.hero .art{position:static;width:100%;height:190px;align-self:center}
+.hero h1{font-size:23px}.hero .primary{margin:12px 0 4px}
+.actions,.B aside{grid-template-columns:1fr}
+.recent time{display:none}.search input{width:78px}
+.action{padding:6px 12px}.action .tile{width:33px;height:33px}
+.tabs button{padding:6px}.legend{flex-wrap:wrap}.canvas .art{height:59%;top:12%}
+header{padding:0 12px;gap:8px}
+}
+</style>
+<div class="preview">
+<header>
+<div class="appname"><svg class="mark" viewBox="0 0 512 512" fill="currentColor" aria-hidden="true"><!-- assets/squid.svg の単色マーク --><path d="M421.993,198.286L342.54,25.24c-4.234-9.234-12.484-15.953-22.375-18.234   c-9.891-2.266-20.266,0.156-28.109,6.609L144.915,134.489c-6.109,5.016-8.594,13.219-6.328,20.797   c2.281,7.578,8.859,13.047,16.719,13.875l29.703,3.156l-42.891,101.469c-2.266,5.344-2.031,11.406,0.609,16.578   c1.25,2.484,8.688,9.406,16.719,16.094c-8.375,21.125-27.469,74.609-12.406,89.063c42.672,40.906,184.953,37.344,186.719-7.109   l-1.375-42.75c9.297-1.344,20.516-4.016,23.438-6.234c4.625-3.484,7.469-8.844,7.781-14.641l5.797-110.016l28.078,10.156   c7.453,2.688,15.766,0.656,21.125-5.156C423.961,213.942,425.305,205.474,421.993,198.286z M172.274,381.724   c-7.469,0-13.531-6.047-13.531-13.516c0-7.453,6.063-13.5,13.531-13.5c7.453,0,13.5,6.047,13.5,13.5   C185.774,375.677,179.727,381.724,172.274,381.724z M288.805,398.505c-7.453,0-13.516-6.047-13.516-13.5   c0-7.469,6.063-13.516,13.516-13.516c7.469,0,13.516,6.047,13.516,13.516C302.321,392.458,296.274,398.505,288.805,398.505z"/> <path d="M73.258,164.661c19,26.594,11.672,60.656-24.078,108.984C2.29,337.005-2.804,395.302,1.008,421.911   c3.797,26.625,62.109,20.281,64.641,2.547c4.297-30.219-22.672-47.359,24.094-145.75c36.734-77.313,7.578-117.859-2.547-128   C77.071,140.583,64.368,155.786,73.258,164.661z"/> <path d="M504.242,251.802c-13.891-30.578-40.297-30.578-23.609,5.563c31.953,59.766-77.843,76.438-72.281,148.719   c1.063,13.922,51.203,18.969,56.984,2.781c6.953-19.469-4.172-26.406,23.641-58.375   C513.523,322.271,518.164,282.38,504.242,251.802z"/> <path d="M372.211,401.567c4.172,41.703-38.766,64.438-38.047,88.609c0.531,17.719,39.094,21.891,44.828,4.688   c14.563-40.313,15.156-77.297,8.344-95.906C381.461,382.927,370.274,382.271,372.211,401.567z"/></svg>SEPIKA</div>
+<div class="label">スタート</div>
+<div class="grow"></div>
+<button id="palette" title="配色を切り替える"></button>
+</header>
+<main></main>
+<footer></footer>
+</div>
+<nav aria-label="比較用の操作">
+<strong>起動画面の比較</strong>
+<div class="tool" id="variants"></div>
+<div class="tool" id="modes"></div>
+<select id="platform" aria-label="環境"><option>Windows版</option><option>Web版</option></select>
+</nav>
+<dialog><h2></h2><p></p><button class="primary" autofocus>戻る</button><small>画面検討用です。実際の物件や保存データにはアクセスしません。</small></dialog>
+<script>
+const $ = (sel) => document.querySelector(sel);
+const icons = {
+ cube:"M3 7L12 2L21 7V17L12 22L3 17Z M3 7L12 12L21 7 M12 12V22",
+plan:"M4 2V22M20 2V22M2 5H22M2 19H22M12 5V19M4 12H20",
+brace:"M3 4H21V20H3Z M3 4L21 20 M3 20L21 4",
+right:"M10 5L17 12L10 19",
+palette:"M12 3C6 3 2.5 7.5 2.5 12.5C2.5 18 7 21 11 21C16 21 12 16 15.5 15.5H18C24 15.5 22 3 12 3Z M7 11H7.6M10 7.5H10.6M15 7.5H15.6M17.5 11H18.1",
+plus:"M12 4V20M4 12H20",
+house:"M4 21V6L14 3V21M14 9L20 11V21M2 21H22M8 9H10M8 13H10M8 17H10M17 14V15",
+ folder:"M2 18V5Q2 4 3 4H9L12 7H20Q21 7 21 8V10M2 19L5 11H23L20 20H3Z",
+ book:"M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20",
+ page:"M5 3H14L19 8V21H5ZM14 3V8H19M8 13H16M8 17H14",
+ clock:"M12 3A9 9 0 1 0 21 12A9 9 0 0 0 12 3M12 7V12L16 14",
+ search:"M19 19L15 15M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10",
+ back:"M3 11A9 9 0 1 1 5 18M3 5V11H9M12 7V12L15 15",
+}
+function icon(id){return '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none" d="'+icons[id]+'"/></svg>'}
+// 画面検討用の略図。青葉事務所のスパンと階高を m で指定。
+const xs=[0,6,15,21],ys=[0,6,12],zs=[0,3.6,7.2,10.8];
+const hot="var(--orange)", dark="var(--bar)", edge="var(--accent)";
+function illustration(view=0,selected=true) {
+ let svg='<svg role="img" aria-label="青葉事務所の架構" class="art" viewBox="0 0 428 338" font-family="Segoe UI,Yu Gothic UI,sans-serif">';
+ function line(a,b,stroke=dark,w=1,dash=''){
+ svg+='<line x1="'+a[0]+'" y1="'+a[1]+'" x2="'+b[0]+'" y2="'+b[1]+'" stroke="'+stroke+'" stroke-width="'+w+'" stroke-dasharray="'+dash+'"/>'}
+ function poly(points,fill,stroke="none",weight=0.7){svg+='<polygon points="'+points.join(' ')+'" fill="'+fill+'" stroke="'+stroke+'" stroke-width="'+weight+'" stroke-linejoin="round"/>'}
+ function label([x,y],str,fill=dark,size=10){svg+='<text x="'+x+'" y="'+(y+size*.34)+'" text-anchor="middle" font-size="'+size+'" font-weight="600" fill="'+fill+'">'+str+'</text>'}
+ function axis([x,y],str){svg+='<circle cx="'+x+'" cy="'+y+'" r="10" fill="var(--paper)" stroke="'+edge+'" stroke-width="1"/>';label([x,y],str)}
+ function tag([x,y],dx,dy,txt){
+ line([x,y],[x+dx,y+dy],'var(--hot)',1.4);
+ svg+='<rect rx="5" x="'+(x+dx-19)+'" y="'+(y+dy-10)+'" width="38" height="20" fill="var(--hot)"/>';
+ label([x+dx,y+dy],txt,'white',12)}
+ if(view===0){
+ const pt=(x,y,z=0)=>[47+11.1*x+7.7*y,209+3.5*x-4.9*y-12.5*z];
+ const corners=(x,y,r,z=0)=>[pt(x-r,y-r,z),pt(x+r,y-r,z),pt(x+r,y+r,z),pt(x-r,y+r,z)];
+ const face=(x,y,z,w,h,d,front,side,top,stroke=dark)=>{
+ const a=pt(x,y,z), b=pt(x+w,y,z), c=pt(x+w,y+h,z), t=pt(x,y,z+d), u=pt(x+w,y,z+d), v=pt(x+w,y+h,z+d), s=pt(x,y+h,z+d);
+ poly([a,b,u,t],front,stroke);poly([b,c,v,u],side,stroke);poly([t,u,v,s],top,stroke);
+ };
+ const beam=(x,y,z,w,h,sel=false)=>{
+ const f=sel?hot:"color-mix(in srgb,var(--accent) 45%,white)",s=sel?"#e27628":edge,t=sel?"#ffcd77":"var(--mint)",stroke=sel?"#a34313":dark;
+ face(x-.11,y-.11,z-.47,w+.22,h+.22,.47,f,s,t,stroke);
+ line(pt(x-.11,y-.11,z-.37),pt(x+w+.11,y-.11,z-.37),stroke,.55);
+ };
+ poly([pt(-1,-1),pt(22,-1),pt(22,13),pt(-1,13)],"var(--mint)");
+ for(let x of xs)line(pt(x,-4),pt(x,14),edge,.65,"4 3");
+ for(let y of ys)line(pt(-1,y),pt(24,y),edge,.65,"4 3");
+ for(let y of ys)for(let x of xs){poly(corners(x,y,.74),"#22484125");face(x-.49,y-.49,0,.98,.98,.36,"#bacbc1","#9cafa6","#eef3f0","#789389")}
+ for(let i=1;i<4;i++){
+ const z=zs[i];
+ for(let j=2;j>=0;j--){
+ const y=ys[j];
+ for(let k=0;k<4;k++){
+ const x=xs[k];
+ face(x-.18,y-.18,z-3.6,.36,.36,3.6,"color-mix(in srgb,var(--accent) 30%,white)",edge,"white");
+ if(j<2)beam(x,y,z,0,6);
+ if(k>0)beam(xs[k-1],y,z,x-xs[k-1],0,selected&&i===1&&j===0&&k===2);
+ }}
+ }
+ xs.forEach((x,i)=>axis(pt(x,-4.45),"X"+(i+1)));
+ ys.forEach((y,i)=>axis(pt(24.3,y),"Y"+(i+1)));
+ if(selected)tag(pt(10.5,0,3.4),-20,29,"G1");
+ }else{
+ const plan=view===1;
+ const horiz=xs,vert=plan?ys:zs;
+ const px=x=>53+x*15.3, py=y=>270-y*(plan?17.8:19.6);
+ for(let [i,x] of horiz.entries()){
+ line([px(x),24],[px(x),309],edge,.8,'6 3 1 3');axis([px(x),313],'X'+(i+1));
+ if(i){let old=px(horiz[i-1]);line([old,27],[px(x),27]);label([(old+px(x))/2,16],((x-horiz[i-1])*1000).toLocaleString("en-US"))}
+ }
+ for(let [j,y] of vert.entries()){
+ line([23,py(y)],[393,py(y)],edge,.8,"6 3 1 3");axis([19,py(y)],plan?'Y'+(j+1):['1F','2F','3F','RF'][j])
+ }
+ for(let x of horiz)line([px(x),py(0)],[px(x),py(vert.at(-1))],edge,plan?4:7)
+ for(let [j,y] of vert.entries()){
+ if(plan||j)line([px(0),py(y)],[px(horiz.at(-1)),py(y)],edge,5);
+ for(let x of horiz){const a=px(x),b=py(y);poly([[a-5,b-5],[a+5,b-5],[a+5,b+5],[a-5,b+5]],dark)}
+ }
+ const gy=py(plan?0:3.6);line([px(6)+5,gy],[px(15)-5,gy],hot,7);tag([px(10.5),gy],0,-24,'G1')
+ }
+ return svg+'</svg>';
+}
+const names=['A　例題と作業','B　物件一覧','C　図から開始'];
+const modes=['初回','履歴あり','復元'];
+const themes=['若葉','藍','胡桃'];
+let variant=0, mode=1, theme=0, view=0, previous=null;
+const projects=[
+ ['青葉事務所　実施設計','S造　地上3階','今日　14:32'],
+ ['東浜物流倉庫','S造　平屋','昨日　17:08'],
+ ['緑ヶ丘共同住宅','RC造　地上5階','12月24日　09:16'],
+ ['小川町事務所　基本設計','S造　地上4階','12月21日　16:21'],
+ ['みなと工場　増築棟','S造　地上2階','12月18日　13:17'],
+ ['北の杜クリニック','RC造　地上2階','12月15日　10:02'],
+ ['白石ビル　予備検討','S造　地上6階','12月10日　15:30']
+];
+const actions=[
+ ['新規作成','plus','階と通り芯から入力','架構・柱のみ・通り芯のみ・空の建物から開始方法を選びます。'],
+ ['物件を開く','folder','OVIKA ファイルを選択','端末の OVIKA ファイル（.ovika）を選んで開きます。'],
+ ['操作ガイド','book','図の操作と入力の手順','立体図では右ドラッグで回転、伏図と軸組図では右ドラッグで移動します。ホイールで拡大・縮小できます。'],
+ ['例題を開く','cube','青葉事務所で操作を体験','青葉事務所の作業用コピーを開きます。\n2階の大梁 G1 を選び、断面を変更して検定比の変化を確認します。'],
+ ['前回の作業を復元','back','','青葉事務所の復元用コピーを開きます。元のファイルは上書きしません。']
+];
+function menu(i){
+ const [name,id,desc]=actions[i];
+ return '<button class="action" data-act="'+i+'"><span class="tile">'+icon(id)+'</span><span>'+name+'<small>'+desc+'</small></span>'+icon('right')+'</button>';
+}
+const begin='<button data-act="3" class="primary">例題を開く'+icon('right')+'</button>';
+function tabs(labels,value,act){return labels.map((v,i)=>'<button data-'+act+'="'+i+'" aria-pressed="'+(i===value)+'">'+v+'</button>').join('')}
+function rows(query=''){
+ const limit=variant===1?7:3;
+ return projects.slice(0,limit).map(([name,type,time],i)=>!name.includes(query)?'':'<button data-item="'+i+'" class="recent">'+icon("page")+'<b>'+name+'</b><small>'+type+'</small><time>'+time+'</time>'+icon('right')+'</button>').join('')||'<p class="empty">該当する物件はありません。</p>';
+}
+function list(web){
+ const tools=variant===1&&mode?'<label class="search row">'+icon('search')+'<input aria-label="物件名で検索" type="search" placeholder="物件名で検索"></label>':mode?'<button data-all>すべて見る'+icon('right')+'</button>':'';
+ const empty='<div class="empty">'+(variant===1?illustration()+'<h2>青葉事務所</h2><p>例題で梁の断面変更と再計算を試せます。</p>'+begin:icon('folder')+'開いた物件がここに並びます。')+'</div>';
+ const firstExample=variant===1&&!mode;
+ const heading=firstExample?'例題で始める':web?'ブラウザ内の物件':'最近使用した物件';
+ return '<section class="panel"><div class="row section">'+icon(firstExample?'cube':'clock')+'<h2>'+heading+'</h2><div class="grow"></div>'+tools+'</div><div class="entries">'+(mode?rows():empty)+'</div></section>';
+}
+function render(){
+ const web=$('#platform').value==='Web版';
+ const main=$('main');
+ main.className='ABC'[variant];
+ const recovery=mode!==2?'':'<div class="recovery">'+icon('back')+'<b>前回の作業を再開しますか？</b><span class="grow">青葉事務所　実施設計　14:32</span><button data-later>あとで</button><button data-act="4" class="recover">'+(web?'再開する':'復元する')+'</button></div>';
+ const hero='<section class="hero panel grid"><div><span class="tag">'+icon('cube')+'例題</span><h1>青葉事務所</h1><p>S造　地上3階　3 × 2 スパン</p><p style="margin-top:12px;color:var(--ink)">梁の断面を変えて、<br>検定比の変化を確認します。</p>'+begin+'</div>'+illustration()+'</section>';
+ const back=previous===null?'':'<button data-return style="justify-content:flex-start;padding:7px">'+icon('back')+'スタートに戻る</button>';
+ const side='<aside>'+back+[0,1,3,2].map(menu).join('')+(mode?'<div class="mini"><b>前回の物件</b>'+illustration(0,false)+'<button data-item="0">青葉事務所　実施設計を開く'+icon('right')+'</button></div>':'')+'</aside>';
+ const stage='<section class="canvas grid"><div class="tabs">'+tabs([icon("cube")+'立体図',icon("plan")+'2階伏図',icon("brace")+'Y1 軸組図'],view,"view")+'</div>'+illustration(view)+'<div class="legend row"><span class="tag">例題</span><div class="grow"><h2>青葉事務所</h2><small>S造　地上3階　／　2階の大梁 G1 を表示中</small></div>'+begin+'</div></section>';
+ main.innerHTML=recovery+[
+ '<div class="start">'+hero+'<div class="actions">'+[0,1,2].map(menu).join('')+'</div></div>'+list(web),
+ side+list(web),
+ '<aside><h2>物件</h2>'+[0,1,2].map(menu).join('')+list(web)+'</aside>'+stage
+ ][variant];
+ $('#palette').innerHTML=icon('palette')+'配色　'+themes[theme];
+ document.body.className=themes[theme];
+ $('footer').innerHTML='<span>'+icon('house')+(web?'Web版　このブラウザに自動保存':'Windows版　物件ファイルは端末に保存')+'</span><div class="grow"></div><span><kbd>Tab</kbd> 選択</span><span><kbd>Enter</kbd> 決定</span><span><kbd>F1</kbd> 操作ガイド</span>';
+ $('#variants').innerHTML=tabs(names,variant,'variant');
+ $('#modes').innerHTML=tabs(modes,mode,'mode');
+ if($('.search input'))$('.search input').oninput=e=>$('.entries').innerHTML=rows(e.target.value.trim());
+}
+function show(name,desc){
+ $('dialog h2').textContent=name;
+ $('dialog p').textContent=desc;
+ $('dialog').showModal();
+}
+document.addEventListener('click',e=>{
+ const button=e.target.closest('button');if(!button)return;
+ const d=button.dataset;
+ if(button.closest('dialog'))return $('dialog').close();
+ if(d.act!==undefined){
+ const a=actions[d.act];
+ if(d.act==='4'&&$('#platform').value==='Web版')return show('前回の作業を再開','このブラウザに自動保存された物件を開きます。');
+ return show(a[0],a[3]);
+ }
+ if(d.item!==undefined)return show(projects[d.item][0],projects[d.item][1]+'\n保存した図の配置で作業を再開します。');
+ if(button.id==='palette')theme=(theme+1)%themes.length;
+ else if(d.variant!==undefined){variant=Number(d.variant);previous=null}
+ else if(d.mode!==undefined)mode=Number(d.mode);
+ else if(d.view!==undefined)view=Number(d.view);
+ else if(d.later!==undefined)mode=1;
+ else if(d.all!==undefined){previous=variant;variant=1}
+ else if(d.return!==undefined){variant=previous;previous=null}
+ else return;
+ render();
+ if(d.view!==undefined)$('[data-view="'+view+'"]').focus({preventScroll:true});
+ if(d.variant!==undefined)$('[data-variant="'+variant+'"]').focus({preventScroll:true});
+ if(d.mode!==undefined)$('[data-mode="'+mode+'"]').focus({preventScroll:true});
+});
+document.addEventListener('keydown',e=>{
+ if(e.key==='F1'&&!$('dialog').open){e.preventDefault();show(actions[2][0],actions[2][3])}
+});
+$('#platform').onchange=render;
+render();
+</script>
+</html>
