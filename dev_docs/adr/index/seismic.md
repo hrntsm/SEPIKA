@@ -2,7 +2,9 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
-| [0361](../0361-holding-adoption.md) | 保有水平耐力の採用保留15種類。崩壊形、確認耐力、部材種別、RC柱の保証設計と二軸照査の方針 | — |
+| [0364](../0364-rc-wall-failure-prevention.md) | RC耐力壁のせん断破壊と曲げ圧縮破壊の自動照査、個別確認を残す条件 | — |
+| [0363](../0363-wall-side-column-interaction.md) | 耐震壁の面内と側柱の面外の照査、同時作用の取扱い | — |
+| [0361](../0361-holding-adoption.md) | 保有水平耐力の採用条件。崩壊形、確認耐力、部材種別、RC柱の保証設計と二軸照査。引張履歴、側柱の同時作用、RC耐力壁の破壊防止に関する一律の制限を除く | [0362](../0362-rc-column-tension-review.md)、[0363](../0363-wall-side-column-interaction.md)、[0364](../0364-rc-wall-failure-prevention.md) |
 | [0354](../0354-noncollapsed-steel-assumptions.md) | 非崩壊S造階の未指定条件の仮定と警告、設計用Dsの採用 | — |
 | [0353](../0353-steel-story-ds-range.md) | 非崩壊S造階の柱梁群・筋かい群とDsの成立範囲、初回値と選定値の区別 | — |
 | [0352](../0352-separate-story-ds.md) | 下階のRC壁のせん断終局点を延ばす試算と元架構の評価の分離 | — |
