@@ -32,7 +32,7 @@ pub(super) enum Block {
 
 pub(super) struct HingeHistory {
     pub title: String,
-    pub parent: String,
+    pub parents: Vec<String>,
     pub prefix: String,
     pub rows: Vec<HingeRow>,
 }

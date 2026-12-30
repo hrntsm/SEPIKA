@@ -98,12 +98,16 @@ pub(super) fn page(
                     for column in HINGE_COLUMNS {
                         write!(out, r#"<th scope="col">{column}</th>"#).unwrap();
                     }
-                    writeln!(
-                        out,
-                        r##"<th scope="col"><a href="#{}">評価点へ</a></th></tr></thead><tbody>"##,
-                        h.parent
-                    )
-                    .unwrap();
+                    out.push_str(r#"<th scope="col">評価点へ"#);
+                    for id in &h.parents {
+                        write!(
+                            out,
+                            r##"<a href="#{id}">{}</a>"##,
+                            escape(index.locations[id.as_str()].label)
+                        )
+                        .unwrap();
+                    }
+                    out.push_str("</th></tr></thead><tbody>\n");
                     for row in &h.rows {
                         write!(out, r#"<tr id="{}">"#, row.id).unwrap();
                         for cell in &row.cells {

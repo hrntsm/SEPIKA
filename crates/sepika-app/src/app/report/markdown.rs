@@ -42,14 +42,17 @@ pub(super) fn render(c: &Chapter, index: &Index<'_>) -> String {
             }
             Block::Note(s) => writeln!(md, "{}\n", text(s)).unwrap(),
             Block::HingeHistory(h) => {
-                writeln!(
-                    md,
-                    "## {}\n\n[評価点へ](../{}#{})\n",
-                    text(&h.title),
-                    c.html,
-                    h.parent
-                )
-                .unwrap();
+                writeln!(md, "## {}\n", text(&h.title)).unwrap();
+                for id in &h.parents {
+                    writeln!(
+                        md,
+                        "- [評価点へ　{}](../{}#{id})",
+                        text(index.locations[id.as_str()].label),
+                        c.html
+                    )
+                    .unwrap();
+                }
+                md.push('\n');
                 writeln!(
                     md,
                     "|{}|参照|\n|{}",

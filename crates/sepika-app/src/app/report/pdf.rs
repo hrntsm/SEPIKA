@@ -104,7 +104,7 @@ pub(super) fn print_document<'a>(
                             .map(|r| Row {
                                 cells: &r.cells,
                                 target: Some(&r.id),
-                                related: vec![reference(&h.parent)],
+                                related: h.parents.iter().map(|id| reference(id)).collect(),
                                 ..Default::default()
                             })
                             .collect(),
@@ -216,9 +216,14 @@ impl<'a> Pages<'a> {
             }
         };
         let mut locations = BTreeMap::new();
+        let mut histories = std::collections::HashSet::new();
         for (&id, loc) in &index.locations {
             locations.insert(id, [locate(layout.row_page(id)?)]);
-            if let Some(h) = &loc.earlier_hinges {
+            if let Some(h) = loc
+                .earlier_hinges
+                .as_ref()
+                .filter(|h| histories.insert(h.prefix))
+            {
                 for row in h.rows {
                     locations.insert(&row.id, [locate(layout.row_page(&row.id)?)]);
                 }

@@ -1051,6 +1051,63 @@ fn assert_holding_drawings(app: &App, record: &calculation_records::HoldingRecor
     assert_eq!(samples[3]["join"], false);
     assert_eq!(samples[1]["marked"], false);
     assert_eq!(samples[6]["marked"], true);
+    let mut shared = saved.clone();
+    let e = shared.details.evaluation.as_mut().unwrap();
+    e.capacity.run_id.clone_from(&e.ds.run_id);
+    e.capacity.step = e.ds.step;
+    e.history.as_mut().unwrap().series.truncate(1);
+    report.holding[0].record = Some(&shared);
+    let files = report.files().unwrap();
+    let refs: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
+    let html = &files["html/12_保有水平耐力.html"];
+    assert_eq!(html.matches(r#"<tr id="h0-both-0">"#).count(), 1);
+    assert_eq!(html.matches(r##"href="#h0-both-""##).count(), 2);
+    assert_eq!(
+        files["markdown/12_保有水平耐力.md"]
+            .matches("#h0-both-0)")
+            .count(),
+        1
+    );
+    let (chapters, _) = report.chapters().unwrap();
+    let print = report.print_document(&chapters).unwrap();
+    let shared_row = print
+        .chapters
+        .iter()
+        .flat_map(|c| &c.blocks)
+        .find_map(|b| match b {
+            sepika_pdf::Block::Table { rows, .. } => {
+                rows.iter().find(|r| r.target == Some("h0-both-0"))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(shared_row.related.len(), 2);
+    for field in ["ds", "capacity"] {
+        let parent = format!("{field}-{}", shared.evidence_id);
+        let loc = &refs["locations"][&parent];
+        assert_eq!(loc["earlier_hinges"]["prefix"], "h0-both-");
+        assert_eq!(
+            loc["pointer"],
+            format!("/0/record/details/evaluation/{field}")
+        );
+        assert!(shared_row.related.iter().any(|r| r.id == parent));
+    }
+    let mut changed = shared.clone();
+    changed
+        .details
+        .evaluation
+        .as_mut()
+        .unwrap()
+        .capacity
+        .earlier_hinges
+        .as_mut()
+        .unwrap()[0]
+        .ductility = 2.4375_f64.next_up();
+    report.holding[0].record = Some(&changed);
+    let files = report.files().unwrap();
+    let html = &files["html/12_保有水平耐力.html"];
+    assert!(html.contains("h0-ds-0") && html.contains("h0-capacity-0"));
+    assert!(!html.contains("h0-both-"));
     let mut old = record.clone();
     old.details.evaluation.as_mut().unwrap().history = None;
     report.holding[0].record = Some(&old);
@@ -1566,8 +1623,8 @@ fn 全章と図面が同じ版の計算記録を参照し根拠を逆引きで�
     let files = report.files().unwrap();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["report_id"], report.id);
-    assert_eq!(manifest["schema_version"], 13);
-    assert!(files["index.html"].contains("形式版 13"));
+    assert_eq!(manifest["schema_version"], 14);
+    assert!(files["index.html"].contains("形式版 14"));
     assert!(files["index.html"].contains(&report.id));
     assert_eq!(
         files["data/checks.json"],
@@ -1631,7 +1688,9 @@ fn 全章と図面が同じ版の計算記録を参照し根拠を逆引きで�
                 assert!(loc["figures"].as_array().unwrap().iter().any(|p| p == path));
                 assert!(svg.contains(&format!(
                     r#"href="../../{}#{id}" target="_parent""#,
-                    loc["html"].as_str().unwrap()
+                    manifest["chapters"][loc["chapter"].as_u64().unwrap() as usize]["html"]
+                        .as_str()
+                        .unwrap()
                 )));
             }
         }
@@ -1646,6 +1705,7 @@ fn 検定成分から算出方法と共通の材料をたどり材料から逆�
     let files = report.files().unwrap();
     let index: Value = serde_json::from_str(&files["data/references.json"]).unwrap();
     assert_eq!(index["report_id"], report.id);
+    let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     let loc = &index["locations"];
     let p = &report.checks.positions[0];
     let c = p
@@ -1690,7 +1750,9 @@ fn 検定成分から算出方法と共通の材料をたどり材料から逆�
         id.starts_with("section-current-")
             || id.starts_with("use-current-")
             || id == "requirement-C03"
-            || (id.starts_with("detail-C02-") && loc[id]["data"] == "data/coverage.json")
+            || (id.starts_with("detail-C02-")
+                && manifest["chapters"][loc[id]["chapter"].as_u64().unwrap() as usize]["data"]
+                    == "data/coverage.json")
     }));
     assert!(current
         .as_array()
@@ -1731,10 +1793,12 @@ fn 全章と抜粋でリンクと根拠索引の掲載先が同梱ファイル�
             .as_object()
             .unwrap()
         {
-            let page = &files[dest["html"].as_str().unwrap()];
+            let chapter =
+                &data["manifest.json"]["chapters"][dest["chapter"].as_u64().unwrap() as usize];
+            let page = &files[chapter["html"].as_str().unwrap()];
             assert_eq!(page.matches(&format!(" id=\"{id}\"")).count(), 1);
-            assert!(files.contains_key(dest["markdown"].as_str().unwrap()));
-            let target = &data[dest["data"].as_str().unwrap()];
+            assert!(files.contains_key(chapter["markdown"].as_str().unwrap()));
+            let target = &data[chapter["data"].as_str().unwrap()];
             let ptr = dest["pointer"].as_str().unwrap();
             assert!(target.pointer(ptr).is_some(), "{id} {ptr}");
         }

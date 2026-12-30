@@ -102,7 +102,7 @@ dd ul,td ul {margin:0}
 .figure object {display:block;width:100%;height:auto;min-width:850px}
 .figure .scroll {margin-top:.7rem}
 .history td {white-space:nowrap;text-align:right;min-width:4rem}
-.history td:last-child a {display:block}
+.history td:last-child a,.history th a {display:block}
 @media screen {
 .history {max-height:65vh}
 .history th {position:sticky;top:0}

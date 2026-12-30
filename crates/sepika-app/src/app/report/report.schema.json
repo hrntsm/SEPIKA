@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SEPIKA 電子計算書の抜粋（第13版）",
+  "title": "SEPIKA 電子計算書の抜粋（第14版）",
   "description": "ルートは manifest.json。data/ 内の各 JSON は拡張子を除いたファイル名の $defs を参照。",
   "type": "object",
   "required": ["entry", "report_info", "figures", "references", "schema_version", "options", "catalog_version", "report_id", "revision", "generated_unix_ms", "timezone", "program", "version", "input", "scope", "chapters", "files", "gaps"],
   "properties": {
-    "schema_version": {"const": 13},
+    "schema_version": {"const": 14},
     "report_info": {"const":"data/report_info.json"},
     "pages": {"const":"data/pages.json"},
     "figures": {"const":"data/figures.json"},
@@ -92,12 +92,14 @@
     "references": {
       "type":"object","required":["report_id","locations"],
       "properties":{"locations":{"type":"object","additionalProperties":{
-        "type":"object","required":["label","html","markdown","data","pointer","related","backlinks","figures"],
+        "type":"object","required":["label","chapter","pointer"],
+        "description":"related、backlinks、figures の省略時は空配列。",
         "properties":{
+          "chapter":{"type":"integer","minimum":0,"description":"manifest.json の chapters の添字。先頭は 0。"},
           "pointer":{"type":"string","pattern":"^/"},
           "earlier_hinges":{
             "type":"object","required":["prefix","count","backlink_start"],
-            "description":"評価点の過去のヒンジ事象。0 始まりの i を prefix に続けた行 ID は、評価点の pointer に /earlier_hinges/i を続けた記録を指す。逆引きでは backlink_start の位置に全行を順に挿入する。",
+            "description":"評価点の過去のヒンジ事象。同じ prefix の評価点は掲載表を共有する。0 始まりの i を prefix に続けた行 ID は、各評価点の pointer に /earlier_hinges/i を続けた記録を指す。逆引きでは backlink_start の位置に全行を順に挿入する。",
             "properties":{
               "prefix":{"type":"string","minLength":1},
               "count":{"type":"integer","minimum":1},

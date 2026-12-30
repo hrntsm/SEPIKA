@@ -104,7 +104,7 @@ fn draw_stories(
             }
             let item = &items[i];
             if let Some((id, index)) = item.target.as_ref().zip(links) {
-                link(out, id, index);
+                link(out, id, index, "");
             }
             writeln!(
                 out,
@@ -304,7 +304,7 @@ pub(super) fn draw(out: &mut String, plot: &Plot, items: &[Item], links: Option<
         let outside = drift && xy[0] > hi[0];
         let [x, y] = project(if outside { [hi[0], xy[1]] } else { xy });
         if let Some((id, index)) = item.target.as_ref().zip(links) {
-            link(out, id, index);
+            link(out, id, index, "");
         }
         let color = paint(item.ink).0;
         if forces {

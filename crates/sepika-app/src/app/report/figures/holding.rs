@@ -19,6 +19,10 @@ impl From<&PointRecord> for Evaluation {
 }
 
 impl HoldingRecord {
+    pub(in crate::app::report) fn trace_id(&self, run: usize, step_index: usize) -> String {
+        format!("t{:?}{:?}-{run}-{step_index}", self.direction, self.sign)
+    }
+
     fn required_shear(&self, layer: usize, name: &str) -> Option<RequiredShear> {
         let e = self.details.evaluation.as_ref()?;
         let qun_n = match e.layers.iter().find(|l| l.layer == layer) {
@@ -162,7 +166,7 @@ impl HoldingRecord {
                         !marks.is_empty(),
                         Ink::Story(layer),
                         (format!("{name} step {}", s.step), detail),
-                        &format!("trace-{}-{i}-{k}", self.evidence_id),
+                        &self.trace_id(i, k),
                     );
                     previous = xy.and_then(|_| s.step.checked_add(1));
                 }
@@ -277,7 +281,7 @@ impl HoldingRecord {
                         marked,
                         if marked { Ink::Brace } else { Ink::Positive },
                         (format!("step {} {marks}", s.step), detail),
-                        &format!("trace-{}-{i}-{k}", self.evidence_id),
+                        &self.trace_id(i, k),
                     );
                     previous = xy.and_then(|_| s.step.checked_add(1));
                 }

@@ -212,11 +212,13 @@ def check_coverage(rows, locations, figures, options):
 
 
 def expand_histories(locations, data, files):
+    tables = {}
     for parent, ref in list(locations.items()):
         if not re.fullmatch(r"/\d+/record/details/evaluation/(ds|capacity)", ref["pointer"]):
             continue
         _, i, _, _, _, field = ref["pointer"].split("/")
-        events = data[ref["data"]][int(i)]["record"]["details"]["evaluation"][field]["earlier_hinges"]
+        point = data[ref["data"]][int(i)]["record"]["details"]["evaluation"][field]
+        events = point["earlier_hinges"]
         history = ref.get("earlier_hinges")
         if not events:
             assert history is None, parent
@@ -227,15 +229,19 @@ def expand_histories(locations, data, files):
         assert f'href="#{prefix}"' in chapter, parent
         start = chapter.index(f'<section class="block" id="{prefix}">')
         assert f'href="#{parent}"' in chapter[start:chapter.index("<tbody>", start)], parent
-        ids = []
-        for j in range(len(events)):
-            key = prefix + str(j)
-            assert key not in locations, key
-            ids.append(key)
-            locations[key] = {
-                "html": ref["html"], "markdown": ref["markdown"], "data": ref["data"],
-                "pointer": f'{ref["pointer"]}/earlier_hinges/{j}',
-            }
+        ids = [prefix + str(j) for j in range(len(events))]
+        identity = (ref["chapter"], i, point["run_id"], point["step"], json.dumps(events))
+        if prefix in tables:
+            other, stored = tables[prefix]
+            assert other != field and point["run_id"] and stored == identity, parent
+        else:
+            tables[prefix] = field, identity
+            for j, key in enumerate(ids):
+                assert key not in locations, key
+                locations[key] = {
+                    "html": ref["html"], "markdown": ref["markdown"], "data": ref["data"],
+                    "pointer": f'{ref["pointer"]}/earlier_hinges/{j}',
+                }
         pos = history["backlink_start"]
         assert 0 <= pos <= len(ref["backlinks"]), parent
         ref["backlinks"][pos:pos] = ids
@@ -253,6 +259,11 @@ def verify(archive):
     assert manifest["schema_version"] == schema["properties"]["schema_version"]["const"]
     assert sorted(manifest["files"]) == sorted(archive.namelist())
     refs = data[manifest["references"]]
+    for ref in refs["locations"].values():
+        assert 0 <= ref["chapter"] < len(manifest["chapters"])
+        ref.update(manifest["chapters"][ref["chapter"]])
+        for name in ("figures", "related", "backlinks"):
+            ref.setdefault(name, [])
     expand_histories(refs["locations"], data, files)
     assert manifest["report_id"] == refs["report_id"] == data[manifest["figures"]]["report_id"]
     pages = data.get(manifest.get("pages"))
@@ -357,7 +368,9 @@ def verify(archive):
         assert f'<object type="image/svg+xml" data="../{fig["file"]}"' in inline, key
         assert "<svg " not in inline, key
         source = files[fig["file"]]
-        svg = compact(plain(source))
+        classes = set(re.findall(r'\.c(\d+)\{', source))
+        assert set(re.findall(r'class="c(\d+)"', source)) == classes, key
+        svg = compact(plain(re.sub(r"<style>.*?</style>", "", source, flags=re.S)))
         md = files[chapter.replace("html/", "markdown/").replace(".html", ".md")]
         block = md.split(f'](../{fig["file"]})', 1)[1].split("\n- [", 1)[0]
         if pages:
