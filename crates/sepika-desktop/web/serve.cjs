@@ -34,3 +34,5 @@ server.listen(Number(process.env.SEPIKA_PORT || 48737), "127.0.0.1", () => {
       url + "\nCtrl+C で終了",
   );
 });
+
+module.exports = server;
