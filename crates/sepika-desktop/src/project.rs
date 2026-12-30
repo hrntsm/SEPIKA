@@ -19,6 +19,7 @@ pub struct Member {
     pub element: Option<usize>,
     pub support: Option<SupportMemberId>,
     pub slab: Option<SlabId>,
+    pub slab_depth_mm: Option<f64>,
     pub wall: Option<WallPlateId>,
     pub edge: Option<usize>,
 }
@@ -66,6 +67,7 @@ pub struct Output {
 }
 
 pub struct Project {
+    pub solids: std::cell::OnceCell<std::sync::Arc<crate::scene::solid::Geometry>>,
     pub output: Output,
     pub path: Option<PathBuf>,
     pub title: String,
@@ -190,6 +192,7 @@ impl Project {
             warnings: vec![],
             review: None,
             topology: Default::default(),
+            solids: Default::default(),
             profiles: Default::default(),
             edges: vec![],
             walls: vec![],
@@ -303,6 +306,7 @@ impl Project {
                 actual,
                 element: Some(i),
                 slab: None,
+                slab_depth_mm: None,
                 wall: None,
                 support: Some(SupportMemberId::Primary(e.id)),
                 edge: None,
@@ -363,6 +367,7 @@ impl Project {
                 actual,
                 element: None,
                 slab: None,
+                slab_depth_mm: None,
                 wall: None,
                 support: Some(SupportMemberId::Secondary(m.id)),
                 edge: None,
@@ -373,7 +378,7 @@ impl Project {
                          points: Option<Vec<Coord>>,
                          section,
                          story: Option<StoryId>,
-                         slab,
+                         slab: Option<(SlabId, Option<f64>)>,
                          wall| {
             if let Some(reference) = points.filter(|p| p.len() >= 3) {
                 members.push(Member {
@@ -385,7 +390,8 @@ impl Project {
                     reference,
                     element: None,
                     support: None,
-                    slab,
+                    slab: slab.map(|v| v.0),
+                    slab_depth_mm: slab.and_then(|v| v.1),
                     wall,
                     edge: None,
                 });
@@ -394,16 +400,19 @@ impl Project {
             }
         };
         for slab in &model.slabs {
+            let resolved = model.resolved_slab_placement(slab.id).ok();
+            let thickness = resolved.as_ref().map(|v| v.thickness_mm);
             plate(
                 format!("S{}", slab.id.0),
                 "床板",
-                slab.surface_coords(model)
+                resolved
+                    .map(|v| v.top_boundary)
                     .or_else(|| slab.boundary_coords(model)),
                 slab.plate.section,
                 slab.reference_story
                     .or_else(|| slab_stories.get(&slab.id).copied())
                     .or_else(|| boundary_story(&slab.boundary_nodes(model)?)),
-                Some(slab.id),
+                Some((slab.id, thickness)),
                 None,
             );
         }
@@ -464,6 +473,7 @@ impl Project {
                 element: None,
                 support: None,
                 slab: None,
+                slab_depth_mm: None,
                 wall: None,
                 edge: Some(index),
             });
@@ -497,6 +507,7 @@ impl Project {
         self.walls = walls;
         self.topology = topology;
         self.analysis_stop = stop;
+        self.solids.take();
         self.members = members;
         self.axes = axes;
         self.warnings = warnings;

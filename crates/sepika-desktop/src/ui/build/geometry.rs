@@ -26,7 +26,7 @@ pub(super) fn pick_at(
         return Ok(Some(Pick::Toggle(snap.node_id()?)));
     }
     let number = if matches!(op, "parallel" | "perp") {
-        let hits = crate::pick::point(&sheet.shapes, pos, false);
+        let hits = sheet.pick(pos, None, false);
         let i = hits
             .first()
             .ok_or_else(|| anyhow!("基準材、対象材の順で指定してください"))?;

@@ -1814,7 +1814,8 @@ impl Shell {
         }
         if t.line() {
             if let Some(side) = self.editor.face_side {
-                let id = pick::point(&sheet.shapes, pos, false)
+                let id = sheet
+                    .pick(pos, None, false)
                     .first()
                     .copied()
                     .ok_or_else(|| anyhow!("基準になる線材を指定してください"))?;

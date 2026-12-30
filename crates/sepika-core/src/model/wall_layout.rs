@@ -75,6 +75,14 @@ pub struct WallDiagram {
 }
 
 impl WallDiagram {
+    /// 開口を除く壁体の矩形ごとに、偏心反映後の壁心面の四隅 [mm] を返す。
+    pub fn material_faces_mm(&self) -> impl Iterator<Item = [Point; 4]> + '_ {
+        self.parts
+            .iter()
+            .flat_map(|p| &p.cells_mm)
+            .map(|&r| self.rectangle(r))
+    }
+
     /// 外周との連続した取付区間。柱は下端、梁は始端柱を原点とする（mm）。
     pub fn contacts_mm(&self, part: &WallPart, side: usize) -> Vec<[f64; 2]> {
         if !part.connected.get(side).copied().unwrap_or(false) {

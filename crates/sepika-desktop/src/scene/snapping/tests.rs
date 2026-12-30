@@ -157,3 +157,27 @@ fn 中点から垂線の足へ引いた大梁は両端を既存大梁に取り�
     assert_eq!(model.nodes.len(), before + 2);
     assert_eq!(model.frame_connections.len(), 2);
 }
+
+#[test]
+fn 透視でも作業平面と奥行きの異なる材軸上の点を復元する() {
+    let mut s = State::default();
+    let plan = sheet(&s, View::Plan).map([2100., 4100., 0.]);
+    let c = &mut s.cameras[View::Orbit as usize];
+    c.perspective = true;
+    c.drag(View::Orbit, [36., 18.], false, false, [0.; 2]);
+    c.scale_at([40., -20.], 0.2);
+    let sh = sheet(&s, View::Orbit);
+    assert_eq!(sheet(&s, View::Plan).map([2100., 4100., 0.]), plan);
+    s.cad.mode = Mode::Free;
+    let q = cad::active(&s, View::Orbit)
+        .unwrap()
+        .1
+        .point([2345., 4521.]);
+    assert!(dist(sh.drawing_point(&s, sh.map(q), None).unwrap().0.mm, q) < 0.01);
+    s.cad.restrict = false;
+    s.cad.mode = Mode::Axis;
+    let q = [6000., 12000., 7200.];
+    let p = [7600., 12000., 7200.];
+    assert!((sh.projection.weight(q) - sh.projection.weight(p)).abs() > 0.001);
+    assert!(dist(sh.drawing_point(&s, sh.map(p), None).unwrap().0.mm, p) < 0.02);
+}

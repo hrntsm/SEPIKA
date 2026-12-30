@@ -3,7 +3,7 @@ use crate::{
     project::{Coord, Member},
     state::*,
 };
-use sepika_app::section_view::{section_inner_outline, section_outline};
+
 pub type Point = [f32; 2];
 pub const ORANGE: u32 = 0xd65b20;
 pub const INTERMEDIATE: u32 = 0x008171;
@@ -70,7 +70,9 @@ fn project_point([x, y]: Point, [a, b]: Point, [c, d]: Point) -> Option<(f32, f3
 
 mod prepared;
 pub(crate) mod results;
+mod selection;
 mod snapping;
+pub mod solid;
 
 pub struct Note {
     pub splice: bool,
@@ -82,6 +84,7 @@ pub struct Note {
 
 #[derive(PartialEq)]
 pub struct Key {
+    pub moving: bool,
     view: View,
     rect: Rect,
     camera: Camera,
@@ -92,13 +95,21 @@ pub struct Key {
     checks: Option<(bool, bool)>,
     constraints: bool,
     supports: bool,
-    style: (usize, Layer, bool, bool, bool, u32),
+    style: (usize, Layer, bool, bool, MemberStyle, u32),
 }
 impl Key {
+    fn solid(&self) -> bool {
+        self.view == View::Orbit
+            && self.style.4 == MemberStyle::Solid
+            && self.plot.is_none()
+            && self.checks.is_none()
+            && matches!(self.style.1, Layer::Building | Layer::Overlay)
+    }
     pub fn new(s: &State, view: View, rect: Rect, beam: u32) -> Self {
         Self {
             view,
             rect,
+            moving: false,
             camera: s.cameras[view as usize],
             checks: s.ratios().map(|_| (s.short_checks, s.plot_values)),
             level: if view == View::Plan { s.level } else { 0 },
@@ -119,13 +130,23 @@ impl Key {
                 s.view_layer(),
                 s.labels,
                 s.dimensions,
-                s.profiles,
+                s.styles[view as usize],
                 beam,
             ),
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceHighlight {
+    Hover,
+    Selected,
+}
+
 pub struct Sheet {
+    pub solid: Option<std::sync::Arc<solid::Geometry>>,
+    #[cfg(windows)]
+    pub gpu: crate::gpu::SheetCache,
+    pub face_highlights: Vec<(usize, FaceHighlight)>,
     targets: snapping::Targets,
     pub key: Key,
     pub rect: Rect,
@@ -134,7 +155,9 @@ pub struct Sheet {
     pub values: Vec<(Point, String, u32)>,
     pub legend: String,
     pub shapes: Vec<Shape>,
-    base: usize,
+    unresolved: Vec<Shape>,
+    pub base: usize,
+    pub background: usize,
     base_notes: usize,
     projection: Projection,
     pub sites: Vec<crate::editing::Snap>,
@@ -145,7 +168,9 @@ struct Projection {
     horizontal: Coord,
     vertical: Coord,
     depth: Coord,
-    center: [f64; 2],
+    center: Coord,
+    radius_mm: f64,
+    perspective: f64,
     scale: f64,
     screen: Point,
 }
@@ -176,25 +201,36 @@ impl Projection {
                 (right, down, depth)
             }
         };
-        let mut min = [f64::INFINITY; 2];
-        let mut max = [f64::NEG_INFINITY; 2];
-        for p in drawing_bounds(s).chain(
-            s.project
-                .members
-                .iter()
-                .flat_map(|m| m.actual.iter().copied()),
-        ) {
-            for (i, v) in [dot(p, horizontal), dot(p, vertical)]
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        let include = |p| {
+            for (i, v) in [dot(p, horizontal), dot(p, vertical), dot(p, depth)]
                 .into_iter()
                 .enumerate()
             {
                 min[i] = min[i].min(v);
                 max[i] = max[i].max(v);
             }
+        };
+        if key.solid() && !solid::geometry(&s.project).bounds.is_empty() {
+            solid::geometry(&s.project)
+                .bounds
+                .iter()
+                .copied()
+                .for_each(include);
+        } else {
+            drawing_bounds(s)
+                .chain(
+                    s.project
+                        .members
+                        .iter()
+                        .flat_map(|m| m.actual.iter().copied()),
+                )
+                .for_each(include);
         }
         if !min[0].is_finite() {
-            min = [0.; 2];
-            max = [1.; 2];
+            min = [0.; 3];
+            max = [1.; 3];
         }
         let r = key.rect;
         let margin = if key.checks.is_some() {
@@ -209,12 +245,26 @@ impl Projection {
         } else {
             10.
         };
-        let scale = (((r.w - margin).max(20.) as f64 / (max[0] - min[0]).max(1.))
-            .min((r.h - margin - header).max(20.) as f64 / (max[1] - min[1]).max(1.)))
+        let perspective = if key.view == View::Orbit && c.perspective {
+            0.4
+        } else {
+            0.
+        };
+        let radius_mm = (0.5
+            * (max[0] - min[0])
+                .hypot(max[1] - min[1])
+                .hypot(max[2] - min[2]))
+        .max(1.);
+        let fit = 1. - perspective * (max[2] - min[2]) * 0.5 / radius_mm;
+        let scale = fit
+            * (((r.w - margin).max(20.) as f64 / (max[0] - min[0]).max(1.))
+                .min((r.h - margin - header).max(20.) as f64 / (max[1] - min[1]).max(1.)))
             * c.zoom() as f64;
         let center = std::array::from_fn(|i| (min[i] + max[i]) * 0.5);
         let screen = std::array::from_fn(|i| r.center()[i] + c.pan[i]);
         Self {
+            radius_mm,
+            perspective,
             horizontal,
             vertical,
             depth,
@@ -223,11 +273,14 @@ impl Projection {
             screen,
         }
     }
+    fn weight(&self, p: Coord) -> f64 {
+        (1. - self.perspective * (dot(p, self.depth) - self.center[2]) / self.radius_mm).max(0.05)
+    }
     fn map(&self, p: Coord) -> Point {
         std::array::from_fn(|i| {
             self.screen[i]
-                + ((dot(p, [self.horizontal, self.vertical][i]) - self.center[i]) * self.scale)
-                    as f32
+                + ((dot(p, [self.horizontal, self.vertical][i]) - self.center[i]) * self.scale
+                    / self.weight(p)) as f32
         })
     }
 }
@@ -287,6 +340,10 @@ impl Sheet {
         let view = key.view;
         let proj = Projection::new(s, &key);
         let mut sheet = Self {
+            solid: key.solid().then(|| solid::geometry(&s.project).clone()),
+            #[cfg(windows)]
+            gpu: Default::default(),
+            face_highlights: vec![],
             targets: Default::default(),
             key,
             rect,
@@ -295,7 +352,9 @@ impl Sheet {
             values: Vec::new(),
             legend: String::new(),
             shapes: vec![],
+            unresolved: vec![],
             base: 0,
+            background: 0,
             base_notes: 0,
             projection: proj,
             sites: vec![],
@@ -322,6 +381,11 @@ impl Sheet {
             }
         }
 
+        sheet.background = sheet.lines.len();
+        if sheet.key.moving && sheet.solid.as_ref().is_some_and(|g| !g.incomplete) {
+            sheet.base = sheet.background;
+            return sheet;
+        }
         let other_plan;
         let frame = match view {
             View::Plan if sheet.key.level != s.level => {
@@ -427,7 +491,9 @@ impl Sheet {
                 sheet.stroke(shape, 0x91aaa8, -0.8);
                 continue;
             }
-            sheet.stroke(shape, color, 0.);
+            if !sheet.has_faces(shape.id) {
+                sheet.stroke(shape, color, 0.);
+            }
             if let Some(index) = m.edge {
                 let edge = &s.project.edges[index];
                 let slab = &s.project.model().edge_slabs[index];
@@ -509,8 +575,8 @@ impl Sheet {
                     }
                 }
             }
-            if s.profiles && s.view_layer() != Layer::Input {
-                sheet.profile(s, m, &proj, color)
+            if sheet.key.style.4 == MemberStyle::Outline && s.view_layer() != Layer::Input {
+                sheet.profile(s, shape.id, color)
             }
             if s.view_layer() != Layer::Input
                 && let Some(sepika_app::model::SupportMemberId::Primary(id)) = m.support
@@ -524,8 +590,7 @@ impl Sheet {
                 if dl > 1. {
                     let (dx, dy) = ((r - u) / dl, (t - v) / dl);
                     for &x in xs {
-                        let f = (x / len) as f32;
-                        let (px, py) = (u + (r - u) * f, v + (t - v) * f);
+                        let [px, py] = proj.map(sepika_app::geometry::vec3::lerp(a, b, x / len));
                         for step in [-2.2, 2.2] {
                             let (cx, cy) = (px + step * dx, py + step * dy);
                             sheet.line(
@@ -609,6 +674,13 @@ impl Sheet {
         }
         if s.ratios().is_some() {
             sheet.draw_ratios(s, &shapes);
+        }
+        if sheet.solid.as_ref().is_some_and(|g| g.incomplete) {
+            sheet.unresolved = shapes
+                .iter()
+                .filter(|sh| !sheet.has_faces(sh.id))
+                .cloned()
+                .collect();
         }
         sheet.shapes = shapes;
         let model = s.project.model();
@@ -807,6 +879,16 @@ impl Sheet {
         }
     }
     pub fn highlight(&mut self, s: &State) {
+        self.face_highlights.clear();
+        if self.solid.is_some() {
+            if let Some(id) = s.hover
+                && !s.selection.contains(&id)
+            {
+                self.face_highlights.push((id, FaceHighlight::Hover));
+            }
+            self.face_highlights
+                .extend(s.selection.iter().map(|&id| (id, FaceHighlight::Selected)));
+        }
         self.lines.truncate(self.base);
         self.notes.truncate(self.base_notes);
         let shapes = std::mem::take(&mut self.shapes);
@@ -842,7 +924,7 @@ impl Sheet {
                     && let Some(line) = s.displayed_segment(m, s.part)
                 {
                     self.trace(&line, ORANGE, sh.width + 3.);
-                } else {
+                } else if !self.has_faces(sh.id) || s.through {
                     self.stroke(sh, ORANGE, 3.)
                 }
             }
@@ -865,7 +947,7 @@ impl Sheet {
             {
                 self.prepared_labels(s, frame, m);
             }
-            if s.hover == Some(sh.id) {
+            if s.hover == Some(sh.id) && !self.has_faces(sh.id) {
                 self.stroke(sh, 0xe7aa27, 1.5)
             }
             if (s.hover == Some(sh.id) || s.selection.contains(&sh.id))
@@ -881,33 +963,37 @@ impl Sheet {
             self.highlight_mpc(s, frame, row);
         }
     }
-    fn profile(&mut self, s: &State, m: &Member, proj: &Projection, color: u32) {
-        let model = s.project.model();
-        let Some(support) = m.support else { return };
-        let Some(sec) = s.project.section(m, 1) else {
-            return;
+    #[cfg(windows)]
+    pub fn camera_vectors(&self, [w, h]: Point, anchor: Coord) -> [[f32; 4]; 5] {
+        let p = self.projection;
+        let row = |[a, b, c]: Coord, center: f64, f: f64| {
+            [a * f, b * f, c * f, (center - dot(anchor, [a, b, c])) * f].map(|v| v as f32)
         };
-        let Ok(place) = model.beam_placement(support) else {
-            return;
-        };
-        let [_, y, z] = place.axes;
-        for ring in [section_outline(sec), section_inner_outline(sec)]
-            .into_iter()
-            .flatten()
-        {
-            let corners = ring
-                .iter()
-                .map(|[u, v]| {
-                    place
-                        .actual_ends
-                        .map(|p| proj.map(std::array::from_fn(|j| p[j] + u * y[j] + v * z[j])))
-                })
-                .collect::<Vec<_>>();
-            for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
-                for i in 0..2 {
-                    self.line(a[i], b[i], 1., color, 0.85)
-                }
-                self.line(a[0], a[1], 0.9, color, 0.65);
+        let color = self.key.style.5;
+        let channel = |s: u32| ((color >> s) & 255) as f32 / 255.;
+        [
+            row(p.horizontal, p.center[0], 1.),
+            row(p.vertical, p.center[1], 1.),
+            row(p.depth, p.center[2], 1. / p.radius_mm),
+            [
+                2. * p.screen[0] / w - 1.,
+                1. - 2. * p.screen[1] / h,
+                2. * p.scale as f32 / w,
+                -2. * p.scale as f32 / h,
+            ],
+            [channel(16), channel(8), channel(0), p.perspective as f32],
+        ]
+    }
+    fn has_faces(&self, id: usize) -> bool {
+        self.solid.as_ref().is_some_and(|g| !g.parts[id].is_empty())
+    }
+    fn profile(&mut self, s: &State, id: usize, color: u32) {
+        let geometry = solid::geometry(&s.project);
+        for part in &geometry.parts[id] {
+            let mesh = &geometry.meshes[part.mesh];
+            for &[a, b] in &mesh.edges {
+                let point = |i: usize| self.map(part.world(mesh.vertices[i]));
+                self.line(point(a), point(b), 1., color, 0.85);
             }
         }
     }

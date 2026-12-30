@@ -29,9 +29,22 @@ impl Projection {
     fn unproject(&self, plane: Plane, p: Point) -> Option<Coord> {
         let [h, v] =
             std::array::from_fn(|i| self.center[i] + f64::from(p[i] - self.screen[i]) / self.scale);
-        let base = add(scale(self.horizontal, h), scale(self.vertical, v));
-        let denom = dot(plane.normal(), self.depth);
-        (denom.abs() > 1e-6).then(|| add(base, scale(self.depth, -plane.offset_mm(base) / denom)))
+        let plane_point = add(
+            add(scale(self.horizontal, h), scale(self.vertical, v)),
+            scale(self.depth, self.center[2]),
+        );
+        let radial = add(
+            scale(self.horizontal, h - self.center[0]),
+            scale(self.vertical, v - self.center[1]),
+        );
+        let ray = sub(self.depth, scale(radial, self.perspective / self.radius_mm));
+        let denom = dot(plane.normal(), ray);
+        if denom.abs() <= 1e-6 {
+            return None;
+        }
+        let offset = -plane.offset_mm(plane_point) / denom;
+        (1. - self.perspective * offset / self.radius_mm > 0.05)
+            .then(|| add(plane_point, scale(ray, offset)))
     }
 }
 
@@ -71,13 +84,10 @@ fn beam_tops(s: &State, m: &Member, out: &mut Vec<Segment>) -> Option<()> {
     }
     let p = &s.project;
     let place = p.model().beam_placement(m.support?).ok()?;
-    let [a, b] = place.actual_ends;
+    let [a, _] = place.actual_ends;
     let x = place.axes[0];
-    let ends = [
-        p.profile_ends(p.profile_member(m, 0))[0],
-        p.profile_ends(p.profile_member(m, 2))[1],
-    ];
-    if ends == [None; 2] {
+    let pieces = super::solid::profile(p, m)?;
+    if pieces.is_empty() {
         let cuts = place.top_surface_breaks_mm().ok()?;
         for pair in cuts.windows(2) {
             let interval = [pair[0], pair[1]];
@@ -95,57 +105,11 @@ fn beam_tops(s: &State, m: &Member, out: &mut Vec<Segment>) -> Option<()> {
     if (place.axes[1][2] - 1.).abs() > 1e-9 {
         return None;
     }
-    let depth = |j: usize, rule: Option<usize>| {
-        let mut sec = p.section(p.profile_member(m, j), j)?.clone();
-        if let Some(i) = rule
-            && let Some(shape) = &p.model().girder_profiles[i].shape
-        {
-            sec.shape = Some(shape.clone())
-        }
-        let ring = super::section_outline(&sec)?;
-        let (lo, hi) = ring
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), q| {
-                (l.min(q[0]), h.max(q[0]))
-            });
-        ((hi + lo).abs() < 1e-6).then_some(hi - lo)
-    };
-    let center = depth(1, None)?;
-    let outer = [
-        *p.profile_member(m, 0).actual.first()?,
-        *p.profile_member(m, 2).actual.last()?,
-    ];
-    let mut inner = outer.map(|q| add(q, [0., 0., center / 2.]));
-    let mut pieces = vec![];
-    for (k, end) in ends.into_iter().enumerate() {
-        let Some(e) = end else { continue };
-        let d = depth(2 * k, Some(e.rule))?;
-        let top =
-            editing::profile::levels(d, center, p.model().girder_profiles[e.rule].alignment)[0];
-        let axis = scale(x, if k == 0 { 1. } else { -1. });
-        let start = sub(inner[k], [0., 0., top]);
-        let bend = add(start, scale(axis, e.origin_mm + e.constant_mm));
-        inner[k] = add(inner[k], scale(axis, e.extent_mm()));
-        pieces.push([start, bend]);
-        if e.haunch_mm > 0. {
-            pieces.push([bend, inner[k]])
-        }
-    }
-    pieces.push(inner);
-    let length_mm = dist(a, b);
-    for [u, v] in pieces {
-        let start = dot(sub(u, a), x);
-        let end = dot(sub(v, a), x);
-        if start.min(end) > length_mm || start.max(end) < 0. || start == end {
-            continue;
-        }
-        let point = |at: f64| {
-            add(
-                u,
-                scale(sub(v, u), (at.clamp(0., length_mm) - start) / (end - start)),
-            )
-        };
-        out.push([point(start), point(end)]);
+    for piece in pieces {
+        let heights = piece.tops_mm();
+        out.push(std::array::from_fn(|i| {
+            add(add(a, scale(x, piece.range_mm[i])), [0., 0., heights[i]])
+        }));
     }
     Some(())
 }
@@ -265,7 +229,9 @@ impl Sheet {
         };
         let nearest = |[a, b]: Segment| {
             let (d, t) = project_point(p, self.map(a), self.map(b))?;
-            (d <= 8.).then(|| lerp(a, b, f64::from(t)))
+            let t = f64::from(t);
+            let u = t * self.projection.weight(a);
+            (d <= 8.).then(|| lerp(a, b, u / (u + (1. - t) * self.projection.weight(b))))
         };
         match mode {
             Face | Splice => {
