@@ -161,6 +161,7 @@ impl Controls<'_, '_> {
                 ("付加重量", "stack"),
             ],
             &[
+                ("計算実行", "solver"),
                 ("全体チェック", "solver"),
                 ("準備計算", "solver"),
                 ("地震力条件", "edit"),
@@ -314,6 +315,7 @@ impl Controls<'_, '_> {
         }
         for &(name, ico) in tools[s.stage] {
             let a = match name {
+                "計算実行" => Action::Calculation(calculation::Cmd::Show),
                 "計算書" => Action::Output(output::Cmd::Show(false)),
                 "図面" => Action::Output(output::Cmd::Show(true)),
                 "全体チェック" => Action::Review(review::Cmd::All(1.)),

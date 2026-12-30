@@ -488,6 +488,18 @@ mod tests {
     }
 
     #[test]
+    fn 計算実行の位置別記録がない検定は記録から検定比図を開く前に再計算を案内する() {
+        let mut app = portal();
+        app.run_static_all();
+        assert!(app.current_design_results().is_some());
+        assert!(app.recorded_ratios().is_err());
+        assert_eq!(
+            app.calculation_status(),
+            crate::app::calculation::CalculationStatus::RecalculateDesign
+        );
+    }
+
+    #[test]
     fn same_label_keeps_distinct_signed_sources_after_individual_and_batch_analysis() {
         let mut app = portal();
         app.core.model.combinations[1].name = "地震".into();

@@ -67,6 +67,8 @@ impl CalculationRecords {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct DesignRecord {
+    #[serde(default)]
+    pub details: Option<super::calculation::MemberDetails>,
     pub run: String,
     pub upstream: Vec<(ResultInputKey, String, String)>,
     pub positions: Vec<PositionRecord>,
@@ -377,6 +379,7 @@ impl App {
         let mut diagnostics = Vec::new();
         self.design_sections(bundle, &mut diagnostics);
         let record = bundle.design_runs().ok().map(|upstream| DesignRecord {
+            details: None,
             run: bundle
                 .run_id(&ResultInputKey::Design)
                 .expect("記録直後の実行ID")

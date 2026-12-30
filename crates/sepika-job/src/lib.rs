@@ -11,6 +11,7 @@
 
 pub mod auto_loads;
 pub mod brittle;
+pub mod calculation;
 pub mod cmq;
 pub mod compute;
 pub mod design_q0;

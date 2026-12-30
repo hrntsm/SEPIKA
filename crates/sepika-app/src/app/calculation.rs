@@ -1,0 +1,188 @@
+//! 入力と条件を照合し、同じ実行の応答・検定だけを物件の記録に採用する。
+use super::{ratio_preview::RatioPreview, App, DiagSeverity, ElemId, ResultInputKey};
+use sepika_job::calculation::{self, CalculationResults};
+pub use sepika_job::calculation::{CalculationScope, CalculationStage};
+use sepika_job::member_design::GirderCuts;
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct MemberDetails {
+    cuts: GirderCuts,
+    attachments: HashMap<ElemId, Vec<f64>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalculationStatus {
+    Missing,
+    RecalculateStatic,
+    RecalculateDesign,
+    Recorded {
+        verdict: &'static str,
+        failed: usize,
+        beams: usize,
+        slabs: usize,
+    },
+}
+
+pub struct Calculation {
+    input: super::references::InputReference,
+    conditions: Vec<u8>,
+    results: CalculationResults,
+}
+
+impl Calculation {
+    pub fn notices(&self) -> impl Iterator<Item = (DiagSeverity, &str)> {
+        self.results
+            .preparation
+            .notices
+            .iter()
+            .map(|d| (d.severity, d.message.as_str()))
+    }
+}
+
+impl App {
+    /// 進捗通知が失敗した工程には入らない。計算中は物件の記録を変更しない。
+    pub fn calculation_task(
+        &self,
+        scope: CalculationScope,
+        advance: impl FnMut(CalculationStage) -> Result<(), String> + Send + 'static,
+    ) -> impl FnOnce() -> Result<Calculation, String> + Send + 'static {
+        let input = self.input_reference();
+        let conditions = self.job_input();
+        let model = self.core.model.clone();
+        let settings = self.core.analysis_cfg;
+        let period = self.design_seismic_period();
+        move || {
+            let results = calculation::run(
+                &model,
+                &settings,
+                period,
+                scope,
+                Self::diagnose_input,
+                advance,
+            )?;
+            Ok(Calculation {
+                input,
+                conditions,
+                results,
+            })
+        }
+    }
+
+    /// 実行開始後に物件・入力・解析条件が変わっていれば採用しない。
+    pub fn apply_calculation(&mut self, calculation: Calculation) -> Result<(), String> {
+        if self.input_reference() != calculation.input || self.job_input() != calculation.conditions
+        {
+            return Err("計算中に入力または条件が変わりました。再計算してください".into());
+        }
+        use super::diagnostics::DiagnosticScope;
+        self.clear_attempt(&DiagnosticScope::Preparation);
+        if calculation.results.analysis.is_some() {
+            self.clear_attempt(&DiagnosticScope::StaticBatch);
+            self.clear_attempt(&DiagnosticScope::Design);
+            self.clear_attempt(&DiagnosticScope::Floor);
+        }
+        let scoped = &mut self.core.scoped;
+        scoped.staleness.unsaved_changes = true;
+        scoped.last_error = None;
+        scoped.last_notice = None;
+        scoped.preparation = Some(calculation.results.preparation);
+        scoped.staleness.preparation_stale = false;
+        self.core.scoped.preparation_diagnostics = Some(self.preparation_section());
+        if let Some(run) = calculation.results.analysis {
+            if let Some(b) = self.core.scoped.results.as_mut() {
+                b.clear_design_results();
+            }
+            self.core.scoped.staleness.design_stale = true;
+            self.store_static_results(run.responses, true, false);
+            if let Some(design) = run.design {
+                self.finish_design(true, true, design.rows, design.floor);
+                if let Some(record) = self
+                    .core
+                    .scoped
+                    .results
+                    .as_mut()
+                    .and_then(|b| b.calculation_records.design.as_mut())
+                {
+                    record.details = Some(MemberDetails {
+                        cuts: design.cuts,
+                        attachments: design.attachments,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn recorded_batch(&self) -> Result<(&super::ResultsBundle, &MemberDetails), String> {
+        let scoped = &self.core.scoped;
+        if scoped.staleness.results_stale || scoped.staleness.design_stale {
+            return Err("応力解析または断面算定の再計算が必要です".into());
+        }
+        self.require_design_input()?;
+        let bundle = self
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .ok_or("検定記録がありません")?;
+        if !bundle.check_all_combinations {
+            return Err("計算実行で一括検定してください".into());
+        }
+        let record = self.recorded_design(bundle)?;
+        let details = record
+            .details
+            .as_ref()
+            .ok_or("計算実行で一括検定してください")?;
+        Ok((bundle, details))
+    }
+
+    pub fn recorded_ratios(&self) -> Result<RatioPreview, String> {
+        let (bundle, details) = self.recorded_batch()?;
+        Ok(RatioPreview::with_details(
+            &self.core.model,
+            bundle,
+            vec![],
+            &details.cuts,
+            &details.attachments,
+        ))
+    }
+
+    pub fn calculation_status(&self) -> CalculationStatus {
+        use CalculationStatus::*;
+        let s = &self.core.scoped;
+        if s.results.is_none() {
+            return Missing;
+        }
+        let complete = !s.staleness.results_stale
+            && !self.core.model.load_cases.is_empty()
+            && self.core.model.load_cases.iter().all(|c| {
+                let k = self.static_case_key(c.id);
+                self.unique_case(k).is_ok()
+                    && self.require_result_input(ResultInputKey::Static(k)).is_ok()
+            })
+            && self.core.model.combinations.iter().all(|c| {
+                self.require_result_input(ResultInputKey::Combo(c.id))
+                    .is_ok()
+            });
+        if !complete {
+            return RecalculateStatic;
+        }
+        let Ok((b, _)) = self.recorded_batch() else {
+            return RecalculateDesign;
+        };
+        let (_, overall) =
+            sepika_design_jp::design_batch::Envelope::batch_overview(&b.design_rows, |_| {});
+        let failed = b
+            .design_rows
+            .iter()
+            .filter(|r| matches!(r.status, super::CheckStatus::Failed(_)))
+            .count();
+        Recorded {
+            verdict: overall.verdict(),
+            failed,
+            beams: b.beam_checks.len(),
+            slabs: b.slab_checks.len(),
+        }
+    }
+}

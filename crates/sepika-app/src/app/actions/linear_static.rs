@@ -308,7 +308,7 @@ impl App {
         res: Result<StaticAllComputed, String>,
     ) {
         match res {
-            Ok(items) => self.store_static_results(items, false),
+            Ok(items) => self.store_static_results(items, false, true),
             Err(e) => {
                 self.remove_excluded_static_results(&(Vec::new(), vec![id]));
                 self.calculation_error(DiagnosticScope::Combo(id), e);
@@ -457,10 +457,15 @@ impl App {
         };
 
         self.clear_attempt(&DiagnosticScope::StaticBatch);
-        self.store_static_results(items, true);
+        self.store_static_results(items, true, true);
     }
 
-    fn store_static_results(&mut self, items: StaticAllComputed, select_case: bool) {
+    pub(in crate::app) fn store_static_results(
+        &mut self,
+        items: StaticAllComputed,
+        select_case: bool,
+        run_design: bool,
+    ) {
         let mut errors = Vec::new();
         let mut failed_cases = Vec::new();
         let mut failed_combos = Vec::new();
@@ -584,6 +589,9 @@ impl App {
         self.core.scoped.last_static = Some(display);
         self.notify(Change::StaticSelected(display));
         self.core.scoped.staleness.mark_fresh();
+        if !run_design {
+            return;
+        }
         if select_case {
             self.run_all_design_checks();
             let mut changed = false;
