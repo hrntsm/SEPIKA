@@ -467,12 +467,20 @@ impl Report<'_> {
                 }
             }
         }
+        if self
+            .checks
+            .positions
+            .iter()
+            .any(|p| p.checked_shape.is_some() || p.run_position_mm.is_some())
+        {
+            c.note("一本材の距離は全体の i 端からの値です。ξ は各入力材の i 端からの材軸比です。変断面の形状は検定時に記録した位置だけに示します。");
+        }
         c.note("位置別の検定比から検定項目の先頭に移動できます。支配の有無は各項目の「最大」欄で確認してください。");
         let t = c.table(
             "部材の位置別検定",
             &[
                 "部材・位置・荷重",
-                "断面ID",
+                "入力断面ID",
                 "検定比",
                 "判定",
                 "理由",
@@ -481,8 +489,15 @@ impl Report<'_> {
         );
         for (i, p) in self.checks.positions.iter().enumerate() {
             let label = position_label(p);
+            let mut location = label.clone();
+            if let Some(x_mm) = p.run_position_mm {
+                location.push_str(&format!("　一本材 i 端から {} mm", display::fixed(x_mm, 2)));
+            }
+            if let Some(shape) = p.checked_shape {
+                location.push_str(&format!("　検定位置 {}", shape.dimension_label()));
+            }
             let row = t.row(cells![
-                label,
+                location,
                 value(p.section.map(|s| s.0)),
                 value(p.ratio.map(display::ratio)),
                 verdict(p.ok),

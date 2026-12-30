@@ -1271,8 +1271,12 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "help" | "?" => Action::Dock(Dock::Help),
         "theme" => Action::Dock(Dock::Palette),
         "calculate" | "計算実行" => Action::Calculation(calculation::Cmd::Show),
-        "report" | "計算書" => Action::Output(output::Cmd::Show(false)),
-        "drawings" | "図面" => Action::Output(output::Cmd::Show(true)),
+        "report" | "計算書" => {
+            Action::Output(output::Cmd::Show(crate::project::OutputKind::Report))
+        }
+        "drawings" | "図面" => {
+            Action::Output(output::Cmd::Show(crate::project::OutputKind::InputSheets))
+        }
         "recorded" | "検定記録" => Action::Recorded,
         "check" | "断面算定" | "一括検定" => Action::Check,
         "triple" => Action::Layout(Layout::Triple),

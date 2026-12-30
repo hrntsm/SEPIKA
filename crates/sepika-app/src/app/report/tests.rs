@@ -3538,6 +3538,40 @@ fn 分担率は解析記録を使い欠落した部材を再集計しない() {
 }
 
 #[test]
+fn 結果図は入力図と分けて応力だけを同じ実行の索引と単独で開ける図にする() {
+    let app = beam();
+    assert!(app.result_drawing_snapshot(false, false).is_err());
+    assert!(App::default().result_drawing_snapshot(false, true).is_err());
+    assert!(app.result_drawing_snapshot(false, true).is_ok());
+    let report = Report::collect(&app).unwrap();
+    let run = &report.analysis[0].source_id;
+    let output = app
+        .result_drawing_snapshot(true, false)
+        .unwrap()
+        .generate()
+        .unwrap();
+    let path = save_fixture(&output, "result-sheets");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let index = std::io::read_to_string(zip.by_name("index.html").unwrap()).unwrap();
+    assert!(index.contains("計算結果図") && index.contains(run) && index.contains("断面リスト"));
+    assert!(!index.contains("検定比図"));
+    let mut names = std::collections::HashSet::new();
+    for i in 0..zip.len() {
+        let file = zip.by_index(i).unwrap();
+        let name = file.name().unwrap().into_owned();
+        if name == "index.html" {
+            continue;
+        }
+        assert!(index.contains(&name) && names.insert(name));
+        let svg = std::io::read_to_string(file).unwrap();
+        assert!(!svg.contains("href="));
+    }
+    assert!(!names.is_empty());
+}
+
+#[test]
 fn 構造図は入力版を固定し各図と断面リストを同じ物件から出力する() {
     use sepika_core::model::{
         Axis, AxisGroup, AxisGroupKind, AxisSource, GirderEnd, GirderEndProfile, ProfileAlignment,

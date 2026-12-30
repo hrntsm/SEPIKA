@@ -53,6 +53,7 @@
       "type":"array","items":{
         "type":"object","required":["source_id","snapshot_id","key","evidence_id","label","peaks","members","displacements","reactions","girder_faces","column_faces","panel_faces","wall_shares","gaps"],
         "properties":{
+          "cuts":{"type":"array","description":"組合せの取付点。force_sides_n は i 側・j 側の N,Qy,Qz [N]、i_nmm と j_nmm は Mx,My,Mz [N·mm]","items":{"type":"object","required":["design_run","member","xi","force_sides_n","i_nmm","j_nmm"]}},
           "wall_shares":{"type":"array","items":{"type":"object","required":["layer_name","bottom_sl_mm","result"],"properties":{"result":{"oneOf":[{"type":"object","required":["Err"]},{"type":"object","required":["Ok"],"properties":{"Ok":{"type":"object","required":["total_n","wall_n","ratio","members"],"properties":{"members":{"type":"array","items":{"type":"object","required":["element","wall_group","shear_n","ratio"]}}}}}}]}}}},
           "peaks":{"description":"図示用に記録した6成分ごとの絶対値最大","anyOf":[{"type":"null"},{"$ref":"#/$defs/six"}]},
           "members":{"type":"array","description":"部材IDと材軸比別の局所断面力 [N,Qy,Qz,Mx,My,Mz]（N、N·mm）"},
@@ -126,6 +127,8 @@
     },
     "structure": {"type": "object", "required": ["stories", "nodes", "members", "member_end_sections", "sections", "materials", "axes", "constraints", "load_cases", "combinations", "wall_plates", "wall_regions", "floor_regions", "slabs", "post_design_inputs", "steel_design_attrs", "stress_cfg"],
       "properties": {
+        "girder_runs":{"type":"array","description":"一本材の入力材順序と座屈長さの指定"},
+        "girder_profiles":{"type":"array","description":"階・符号別の端部断面とハンチ条件"},
         "materials": {"type":"array","items":{"type":"object","properties":{
           "approved_rebar": {
             "description":"認定主筋の指定書の基準強度 [N/mm²]。両方が未指定なら省略し、片方が未指定ならその欄は null。",
@@ -197,6 +200,8 @@
           "$ref": "#/$defs/assessment",
           "required": ["member", "section", "xi", "ratio", "load", "seismic_scope", "components", "envelope_incomplete", "duration_peak"],
           "properties": {
+            "checked_shape":{"type":"object","description":"変断面の検定位置で参照した形状（mm）"},
+            "run_position_mm":{"type":"number","description":"一本材のi端からの距離（mm）"},
             "components": {"type": "array", "items": {
               "$ref": "#/$defs/assessment",
               "required": ["method_id", "kind", "ratio", "governing", "section_check"]

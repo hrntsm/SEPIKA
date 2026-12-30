@@ -55,6 +55,22 @@ pub struct ReportOptions {
     pub holding: bool,
 }
 
+impl ReportOptions {
+    pub fn for_drawings(analysis: bool, checks: bool) -> Result<Self, String> {
+        if !analysis && !checks {
+            return Err("応力解析か断面検定・床を選択してください".into());
+        }
+        Ok(Self {
+            analysis,
+            checks,
+            drift: false,
+            metrics: false,
+            holding: false,
+            ..Default::default()
+        })
+    }
+}
+
 impl Default for ReportOptions {
     fn default() -> Self {
         Self {
@@ -149,10 +165,12 @@ struct CalculationInput {
 
 fn serialize_model<S: serde::Serializer>(model: &Model, serializer: S) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeStruct;
-    let mut s = serializer.serialize_struct("Model", 18)?;
+    let mut s = serializer.serialize_struct("Model", 20)?;
     s.serialize_field("stories", &model.stories)?;
     s.serialize_field("nodes", &model.nodes)?;
     s.serialize_field("members", &model.elements)?;
+    s.serialize_field("girder_runs", &model.girder_runs)?;
+    s.serialize_field("girder_profiles", &model.girder_profiles)?;
     s.serialize_field("member_end_sections", &model.member_end_sections)?;
     s.serialize_field("sections", &model.sections)?;
     let materials: Vec<_> = model
@@ -267,6 +285,10 @@ struct Load<'a> {
 
 #[derive(Serialize)]
 struct Position<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked_shape: Option<&'a sepika_core::section_shape::SectionShape>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_position_mm: Option<f64>,
     seismic_scope: Option<&'a sepika_design_jp::steel_route_two::SeismicScope>,
     evidence_id: String,
     load: ResultInputKey,

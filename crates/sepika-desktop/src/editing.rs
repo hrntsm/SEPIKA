@@ -2032,6 +2032,22 @@ mod tests {
         assert!(error.contains("未設定"), "{error}");
     }
 
+    fn export_files(
+        output: &sepika_app::app::ReportOutput,
+        name: &str,
+        files: &[&str],
+    ) -> Vec<String> {
+        let path = std::env::temp_dir().join(format!("sepika-{name}-{}.zip", std::process::id()));
+        output.save(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        files
+            .iter()
+            .map(|name| std::io::read_to_string(zip.by_name(name).unwrap()).unwrap())
+            .collect()
+    }
+
     #[test]
     fn 計算実行で剛接取付点の左右と未検定を保存し再読込する() {
         use sepika_app::app::calculation::CalculationScope;
@@ -2046,7 +2062,82 @@ mod tests {
         s.project.save(path.clone()).unwrap();
         let p = Project::open(path.clone()).unwrap();
         std::fs::remove_file(path).unwrap();
-        for project in [&s.project, &p] {
+        use sepika_app::app::{ReportFormat, ReportOptions};
+        let mut expected_cuts = None;
+        for (index, project) in [&s.project, &p].into_iter().enumerate() {
+            let options = ReportOptions::for_drawings(true, false).unwrap();
+            if index == 1 {
+                let results = project
+                    .session
+                    .result_drawing_snapshot(true, true)
+                    .unwrap()
+                    .generate()
+                    .unwrap();
+                let index = export_files(&results, "result-sheets", &["index.html"]);
+                for expected in ["計算結果図", "実行ID", "応力", "検定比", "断面リスト"]
+                {
+                    assert!(index[0].contains(expected), "{expected}");
+                }
+                let pdf = project
+                    .session
+                    .report_snapshot(options, ReportFormat::Combined, Default::default())
+                    .unwrap()
+                    .generate()
+                    .unwrap();
+                assert!(pdf.page_count() > 0);
+                assert!(pdf.preview_svg(1).is_some());
+                let files = export_files(
+                    &pdf,
+                    "cut-pages",
+                    &["data/pages.json", "html/06_応力解析.html"],
+                );
+                let pages: serde_json::Value = serde_json::from_str(&files[0]).unwrap();
+                let locations = pages["locations"].as_object().unwrap();
+                let cuts: Vec<_> = locations
+                    .iter()
+                    .filter(|(id, _)| id.starts_with("cut-"))
+                    .collect();
+                assert!(cuts.len() >= 4);
+                for (id, sheets) in cuts {
+                    assert!(files[1].contains(id));
+                    assert!(sheets[0]["page"].as_u64().unwrap() >= 1);
+                }
+            }
+            let doc = project
+                .session
+                .report_snapshot(options, ReportFormat::Electronic, Default::default())
+                .unwrap()
+                .generate()
+                .unwrap();
+            let files = export_files(
+                &doc,
+                "cuts",
+                &["data/analysis.json", "markdown/06_応力解析.md"],
+            );
+            let loads: Vec<serde_json::Value> = serde_json::from_str(&files[0]).unwrap();
+            let points: Vec<_> = loads
+                .iter()
+                .flat_map(|a| a["cuts"].as_array().unwrap())
+                .filter(|p| p["member"] == host.0)
+                .collect();
+            assert!(points.len() >= 2);
+            let saved = serde_json::to_value(&points).unwrap();
+            if let Some(before) = expected_cuts.replace(saved.clone()) {
+                assert_eq!(saved, before);
+            }
+            for point in points {
+                assert!((point["xi"].as_f64().unwrap() - 2400. / 9000.).abs() < 1e-12);
+                assert!(
+                    (point["i_nmm"][0].as_f64().unwrap() - point["j_nmm"][0].as_f64().unwrap())
+                        .abs()
+                        > 1.
+                );
+                assert_eq!(point["force_sides_n"].as_array().unwrap().len(), 2);
+            }
+            for expected in ["取付点の左右", "左（i側）", "右（j側）", "支点反力"]
+            {
+                assert!(files[1].contains(expected), "{expected}");
+            }
             let v = project.session.recorded_ratios().unwrap();
             for period in [&v.long, &v.short] {
                 assert!(period.failures.is_empty(), "{:?}", period.failures);
@@ -4900,6 +4991,39 @@ mod tests {
         assert!(app.recorded_ratios().is_err());
         let run = app.calculation_task(CalculationScope::Design, |_| Ok(()))().unwrap();
         app.apply_calculation(run).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("sepika-haunch-output-{}.ovika", std::process::id()));
+        s.project.save(path.clone()).unwrap();
+        let reopened = Project::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let app = &reopened.session;
+        let doc = app
+            .report_snapshot(
+                sepika_app::app::ReportOptions::for_drawings(false, true).unwrap(),
+                sepika_app::app::ReportFormat::Electronic,
+                Default::default(),
+            )
+            .unwrap()
+            .generate()
+            .unwrap();
+        let files = export_files(
+            &doc,
+            "haunch",
+            &["data/checks.json", "markdown/07_断面検定.md"],
+        );
+        let checks: serde_json::Value = serde_json::from_str(&files[0]).unwrap();
+        for (id, xi) in [(ids[0], 1.), (ids[1], 0.)] {
+            let p = checks["positions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["member"] == id.0 && p["xi"] == xi)
+                .unwrap();
+            assert_eq!(p["run_position_mm"], 4000.);
+            assert_eq!(p["checked_shape"]["SteelH"]["height"], 537.5);
+        }
+        assert!(files[1].contains("一本材・変断面の入力断面"));
+        assert!(files[1].contains("ハンチ長"));
         let v = app.recorded_ratios().unwrap();
         for period in [&v.long, &v.short] {
             assert!(period.failures.is_empty(), "{:?}", period.failures);

@@ -35,7 +35,39 @@ pub struct AnalysisResults {
     pub design: Option<DesignResults>,
 }
 
+/// 変断面の検定位置 ξ と準備後の断面形状（寸法 mm）。解析用の一時断面 ID は保存しない。
+pub type CheckedShapes =
+    HashMap<ElemId, Vec<(f64, Option<sepika_core::section_shape::SectionShape>)>>;
+
+fn checked_shapes(run: &GirderChecks) -> CheckedShapes {
+    let model = &run.prepared;
+    let positions = sepika_design_jp::design_position::CheckPositions::new(model);
+    let mut shapes = CheckedShapes::new();
+    for frame in run.rows.iter().filter_map(DesignCheck::checks) {
+        for m in &frame.member_checks {
+            if !model.girder_run_checks.contains_key(&m.elem)
+                && !model
+                    .element(m.elem)
+                    .is_some_and(|e| model.has_member_end_sections(e))
+            {
+                continue;
+            }
+            let values = shapes.entry(m.elem).or_default();
+            for p in &m.positions {
+                if !values.iter().any(|(xi, _)| *xi == p.xi) {
+                    let shape = positions
+                        .section_at(m.elem, p.xi)
+                        .and_then(|s| s.shape.clone());
+                    values.push((p.xi, shape));
+                }
+            }
+        }
+    }
+    shapes
+}
+
 pub struct DesignResults {
+    pub shapes: CheckedShapes,
     pub rows: Vec<DesignCheck>,
     pub floor: FloorDesignChecks,
     pub cuts: GirderCuts,
@@ -104,9 +136,11 @@ pub fn run(
         return Err(run.support_errors.join(" / "));
     }
     match_input(model, &mut run)?;
+    let shapes = checked_shapes(&run);
     let analysis = AnalysisResults {
         responses: run.responses,
         design: design.then_some(DesignResults {
+            shapes,
             rows: run.rows,
             floor: (run.beams, run.slabs, run.support_errors),
             cuts: run.cuts,

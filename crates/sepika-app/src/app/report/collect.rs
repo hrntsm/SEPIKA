@@ -1,7 +1,83 @@
 use super::*;
 use sepika_design_jp::{CheckOutcome, SectionComparison};
 
+impl App {
+    /// 指定した章の記録を出力時と同じ条件で照合する。作図・組版・再計算は行わない。
+    pub fn report_summary(&self, options: ReportOptions) -> Result<Vec<String>, String> {
+        let report = Report::collect_with(self, options)?;
+        report.validate()?;
+        Ok(report.summary())
+    }
+}
+
 impl<'a> Report<'a> {
+    pub(super) fn summary(&self) -> Vec<String> {
+        let mut rows = vec![format!(
+            "入力版 {}　準備計算 {}",
+            self.input.generation,
+            if self.preparation.is_some() {
+                "記録あり"
+            } else {
+                "有効な記録なし"
+            }
+        )];
+        if self.options.analysis {
+            let combos = self
+                .analysis
+                .iter()
+                .filter(|r| matches!(r.key, ResultInputKey::Combo(_)))
+                .count();
+            let count: usize = self.analysis.iter().map(|a| a.cuts.len()).sum();
+            let reactions = self
+                .analysis
+                .iter()
+                .filter(|r| r.reactions.is_some())
+                .count();
+            rows.push(format!("応力解析　ケース {}　組合せ {combos}　支点反力の記録 {reactions} 件　取付点の左右 {count} 組", self.analysis.len()-combos));
+        }
+        if self.options.checks {
+            let c = &self.checks;
+            let pending = c
+                .positions
+                .iter()
+                .filter(|p| p.ok.is_none() || p.envelope_incomplete)
+                .count();
+            rows.push(format!(
+                "断面検定　延べ {} 位置（未検定を含む {pending}）　床板 {}　小梁・間柱 {}",
+                c.positions.len(),
+                c.slabs.len(),
+                c.secondary_members.len()
+            ));
+            rows.extend(c.loads.iter().filter_map(|l| {
+                l.reason
+                    .as_ref()
+                    .map(|reason| format!("{}　{reason}", l.name))
+            }));
+        }
+        for (show, name, count) in [
+            (
+                self.options.drift,
+                "層間変形角",
+                self.drift.iter().filter(|d| d.angle.is_some()).count(),
+            ),
+            (
+                self.options.metrics,
+                "剛性率・偏心率等",
+                self.metrics.rows.len(),
+            ),
+            (self.options.holding, "保有水平耐力", self.holding.len()),
+        ] {
+            if show {
+                rows.push(format!("{name}　{count} 件"));
+            }
+        }
+        rows.extend(self.gaps.iter().cloned());
+        for a in &self.analysis {
+            rows.extend(a.gaps.iter().map(|gap| format!("{}　{gap}", a.label)));
+        }
+        rows
+    }
+
     pub(super) fn drawing_axes(&self, recorded: bool) -> &'a [sepika_core::model::AxisGroup] {
         if recorded {
             &self.model.axes
@@ -71,6 +147,9 @@ impl<'a> Report<'a> {
                 report.checks = Checks::default();
                 report.gaps.push(format!("断面検定　{reason}"));
             }
+        }
+        if options.analysis {
+            report.attach_cuts(app)?;
         }
         Ok(report)
     }
@@ -413,6 +492,7 @@ impl<'a> Report<'a> {
         if additional.next().is_some() {
             return Err("対応する接合部・耐力壁がない判定記録があります".into());
         }
+        let profiles = model.resolve_girder_profiles()?;
         let mut positions = record.positions.iter();
         for row in &b.design_rows {
             let key = ResultInputKey::from(row.source);
@@ -513,7 +593,20 @@ impl<'a> Report<'a> {
                             (c.basis.as_str(), c.detail.as_str())
                         }
                     };
+                    let checked_shape = record
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.shapes.get(&m.elem))
+                        .and_then(|v| v.iter().find(|(xi, _)| *xi == p.xi))
+                        .and_then(|(_, shape)| shape.as_ref());
+                    let run_position_mm = model.girder_run(m.elem).and_then(|_| {
+                        let e = model.element(m.elem)?;
+                        let span = model.girder_profile_span(m.elem, &profiles);
+                        Some(span.start_mm + model.member_length(e) * p.xi)
+                    });
                     self.checks.positions.push(Position {
+                        checked_shape,
+                        run_position_mm,
                         seismic_scope: p.seismic_scope.as_ref(),
                         evidence_id,
                         load: key.clone(),

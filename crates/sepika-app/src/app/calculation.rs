@@ -7,7 +7,9 @@ use std::collections::HashMap;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct MemberDetails {
-    cuts: GirderCuts,
+    #[serde(default)]
+    pub(super) shapes: calculation::CheckedShapes,
+    pub(super) cuts: GirderCuts,
     attachments: HashMap<ElemId, Vec<f64>>,
 }
 
@@ -105,6 +107,7 @@ impl App {
                     .and_then(|b| b.calculation_records.design.as_mut())
                 {
                     record.details = Some(MemberDetails {
+                        shapes: design.shapes,
                         cuts: design.cuts,
                         attachments: design.attachments,
                     });
@@ -114,7 +117,7 @@ impl App {
         Ok(())
     }
 
-    fn recorded_batch(&self) -> Result<(&super::ResultsBundle, &MemberDetails), String> {
+    pub(super) fn recorded_batch(&self) -> Result<(&super::ResultsBundle, &MemberDetails), String> {
         let scoped = &self.core.scoped;
         if scoped.staleness.results_stale || scoped.staleness.design_stale {
             return Err("応力解析または断面算定の再計算が必要です".into());

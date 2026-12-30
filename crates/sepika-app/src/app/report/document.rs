@@ -198,6 +198,16 @@ impl Report<'_> {
         if self.options.checks {
             let mut checks = chapter!("07_断面検定", "07　断面検定", "checks");
             self.check_drawings(&mut checks);
+            if self.checks.source_id.is_some() {
+                let rows = drawings::schedule(self.model, true)?;
+                if !rows.is_empty() {
+                    checks.note(drawings::LENGTHS);
+                    let t = checks.table("一本材・変断面の入力断面", drawings::HEADINGS);
+                    for row in rows {
+                        t.row(row.into());
+                    }
+                }
+            }
             self.sections(&mut checks);
             self.check_listings(&mut checks);
             chapters.push(checks);

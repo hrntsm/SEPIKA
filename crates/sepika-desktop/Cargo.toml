@@ -10,6 +10,7 @@ sepika-app = { path = "../sepika-app" }
 anyhow.workspace = true
 serde.workspace = true
 [dev-dependencies]
+zip.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]

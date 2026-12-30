@@ -101,6 +101,42 @@ impl Report<'_> {
             ));
             let direction = self.load_direction(&a.key);
             a.list_tables(c, model, direction);
+            if let Some(first) = a.cuts.first() {
+                c.note(format!("取付点は元材の i 端からの材軸比で示します。左は i 端側、右は j 端側です。検定実行ID {}", first.design_run));
+                let t = c.table(
+                    format!("{}　取付点の左右の断面力（kN・kNm）", a.label),
+                    &["部材", "ξ", "側", "N", "Qy", "Qz", "Mx", "My", "Mz"],
+                );
+                for (j, cut) in a.cuts.iter().enumerate() {
+                    let point = cut.point;
+                    for (k, (side, moments)) in
+                        [("左（i側）", point.i_nmm), ("右（j側）", point.j_nmm)]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        let [n, qy, qz] = point.force_sides_n[k].map(display::force);
+                        let [mx, my, mz] = moments.map(display::moment);
+                        t.row(cells![
+                            format!("#{}", cut.member.0),
+                            display::position(point.xi),
+                            side,
+                            n,
+                            qy,
+                            qz,
+                            mx,
+                            my,
+                            mz
+                        ])
+                        .at(
+                            format!("cut-{i}-{j}-{k}"),
+                            format!("{} #{} ξ={} {side}", a.label, cut.member.0, point.xi),
+                            format!("/{i}/cuts/{j}"),
+                        )
+                        .link(a.member_id(cut.member))
+                        .source(Some(&a.source_id));
+                    }
+                }
+            }
             if !a.wall_shares.is_empty() {
                 c.list([
                     "耐力壁側は加力方向の耐力壁と端部柱を含みます。",
