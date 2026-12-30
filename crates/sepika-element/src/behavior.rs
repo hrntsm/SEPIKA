@@ -275,6 +275,40 @@ impl FiberStateSample {
 }
 
 impl FiberSectionState {
+    /// 全積分点のコンクリートの最大圧縮ひずみ比。断面やコンクリートの欠落、不正なひずみ・基準ひずみ比は None。
+    pub fn peak_concrete_compression_ratio(sections: &[Self]) -> Option<f64> {
+        let mut peak = 0.0_f64;
+        if sections.is_empty() {
+            return None;
+        }
+        for section in sections {
+            let mut concrete = false;
+            for sample in section
+                .fibers
+                .iter()
+                .filter(|f| matches!(f.material, 0 | 4))
+            {
+                concrete = true;
+                if !sample.strain.is_finite()
+                    || !sample.yield_ratio.is_finite()
+                    || sample.yield_ratio < 0.
+                {
+                    return None;
+                }
+                if sample.strain < 0. {
+                    if sample.yield_ratio == 0. {
+                        return None;
+                    }
+                    peak = peak.max(sample.yield_ratio);
+                }
+            }
+            if !concrete {
+                return None;
+            }
+        }
+        Some(peak)
+    }
+
     /// i 端（end_j が真なら j 端）に最も近い積分点断面。断面がなければ None。
     pub fn nearest_end(sections: &[Self], end_j: bool) -> Option<&Self> {
         let by_xi =
@@ -293,6 +327,51 @@ impl FiberSectionState {
             .filter(|fiber| fiber.yield_ratio >= 1.0)
             .count()
     }
+}
+
+#[test]
+fn 圧縮履歴はコンクリートの圧縮側だけで全断面の最大を採る() {
+    let fiber = |material, strain, yield_ratio| FiberStateSample {
+        material,
+        strain,
+        yield_ratio,
+        area: 1.,
+        y: 0.,
+        z: 0.,
+    };
+    let mut sections = [
+        FiberSectionState {
+            xi: 0.,
+            fibers: vec![
+                fiber(0, -0.001, 0.5),
+                fiber(0, 0.003, 1.5),
+                fiber(1, -0.004, 2.),
+            ],
+        },
+        FiberSectionState {
+            xi: 1.,
+            fibers: vec![fiber(4, -0.0016, 0.8)],
+        },
+    ];
+    assert_eq!(
+        FiberSectionState::peak_concrete_compression_ratio(&sections),
+        Some(0.8)
+    );
+    sections[1].fibers[0].yield_ratio = 0.4;
+    assert_eq!(
+        FiberSectionState::peak_concrete_compression_ratio(&sections),
+        Some(0.5)
+    );
+    sections[0].fibers[0].strain = f64::NAN;
+    assert_eq!(
+        FiberSectionState::peak_concrete_compression_ratio(&sections),
+        None
+    );
+    sections[0].fibers.clear();
+    assert_eq!(
+        FiberSectionState::peak_concrete_compression_ratio(&sections),
+        None
+    );
 }
 
 #[test]

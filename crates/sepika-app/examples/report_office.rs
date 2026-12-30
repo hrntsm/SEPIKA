@@ -498,6 +498,7 @@ fn report_info(model: &Model) -> ReportInfo {
                 concat!(
                     "閲覧用に設定した架空の建物。\n",
                     "2階の設計用Dsは未指定の柱脚・接合・横補剛・柱耐力低減・脆性破壊等に関する仮定のもとで採用する。\n",
+                    "1階はX・Y正負で最大Dsを指定し、RC柱と耐力壁の設計用せん断力の割増しを省略する。\n",
                     "崩壊形と建物全体の安全性は別途確認する。\n",
                     "RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
                 ),
@@ -591,6 +592,7 @@ pub(crate) fn run_direction(
             }
             app.use_holding_ds_resisting_forces(true);
             app.set_holding_review_conditions(true, true);
+            app.set_holding_maximum_ds_layers(vec![0]);
             app.adopt_holding_evaluation(EvaluationPurpose::Ds)?;
             if purpose == EvaluationPurpose::HoldingCapacity {
                 app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)?;

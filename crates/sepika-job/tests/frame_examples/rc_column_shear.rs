@@ -226,7 +226,8 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
         if loc == (9, 1) {
             assert!((stress.capacity_mpa - 2.1375).abs() < 1e-6);
             assert!((stress.demand_mpa - 3.12463).abs() < 1e-5);
-            assert_eq!(scored.tension_reference_rank, Some(MemberRank::FC));
+            assert_eq!(scored.candidate, Some(MemberRank::FC));
+            assert!(scored.shear.unwrap().passes());
         }
         if loc == (21, 1) {
             assert!((stress.demand_mpa / stress.capacity_mpa - 0.99778).abs() < 1e-5);
@@ -257,37 +258,26 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
         paired[3] += usize::from(with_beams == FD);
         println!(
             "FINAL,{id},{axis},{final_rank:?},{failed},{},{},{:?},{:?},{:?}",
-            stress.demand_mpa,
-            stress.capacity_mpa,
-            layer.edge,
-            scored.tension_reference_rank,
-            compression
+            stress.demand_mpa, stress.capacity_mpa, layer.edge, scored.candidate, compression
         );
         let a = value(base);
         let b = value(shared);
         let c = value(first);
-        let outside = n < 0.;
         let default_fd = matches!(
             (id, axis),
-            (1, 1) | (7, 1) | (8, 1) | (10, 1) | (11, 0) | (23, 1)
+            (1, 1) | (7, 1) | (8, 0 | 1) | (10, 1) | (11, 0) | (23, 1)
         );
         let primary_fd = default_fd && id != 10;
-        assert_eq!(
-            base.confirmed == Some(MemberRank::FD),
-            default_fd || outside
-        );
-        assert_eq!(
-            first.confirmed == Some(MemberRank::FD),
-            primary_fd || outside || (id, axis) == (2, 0)
-        );
-        assert_eq!(first.shear.is_err(), outside || (id, axis) == (2, 0));
+        assert_eq!(base.confirmed == Some(MemberRank::FD), default_fd);
+        assert_eq!(first.confirmed == Some(MemberRank::FD), primary_fd);
+        assert!(first.shear.is_ok());
         if (id, axis) == (1, 1) {
             assert!((c.capacity_n / 1000. - qc).abs() < 5.);
         }
         if (id, axis) == (14, 1) {
             assert!((c.capacity_n / 1000. - qc).abs() > 30.);
         }
-        assert_eq!(base.shear.is_err(), outside);
+        assert!(base.shear.is_ok());
         assert_eq!(shared.confirmed, None);
         assert!(
             (a.capacity_n / 1000. - expected).abs() < 0.051,
@@ -297,10 +287,7 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
             (b.capacity_n / 1000. - comparison).abs() < 0.051,
             "{id} {axis} {b:?} {comparison}"
         );
-        assert_eq!(
-            base.confirmed == Some(MemberRank::FD),
-            outside || !a.passes()
-        );
+        assert_eq!(base.confirmed == Some(MemberRank::FD), !a.passes());
         assert!(margin == 9.999 || (qc - q * margin).abs() <= 0.51 * (1. + margin));
         counts[0] += usize::from(step > 0);
         counts[1] += usize::from(step == 0 && margin < if both { 1.10 } else { 1.25 });
@@ -330,5 +317,5 @@ fn 正加力の柱44件で終局せん断耐力とfd要因を分離する() {
     }
     assert_eq!(paired, [38, 12, 42, 14]);
     println!("COUNTS {counts:?}");
-    assert_eq!(counts, [5, 3, 9, 9, 4]);
+    assert_eq!(counts, [5, 3, 7, 6, 0]);
 }

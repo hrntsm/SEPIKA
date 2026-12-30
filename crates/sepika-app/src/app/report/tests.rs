@@ -1118,7 +1118,12 @@ pub(in crate::app) fn assert_held_shortfall(app: &App) {
     assert!(report.holding[1..].iter().all(|r| r.record.is_none()));
     let files = report.files().unwrap();
     let md = &files["markdown/12_保有水平耐力.md"];
-    assert!(md.contains("採用保留") && md.contains("耐力不足"));
+    assert!(md.contains("設計採用保留　確認事項") && md.contains("耐力不足"));
+    assert!(
+        md.lines()
+            .any(|line| line.starts_with("- ") && line.contains("付着未確認")),
+        "保留理由を計算書に箇条書きで表示"
+    );
     for p in [&e.ds, &e.capacity] {
         assert!(md.contains(&format!("step {}", p.step)));
         assert!(p.hinges.iter().all(|h| h.step == p.step));

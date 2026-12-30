@@ -144,15 +144,47 @@ pub fn wall_opening_reduction_stiffness(r0: f64) -> f64 {
 /// せん断スパン比が負値または非有限ならエラー。
 /// Fc・te・D・主筋面積・有効せいが非正の場合は `Ok(0)`。他の適用条件は呼出側で検査する。
 pub fn wall_shear_ultimate(inp: &RcWallShearInput) -> Result<f64, String> {
-    wall_shear_ultimate_at_stress(inp, inp.sigma_0.max(0.0))
+    wall_shear_ultimate_at_stress(inp, inp.sigma_0.max(0.0), effective_horizontal_ratio(inp))
 }
 
 /// 増分解析の壁脚用終局せん断耐力 [N]。引張は負のまま用い、圧縮上限超過の試行は上限値で評価する。
 pub fn wall_shear_ultimate_pushover(inp: &RcWallShearInput) -> Result<f64, String> {
-    wall_shear_ultimate_at_stress(inp, inp.sigma_0)
+    wall_shear_ultimate_at_stress(inp, inp.sigma_0, effective_horizontal_ratio(inp))
 }
 
-fn wall_shear_ultimate_at_stress(inp: &RcWallShearInput, sigma_0: f64) -> Result<f64, String> {
+fn effective_horizontal_ratio(inp: &RcWallShearInput) -> f64 {
+    (inp.pwh_ratio.max(0.0) * inp.t / inp.te)
+        .min(0.012)
+        .min(2.0 * inp.pwv_ratio.max(0.0))
+}
+
+/// 無開口の両側柱付き耐力壁の保証設計用せん断耐力 [N]。平均軸応力度は圧縮正、横筋比は等価壁厚に換算する。
+pub fn wall_shear_guarantee(inp: &RcWallShearInput) -> Result<f64, String> {
+    let pwh = inp.pwh_ratio * inp.t / inp.te;
+    if inp.opening.is_some()
+        || !pwh.is_finite()
+        || pwh < 0.
+        || !inp.sigma_wh.is_finite()
+        || inp.sigma_wh <= 0.
+    {
+        return Err("無開口壁の横筋比・強度を確認できません".into());
+    }
+    let mean = RcWallShearInput {
+        method: RcWallShearMethod::ArakawaMean,
+        ..*inp
+    };
+    let capacity_n = wall_shear_ultimate_at_stress(&mean, inp.sigma_0, pwh)?;
+    if !capacity_n.is_finite() || capacity_n <= 0. {
+        return Err("耐力壁の保証設計用せん断耐力が非正または非有限です".into());
+    }
+    Ok(capacity_n)
+}
+
+fn wall_shear_ultimate_at_stress(
+    inp: &RcWallShearInput,
+    sigma_0: f64,
+    pwh: f64,
+) -> Result<f64, String> {
     if !inp.sigma_0.is_finite() || !inp.fc.is_finite() {
         return Err("壁脚の平均軸方向応力度またはFcが非有限です".into());
     }
@@ -175,13 +207,6 @@ fn wall_shear_ultimate_at_stress(inp: &RcWallShearInput, sigma_0: f64) -> Result
     let pte = 100.0 * inp.tension_column_at / (inp.te * d);
     let j = 7.0 / 8.0 * d;
     let shear_span_ratio = wall_shear_span_ratio(inp.shear_span_ratio);
-    let pwh = if inp.te > 0.0 {
-        (inp.pwh_ratio.max(0.0) * inp.t / inp.te)
-            .min(0.012)
-            .min(2.0 * inp.pwv_ratio.max(0.0))
-    } else {
-        0.0
-    };
     let (k, denom) = match inp.method {
         RcWallShearMethod::ArakawaMin => (0.053, shear_span_ratio + 0.12),
         RcWallShearMethod::ArakawaMean => (0.068, (shear_span_ratio + 0.12).sqrt()),
@@ -341,6 +366,7 @@ mod tests {
             opening: None,
         };
         assert!((wall_shear_ultimate(&input).unwrap() - 1_495_316.044904383).abs() < 1e-6);
+        assert!((wall_shear_guarantee(&input).unwrap() - 1_962_988.493518).abs() < 1e-6);
         input.method = RcWallShearMethod::ArakawaMean;
         assert!((wall_shear_ultimate(&input).unwrap() - 1_962_988.493518).abs() < 1e-6);
     }

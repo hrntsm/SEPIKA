@@ -9,8 +9,6 @@ use sepika_solver::statics::analysis::SeismicDir;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReviewKind {
     WallFailurePrevention,
-    SideColumnInteraction,
-    TensionShear,
     LocalCollapseOnRemoval,
     BeamResistance,
 }
@@ -114,9 +112,9 @@ mod tests {
                 run_id: "a".into(),
                 step: 1,
                 member: ElemId(2),
-                kind: ReviewKind::SideColumnInteraction,
+                kind: ReviewKind::WallFailurePrevention,
             },
-            requirement: "面外作用".into(),
+            requirement: "壁の曲げ圧縮破壊".into(),
             satisfied: None,
             basis: String::new(),
         };
@@ -137,7 +135,7 @@ mod tests {
         assert!(!proof.removal_causes_collapse());
         proof.target.kind = ReviewKind::LocalCollapseOnRemoval;
         assert!(proof.removal_causes_collapse());
-        proof.target.kind = ReviewKind::SideColumnInteraction;
+        proof.target.kind = ReviewKind::WallFailurePrevention;
         proof.target.purpose = EvaluationPurpose::HoldingCapacity;
         assert!(proof.validate(&[item]).is_err());
     }

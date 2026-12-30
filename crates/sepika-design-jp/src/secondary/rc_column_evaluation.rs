@@ -1,5 +1,4 @@
-mod biaxial;
-use super::adoption::{MemberReview, ReviewKind};
+pub(super) mod biaxial;
 use super::rc_column_confirmation::{
     confirmation, ColumnInputs, RcColumnConfirmation, RcColumnHinges, RcColumnLocalDirection,
 };
@@ -200,7 +199,6 @@ pub struct ColumnChecks {
     pub candidates: HashMap<ElemId, MemberRank>,
     pub details: Vec<String>,
     pub unavailable: Vec<String>,
-    pub member_reviews: Vec<MemberReview>,
 }
 
 /// DsとQuの確認済み応答で両方向の付着を照査する。
@@ -311,11 +309,6 @@ pub fn evaluate_columns(
         .map(|(id, profile)| (*id, profile))
         .collect();
     let mut checks = ColumnChecks::default();
-    let push_sign = if sign > 0. {
-        sepika_solver::nonlinear::pushover::PushoverSign::Positive
-    } else {
-        sepika_solver::nonlinear::pushover::PushoverSign::Negative
-    };
     let adjacency = NodeAdjacency::primary_frame(model);
     let walls = crate::secondary::rc_column_shape::ColumnRankWalls::new(model);
     let purpose = match point.purpose {
@@ -473,7 +466,6 @@ pub fn evaluate_columns(
             let both = path_directions.is_some_and(|path| path.bending_or_shear == [true, true]);
             let mut axes = [None, None];
             let mut side = false;
-            let mut tensile_reference = false;
             let resultant = if circular && both {
                 paired_profiles.and_then(|(p, _)| biaxial::resultant(p))
             } else {
@@ -559,9 +551,6 @@ pub fn evaluate_columns(
                     ColumnShearSections::new(total, gravity, axis)
                 });
                 let mut conditions = ColumnShearConditions {
-                    tension_in_history: current
-                        .and_then(|a| a.path_min_axial_n)
-                        .is_some_and(|n| n < 0.),
                     slit_wing_anchorage: confirmation.is_some_and(|c| c.slit_wing_anchorage),
                     ..Default::default()
                 };
@@ -774,7 +763,7 @@ pub fn evaluate_columns(
                 let result = match super::rc_column_ds::evaluate_with_amplification(
                     shape,
                     check,
-                    !point.maximum_ds_layers.contains(&layer),
+                    !super::holding_ds::omit_shear_amplification(point, layer),
                 ) {
                     Ok(result) => result,
                     Err(reason) => {
@@ -785,16 +774,7 @@ pub fn evaluate_columns(
                         continue;
                     }
                 };
-                let tension = result.shear_reference.filter(|_| {
-                    !matches!(
-                        check.shear_conditions.basis,
-                        ColumnShearBasis::CommonActions
-                    )
-                });
-                if let (Some(shear), Some(sections)) =
-                    (result.shear.ok().or(tension), section_actions.as_ref())
-                {
-                    tensile_reference |= tension.is_some();
+                if let (Ok(shear), Some(sections)) = (result.shear, section_actions.as_ref()) {
                     axes[axis] = Some(biaxial::Axis {
                         resistance: shear.resistance,
                         factor: shear.factor,
@@ -802,10 +782,7 @@ pub fn evaluate_columns(
                         primary: compare,
                     });
                 }
-                let mut shear = match result
-                    .shear
-                    .or_else(|reason| result.shear_reference.ok_or(reason))
-                {
+                let mut shear = match result.shear {
                     Ok(shear) => format!(
                         "QD={:.1} kN、Qsu={:.1} kN（{}）、n={:.2}、耐力式用M/(Qd)={:.3}、{}",
                         shear.required_n / 1000.0,
@@ -837,18 +814,9 @@ pub fn evaluate_columns(
                     Err(_) if guarantee_exclusion.is_some() => {
                         guarantee_exclusion.unwrap().to_owned()
                     }
-                    Err(_)
-                        if current.is_some_and(|actions| {
-                            actions
-                                .path_min_axial_n
-                                .is_some_and(|axial_n| axial_n < 0.0)
-                        }) =>
-                    {
-                        "引張軸力を含む載荷経路のため設計用FD（参考耐力未算定）".to_owned()
-                    }
                     Err(reason) => reason.to_owned(),
                 };
-                if let Some(check) = result.shear.ok().or(result.shear_reference) {
+                if let Ok(check) = result.shear {
                     if let Some([ni, nj]) = check.yield_axial_n {
                         shear.push_str(&format!(
                             "。両梁面の降伏時軸力 i={:.1}、j={:.1} kN",
@@ -868,17 +836,8 @@ pub fn evaluate_columns(
                             "一体・定着を仮定。偏心による低下は別途確認"
                         });
                     }
-                    if result.shear_reference.is_some() {
-                        shear = format!(
-                            "載荷履歴または降伏時軸力に引張があるため設計用FD（実破壊とは別）。参考種別 {}、参考値 {shear}",
-                            result.tension_reference_rank.map_or_else(||"未算定".to_owned(),|rank|format!("{rank:?}"))
-                        );
-                    }
                 }
-                if let (Some(sections), Some(check)) = (
-                    section_actions.as_ref(),
-                    result.shear.ok().or(result.shear_reference),
-                ) {
+                if let (Some(sections), Ok(check)) = (section_actions.as_ref(), result.shear) {
                     if let Some((position_mm, section)) =
                         sections.section_at(check.interval_section)
                     {
@@ -1044,39 +1003,12 @@ pub fn evaluate_columns(
                         shear.push_str(&format!("。{note}"));
                     }
                     checks.details.push(format!("{prefix} {shear}{hoop_text}"));
-                    if result.holds_qu(&check, &adoption)
-                        && !(adopted.is_some()
-                            && !compression_fd
-                            && !check.brittle_confirmed
-                            && !simultaneous_actions
-                            && tension.is_some_and(|s| s.passes() && s.raw.passes()))
-                    {
+                    if result.holds_qu(&check, &adoption) {
                         unavailable.push(format!("{prefix} {shear}"));
                     }
                 }
             }
-            if tensile_reference {
-                checks.member_reviews.push(MemberReview::required(
-                    point,
-                    push_sign,
-                    elem.id,
-                    ReviewKind::TensionShear,
-                    format!(
-                        "{prefix} 引張軸力を含む載荷経路でのせん断破壊防止・抵抗維持を別途確認"
-                    ),
-                ));
-            }
-            if !both {
-                continue;
-            }
-            if side {
-                checks.member_reviews.push(MemberReview::required(
-                    point,
-                    push_sign,
-                    elem.id,
-                    ReviewKind::SideColumnInteraction,
-                    format!("{prefix} 耐震壁面内と側柱面外の同時作用による耐力低下は別途確認"),
-                ));
+            if !both || side {
                 continue;
             }
             let bending = (|| {
@@ -1106,13 +1038,7 @@ pub fn evaluate_columns(
                 };
                 let line = format!(
                     "{prefix} {name} 検定比 {ratio:.5}（{}）",
-                    if ratio > 1. {
-                        "超過"
-                    } else if is_shear && tensile_reference {
-                        "引張を含むため参考"
-                    } else {
-                        "適合"
-                    }
+                    if ratio > 1. { "超過" } else { "耐力以下" }
                 );
                 checks.details.push(line.clone());
                 if ratio > 1. {

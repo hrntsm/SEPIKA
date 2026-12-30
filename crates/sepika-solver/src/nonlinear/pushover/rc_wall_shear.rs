@@ -4,7 +4,7 @@ use super::{PushoverResult, PushoverSign, PushoverTermination};
 use crate::statics::analysis::SeismicDir;
 use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementKind, LoadCase, Model};
-use sepika_element::behavior::{Ctx, ElementBehavior, ElementUpdateError};
+use sepika_element::behavior::{Ctx, ElementBehavior, ElementUpdateError, FiberSectionState};
 use sepika_element::factory::StrengthBasis;
 use sepika_element::wall::static_face::{StaticWallFace, WallFaceForces};
 use sepika_element::wall::wall_element::{RcWallShearParameters, WallElement};
@@ -106,6 +106,17 @@ pub struct RcWallShearHistory {
 pub struct RcWallSideColumnFaces {
     axial_tolerance_n: f64,
     forces: Vec<(ElemId, [[f64; 6]; 2])>,
+    #[serde(default)]
+    compression: Vec<(ElemId, f64)>,
+}
+
+impl RcWallSideColumnFaces {
+    /// 壁柱・側柱の確定断面におけるコンクリートの最大圧縮ひずみ比。重複・欠落・不正値は None。
+    pub fn compression_ratio(&self, id: ElemId) -> Option<f64> {
+        let mut entries = self.compression.iter().filter(|r| r.0 == id);
+        let ratio = entries.next()?.1;
+        (entries.next().is_none() && ratio.is_finite() && ratio >= 0.).then_some(ratio)
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -888,9 +899,26 @@ impl RcWallShearSystem {
         Ok(())
     }
 
-    pub(super) fn commit(&mut self, recorder: &mut StepRecorder<'_>) {
+    pub(super) fn commit(
+        &mut self,
+        recorder: &mut StepRecorder<'_>,
+        behaviors: &[Box<dyn ElementBehavior>],
+    ) {
+        let mut compression = Vec::new();
+        for wall in &self.walls {
+            let columns = wall.columns.map(|(id, index, _)| (id, index));
+            for (id, index) in std::iter::once((wall.input.id, wall.position)).chain(columns) {
+                if let Some(peak) = behaviors[index]
+                    .fiber_section_states()
+                    .and_then(|states| FiberSectionState::peak_concrete_compression_ratio(&states))
+                {
+                    compression.push((id, peak));
+                }
+            }
+        }
         let checks = std::mem::take(&mut self.trial);
         let faces = RcWallSideColumnFaces {
+            compression,
             axial_tolerance_n: self.axial_tolerance_n,
             forces: self
                 .trial_faces

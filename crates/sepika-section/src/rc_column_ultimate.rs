@@ -42,6 +42,20 @@ impl UltimateColumn {
             })
     }
 
+    fn force_n(&self, f: &PlasticFiber, strain: f64) -> f64 {
+        let concrete = if strain > 0. {
+            self.concrete.compression(strain).0
+        } else {
+            0.
+        };
+        let stress = if f.region == FiberRegion::Rebar {
+            (f.young * strain).clamp(-f.sigma_t, -f.sigma_c) - concrete
+        } else {
+            concrete
+        };
+        f.area * stress
+    }
+
     fn limit(&self, axial_n: f64, angle: f64) -> Option<[f64; 2]> {
         let (s, c) = angle.sin_cos();
         let [b, d] = self.size_mm;
@@ -60,17 +74,7 @@ impl UltimateColumn {
             let mut m = [0.; 2];
             for f in &self.fibers {
                 let strain = peak - curvature * (edge_mm - c * f.y - s * f.z);
-                let concrete = if strain > 0. {
-                    self.concrete.compression(strain).0
-                } else {
-                    0.
-                };
-                let stress = if f.region == FiberRegion::Rebar {
-                    (f.young * strain).clamp(-f.sigma_t, -f.sigma_c) - concrete
-                } else {
-                    concrete
-                };
-                let force = f.area * stress;
+                let force = self.force_n(f, strain);
                 n += force;
                 m[0] += force * f.y;
                 m[1] += force * f.z;
@@ -85,6 +89,14 @@ impl UltimateColumn {
             }
         }
         None
+    }
+
+    /// 一様圧縮時のコンクリート圧縮強度時の軸力 [N]。主筋位置はコンクリートを置換する。
+    pub fn compression_limit_n(&self) -> f64 {
+        self.fibers
+            .iter()
+            .map(|f| self.force_n(f, self.concrete.eps_c0))
+            .sum()
     }
 
     /// 圧縮正の軸力 [N] と局所 Mz・My [N·mm]。軸力と曲げ方向が釣り合わなければ未判定。
@@ -132,6 +144,11 @@ mod tests {
             },
         };
         UltimateColumn::new(&shape, 24., 345.).unwrap()
+    }
+    #[test]
+    fn 一様圧縮は主筋位置のコンクリートを二重に数えない() {
+        // 600角、Fc24、直径22mmの主筋8本が345 N/mm²で降伏。
+        assert!((section(600., 600.).compression_limit_n() - 9_616_180.802).abs() < 0.01);
     }
     #[test]
     fn 軸力ゼロの正方形柱は圧縮域の帯積分と一致する() {
