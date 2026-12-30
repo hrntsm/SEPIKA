@@ -102,32 +102,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: browser
-      - name: ビルドと試験に使うツールを準備
-        shell: pwsh
-        run: |
-          $binding = Select-String -Path Cargo.lock -Pattern '^name = "wasm-bindgen"$' -Context 0,1
-          $version = $binding.Context.PostContext[0].Split('"')[1]
-          cargo install wasm-bindgen-cli --version "=$version" --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm install --prefix "$env:RUNNER_TEMP/sepika" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
-      - name: Web版のビルド
-        shell: pwsh
-        run: ./crates/sepika-desktop/web/build.ps1
-      - name: 表示例の編集・復元・計算・OVIKA の入出力
-        shell: pwsh
-        run: |
-          $env:NODE_PATH = "$env:RUNNER_TEMP/sepika/node_modules"
-          foreach ($browser in "chrome","msedge") {
-            node crates/sepika-desktop/web/smoke.cjs target/sepika-web $browser
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-
+      - uses: ./.github/actions/web
 
   # ブランチ保護の必須チェック名「テスト」を維持するための集約ジョブ。
   test-gate:

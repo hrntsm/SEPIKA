@@ -98,7 +98,10 @@ impl EntityInputHandler for Shell {
 
 impl Shell {
     fn accepts_text(&self) -> bool {
-        !self.loading && !self.review.editing_conditions() && self.editor.guard.is_none()
+        !self.loading
+            && !self.review.editing_conditions()
+            && self.editor.guard.is_none()
+            && (!self.start.visible || self.start_accepts_text())
     }
 
     pub(super) fn commit_text(&mut self, range: Option<Range<usize>>, text: &str) {
@@ -126,6 +129,9 @@ impl Shell {
             if !self.editor.edit_field(&mut self.command, text) {
                 self.command.push_str(text);
             }
+        }
+        if self.start.visible {
+            self.reset_start_search();
         }
         self.editor.input_changed();
         self.dirty = true;

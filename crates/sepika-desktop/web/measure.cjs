@@ -36,7 +36,7 @@ async function measure(page, file) {
   const ready = async (state) => {
     await page.waitForFunction((k) =>
       document.querySelector("#status").dataset.mark === k &&
-      document.querySelector("#sheet")?.width === 1440 &&
+      (k === "start" || document.querySelector("#sheet")?.width === 1440) &&
       document.querySelector("canvas:not(#sheet)")?.width === 1440, state);
     await page.evaluate(() =>
       new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
@@ -49,7 +49,7 @@ async function measure(page, file) {
       return Math.round((await init()).memory.buffer.byteLength / 1048576);
     });
   await page.goto("http://127.0.0.1:" + server.address().port + "/");
-  const firstMs = await ready("sample");
+  const firstMs = await ready("start");
   await page.waitForFunction(() => navigator.serviceWorker.controller);
   console.log({ firstMs, transferred, mainMiB: await memory(page) });
   await page.locator("#input").setInputFiles(file);
@@ -57,7 +57,9 @@ async function measure(page, file) {
   await page.context().setOffline(true);
   const res = await page.reload();
   assert(res.fromServiceWorker());
-  const restoreMs = await ready("restored");
+  await ready("start");
+  await page.keyboard.press("Enter");
+  const restoreMs = await ready("opened");
   console.log({ restoreMs, mainMiB: await memory(page) });
   for (
     const command of ["prepare", "solve", "check", "seismic", "save", "save", "calculate", "save"]
@@ -83,6 +85,7 @@ async function measure(page, file) {
     }
     await page.waitForFunction(() => globalThis.measurement.starts === globalThis.measurement.ends);
     const { gap, wait } = await page.evaluate(() => globalThis.measurement);
+    if (command === "seismic") await page.keyboard.press("Escape");
     const worker = page.workers()[0];
     const size = download
       ? require("node:fs").statSync(await (await download).path()).size

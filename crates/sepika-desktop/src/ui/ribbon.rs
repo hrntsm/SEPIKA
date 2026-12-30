@@ -15,6 +15,12 @@ impl Controls<'_, '_> {
             .text_color(rgb(WHITE))
             .child(
                 div()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        self.cx
+                            .listener(|s, _: &MouseDownEvent, _, cx| s.run(Action::Home, cx)),
+                    )
                     .size(px(30.))
                     .flex_shrink_0()
                     .rounded(px(7.))
@@ -63,7 +69,7 @@ impl Controls<'_, '_> {
                         } else if s.project.path.is_some() {
                             "保存済"
                         } else {
-                            "表示例"
+                            "例題"
                         }
                     }))
             })

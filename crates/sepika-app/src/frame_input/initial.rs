@@ -44,6 +44,37 @@ pub fn new_frame(mut spec: FrameSpec, initial: InitialFrame) -> Result<Model, St
             axis.nodes.clear();
         }
     }
+    register_sections(&mut model)?;
+    Ok(model)
+}
+
+pub fn office_spec() -> FrameSpec {
+    FrameSpec {
+        x_spans: vec![6000., 9000., 6000.],
+        y_spans: vec![6000., 6000.],
+        story_heights: vec![3600.; 3],
+        story_names: ["1階", "2階", "3階", "R階"].map(String::from).to_vec(),
+        ..Default::default()
+    }
+}
+
+/// 断面変更の練習用。全層に事務室用途の床板を配置し、壁を版なしとする。
+pub fn office_example() -> Result<Model, String> {
+    let mut model = frame_model(&office_spec())?;
+    // 自動生成された床の断面と材料を、新規物件と同じ見本断面群に揃える。
+    model.materials.clear();
+    model.sections.clear();
+    for slab in &mut model.slabs {
+        slab.plate.section = Some(SectionId(5));
+    }
+    register_sections(&mut model)?;
+    for r in &mut model.wall_assignment_regions.regions {
+        r.assignment = sepika_core::model::PlateAssignment::NoPlate;
+    }
+    Ok(model)
+}
+
+fn register_sections(model: &mut Model) -> Result<(), String> {
     let presets = material_presets();
     for (id, grade, mark, usage, shape) in [
         (
@@ -170,7 +201,7 @@ pub fn new_frame(mut spec: FrameSpec, initial: InitialFrame) -> Result<Model, St
         e.section = Some(SectionId(u32::from(z(0) != z(1))));
     }
     model.rebuild_assignment_regions()?;
-    Ok(model)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -71,7 +71,16 @@ a { color: var(--link); }
 .example img { width: 38%; }
 .example h2 { margin: 0; }
 .example p { margin: 0.35rem 0; }
-.example .open-report {
+.web-app {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.5rem;
+    margin-top: 1.5rem;
+}
+
+.web-app div { flex: 1 1 24rem; }
+.open-report {
     display: inline-block;
     margin: 0.7rem 0;
     border-radius: 0.35rem;

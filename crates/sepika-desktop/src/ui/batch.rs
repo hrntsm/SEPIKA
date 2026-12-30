@@ -511,10 +511,7 @@ pub(super) fn layout(f: &mut Frame, w: f32, h: f32, table: bool, compare: bool) 
         let height = (h * 0.24)
             .clamp(130., 280.)
             .min((h - FOOT - DOCK_TAB - HEADER - SHEET_HEADER - 145.).max(32.));
-        f.bottom = h - FOOT - DOCK_TAB - height;
-        for (_, r) in &mut f.panes {
-            r.h = f.bottom - r.y;
-        }
+        f.reserve_dock(h, height);
     }
     if compare {
         let width = (w - f.nav - f.inspector) * 0.5;

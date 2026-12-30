@@ -2,7 +2,10 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const base = process.env.SEPIKA_BASE_PATH || "/";
 const files = new Map([
+  ["/LICENSE.txt", ["LICENSE.txt", "text/plain; charset=utf-8"]],
+  ["/LICENSE-LAPACK.txt", ["LICENSE-LAPACK.txt", "text/plain; charset=utf-8"]],
   ["/OFL.txt", ["OFL.txt", "text/plain; charset=utf-8"]],
   ["/worker.js", ["worker.js", "text/javascript"]],
   ["/bridge.js", ["bridge.js", "text/javascript"]],
@@ -14,8 +17,9 @@ const files = new Map([
 ]);
 const root = path.resolve(process.argv[2] || "target/sepika-web");
 const server = http.createServer((req, res) => {
-  if (!files.has(req.url)) return res.writeHead(404).end();
-  const [name, type] = files.get(req.url);
+  const asset = req.url.startsWith(base) ? "/" + req.url.slice(base.length) : null;
+  if (!files.has(asset)) return res.writeHead(404).end();
+  const [name, type] = files.get(asset);
 
   const file = path.join(root, name);
   if (!fs.existsSync(file)) return res.writeHead(404).end();
@@ -37,7 +41,7 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(source).pipe(res);
 });
 server.listen(Number(process.env.SEPIKA_PORT || 48737), "127.0.0.1", () => {
-  const url = "http://127.0.0.1:" + server.address().port + "/";
+  const url = "http://127.0.0.1:" + server.address().port + base;
   console.log(
     "SEPIKA Web版 | 設計に使う場合は Windows 版で再計算してください。確定編集と計算記録をこのブラウザ内で物件ごとに自動保存します。\n" +
       url + "\nCtrl+C で終了",

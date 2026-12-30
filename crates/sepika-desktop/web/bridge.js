@@ -40,7 +40,10 @@ globalThis.beginCalculation = (view) => {
   const job = active = ++seq;
   const bytes = view.slice();
   try {
-    worker ??= new Worker("/worker.js", { type: "module", name: "SEPIKA 計算" });
+    worker ??= new Worker(new URL("./worker.js", import.meta.url), {
+      type: "module",
+      name: "SEPIKA 計算",
+    });
     worker.onerror = (e) => {
       if (active === job) finish("計算処理を開始できません　" + e.message, true);
     };

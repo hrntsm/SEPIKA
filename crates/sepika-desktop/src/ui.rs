@@ -86,6 +86,8 @@ fn offset(p: [f32; 2], origin: [f32; 2]) -> [f32; 2] {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
+    Home,
+    Lesson(lesson::Step),
     Review(review::Cmd),
     Calculation(calculation::Cmd),
     Output(output::Cmd),
@@ -162,7 +164,16 @@ impl WindowPick {
         d[0].hypot(d[1]) > 3.
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+enum ProjectOrigin {
+    Opened,
+    New,
+    Example,
+}
+
 pub struct Shell {
+    start: start::Start,
+    lesson: lesson::Lesson,
     autosave: autosave::Autosave,
     #[cfg(windows)]
     recovery: Option<sepika_app::app::Recovery>,
@@ -216,6 +227,8 @@ impl Shell {
         });
         let state = State::default();
         let mut shell = Self {
+            start: start::Start::default(),
+            lesson: lesson::Lesson::default(),
             autosave: autosave::Autosave::opened(&state.project),
             #[cfg(windows)]
             recovery: None,
@@ -238,12 +251,15 @@ impl Shell {
             command: String::new(),
             previous: String::new(),
             repeat_tool: None,
-            history: vec!["表示例　Ctrl＋O で SEPIKA の物件（.ovika）を開けます".into()],
+            history: vec!["Ctrl＋O で物件を開く　F1 で操作ガイド".into()],
             started: false,
             dirty: true,
             detached: false,
             last: None,
         };
+        shell.start.visible = true;
+        #[cfg(windows)]
+        shell.start.load_recent();
         #[cfg(windows)]
         if let Some(path) = std::env::args_os().nth(1) {
             shell.open(path.into(), cx)
@@ -254,7 +270,7 @@ impl Shell {
         shell.listen_storage(cx);
         shell
     }
-    fn install_project(&mut self, p: Project, new: bool) {
+    fn install_project(&mut self, p: Project, origin: ProjectOrigin) {
         for warning in &p.warnings {
             self.log(format!("Warn　{warning}"))
         }
@@ -272,16 +288,22 @@ impl Shell {
         self.calculation = Default::default();
         #[cfg(windows)]
         self.discard_recovery();
-        self.autosave.reset(&p, new);
+        self.start = start::Start::default();
+        self.lesson = lesson::Lesson::default();
+        self.autosave.reset(&p, origin == ProjectOrigin::New);
         self.state.load(p);
+        self.state.dock = Dock::Command;
         self.preedit = None;
-        if new {
-            self.state.stage = 0;
-            #[cfg(target_arch = "wasm32")]
-            storage::new_project();
-        } else {
-            #[cfg(windows)]
+        #[cfg(windows)]
+        if origin == ProjectOrigin::Opened {
             crate::prefs::restore(&mut self.state);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if origin != ProjectOrigin::Opened {
+            storage::new_project(&self.state.project.title);
+        }
+        if origin == ProjectOrigin::Example {
+            self.begin_lesson();
         }
         self.table_scroll = Default::default();
         self.sheets.clear();
@@ -599,6 +621,14 @@ impl Shell {
             return;
         }
         let msg = match a {
+            Action::Home => {
+                self.show_start(cx);
+                return;
+            }
+            Action::Lesson(step) => {
+                self.lesson_step(step, cx);
+                return;
+            }
             Action::Sources => {
                 s.sources_open = !s.sources_open;
                 cx.notify();
@@ -1119,9 +1149,19 @@ impl Shell {
         if self.preedit.is_some() {
             return;
         }
+        // ブラウザの既定動作を残すと、Enter が改行入力からも再送される。
         #[cfg(target_arch = "wasm32")]
-        if e.keystroke.key_char.is_some() && !e.keystroke.modifiers.control {
+        if (e.keystroke.key_char.is_some() && !e.keystroke.modifiers.control)
+            || matches!(
+                e.keystroke.key.as_str(),
+                "enter" | "tab" | "escape" | "backspace" | "up" | "down" | "f1"
+            )
+        {
             cx.stop_propagation();
+        }
+        if self.start.visible {
+            self.start_key(e, cx);
+            return;
         }
         if self.review.editing_conditions() && self.editor.guard.is_none() {
             self.conditions_key(e, cx);
@@ -1307,6 +1347,7 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         "recorded" | "検定記録" => Action::Recorded,
         "check" | "断面算定" | "一括検定" => Action::Check,
         "triple" => Action::Layout(Layout::Triple),
+        "start" | "スタート" => Action::Home,
         "open" => Action::Open,
         "save" => Action::Build(Build::Save(false)),
         "saveas" => Action::Build(Build::Save(true)),
@@ -1424,6 +1465,7 @@ mod dock;
 mod files;
 mod floor_checks;
 mod ime;
+mod lesson;
 mod mpc;
 mod output;
 mod ratios;
@@ -1433,6 +1475,7 @@ mod schedule;
 mod section_figure;
 mod sidebars;
 mod sources;
+mod start;
 mod table;
 mod viewport;
 struct Controls<'a, 'b> {
@@ -1479,6 +1522,19 @@ impl Render for Shell {
         let w = f32::from(size.width);
         let h = f32::from(size.height);
         let scale = window.scale_factor();
+        if self.start.visible {
+            if self.started
+                && self.dirty
+                && let Ok(gpu) = &mut self.renderer
+            {
+                match gpu.draw(&mut [], [w, h], scale) {
+                    Ok(true) => self.dirty = false,
+                    Ok(false) => window.request_animation_frame(),
+                    Err(e) => self.renderer = Err(format!("{e:#}")),
+                }
+            }
+            return self.start_view(w, h, cx).into_any_element();
+        }
         let mut f = self.state.frame(w, h);
         let comparison = if self.editor.tool == Some(Tool::Copy) {
             self.editor.transfer.comparison()
@@ -1487,6 +1543,9 @@ impl Render for Shell {
         };
         let table = self.state.dock == Dock::Command
             && (self.editor.tool == Some(Tool::Grid) || !self.editor.transfer.details.is_empty());
+        if self.lesson.enabled && self.state.dock == Dock::Command && !self.state.expanded {
+            f.reserve_dock(h, 124.);
+        }
         batch::layout(&mut f, w, h, table, comparison.is_some());
         let c = Colors::new(&self.state);
         if !self.started {
@@ -1731,7 +1790,7 @@ impl Render for Shell {
         {
             root = root.child(menu);
         }
-        root
+        root.into_any_element()
     }
 }
 #[cfg(test)]

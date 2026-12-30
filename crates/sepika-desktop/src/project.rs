@@ -1,7 +1,7 @@
 use anyhow::{Result, bail};
 use sepika_app::{
     app::App,
-    geometry::{Frame, FrameSpec, FrameTarget, build_frame, vec3::dist},
+    geometry::{Frame, FrameTarget, build_frame, vec3::dist},
     ids::{SectionId, SlabId, StoryId, WallPlateId},
     model::{ElementKind, MemberPosition, Model, Section, SupportMemberId},
 };
@@ -116,13 +116,7 @@ impl Project {
 
     pub fn example() -> Self {
         let mut model = sepika_app::frame_input::initial::new_frame(
-            FrameSpec {
-                x_spans: vec![6000., 9000., 6000.],
-                y_spans: vec![6000., 6000.],
-                story_heights: vec![3600.; 3],
-                story_names: ["1階", "2階", "3階", "R階"].map(String::from).to_vec(),
-                ..Default::default()
-            },
+            sepika_app::frame_input::initial::office_spec(),
             sepika_app::frame_input::initial::InitialFrame::Frame,
         )
         .expect("表示例の架構");
@@ -137,6 +131,15 @@ impl Project {
         p.created = false;
         p
     }
+    pub fn office() -> Result<Self> {
+        let model =
+            sepika_app::frame_input::initial::office_example().map_err(anyhow::Error::msg)?;
+        let mut project = Self::from_frame(model)?;
+        project.title = "青葉事務所（例題）".into();
+        project.created = false;
+        Ok(project)
+    }
+
     pub fn from_frame(model: Model) -> Result<Self> {
         let mut app = Box::<App>::default();
         if !app.load_model(model) {

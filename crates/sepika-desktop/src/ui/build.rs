@@ -94,6 +94,7 @@ pub(super) enum Command {
     Check(usize),
     RepairRow(usize),
 }
+pub(super) const FRAME_DEFAULT: &str = "6000,9000,6000 / 6000,6000 / 3600,3600,3600";
 pub(super) enum Guard {
     Close,
     Open,
@@ -722,7 +723,7 @@ impl Shell {
                     return Ok(String::new());
                 }
                 Some(Guard::New(p)) => {
-                    self.install_project(*p, true);
+                    self.install_project(*p, ProjectOrigin::New);
                     return Ok("新規物件を作成しました".into());
                 }
                 #[cfg(windows)]
@@ -730,7 +731,7 @@ impl Shell {
                 #[cfg(windows)]
                 Some(Guard::Recover(copy)) => {
                     let project = Project::recovered(&copy)?;
-                    self.install_project(project, false);
+                    self.install_project(project, ProjectOrigin::Opened);
                     self.recovery = Some(copy);
                     return Ok("復元しました。正式な保存先を指定して保存してください".into());
                 }
@@ -1127,7 +1128,7 @@ impl Shell {
                     editor.section = s.selected.and_then(|i| s.project.members[i].sections[1])
                 }
                 if t == Tool::New {
-                    self.command = "6000,9000,6000 / 6000,6000 / 3600,3600,3600".into()
+                    self.command = FRAME_DEFAULT.into()
                 }
                 self.editor = editor;
                 return Ok(format!("{}　設定を確認して入力してください", t.name()));
@@ -1266,7 +1267,7 @@ impl Shell {
                 self.ask(Guard::New(Box::new(p)), cx);
                 return Ok("未保存の変更があります".into());
             }
-            self.install_project(p, true);
+            self.install_project(p, ProjectOrigin::New);
             return Ok("新規物件を作成しました".into());
         }
         if let Tool::Transform(k) = t

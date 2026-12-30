@@ -1,6 +1,7 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 process.env.SEPIKA_PORT = "0";
+const base = process.env.SEPIKA_BASE_PATH || "/";
 const server = require("./serve.cjs");
 
 async function test(channel) {
@@ -43,7 +44,7 @@ async function test(channel) {
     await frame();
   };
   // GPUI はキャンバス描画のため、同じ画面内の地域係数 Z の表示を比較する。
-  const field = () => page.screenshot({ clip: { x: 314, y: 727, width: 42, height: 18 } });
+  const field = () => page.screenshot({ clip: { x: 109, y: 734, width: 42, height: 18 } });
   const download = async () => {
     const event = page.waitForEvent("download");
     await command("save");
@@ -54,10 +55,27 @@ async function test(channel) {
     return Buffer.concat(data);
   };
   try {
-    await page.goto("http://127.0.0.1:" + server.address().port + "/");
-    await mark("sample");
+    const url = "http://127.0.0.1:" + server.address().port + base;
+    await page.goto(url);
+    const start = async () => {
+      await mark("start");
+      await page.waitForFunction(() =>
+        document.querySelector("canvas:not(#sheet)")?.width === 1440
+      );
+      await frame();
+    };
+    await start();
+    await page.keyboard.press("F1");
+    await page.keyboard.type("size");
+    await page.keyboard.press("Escape");
+    await frame();
+    await page.keyboard.press("Enter");
+    await mark("new");
+    assert.match(await page.locator("#status").innerText(), /青葉事務所/);
     assert.equal(await page.title(), "SEPIKA Web版");
     await ready();
+    const scope = await page.evaluate(async () => (await navigator.serviceWorker.ready).scope);
+    assert.equal(scope, url);
     const cdp = await page.context().newCDPSession(page);
     const compose = (text) =>
       cdp.send("Input.imeSetComposition", {
@@ -83,6 +101,26 @@ async function test(channel) {
     await page.keyboard.press("Escape");
     await frame();
     const sample = await download();
+    await page.evaluate(() => {
+      globalThis.lessonRuns = [];
+      document.addEventListener(
+        "calculation-state",
+        (event) => globalThis.lessonRuns.push(event.detail),
+      );
+    });
+    await command("check");
+    await page.waitForFunction(() => globalThis.lessonRuns.length === 2);
+    await frame();
+    // 初回の検定結果から 2階 G1 の変更案を開き、確定後に再検定する。
+    await page.mouse.click(312, 775);
+    await frame();
+    await page.keyboard.press("Enter");
+    await mark("saved");
+    assert.match(await page.locator("#status").innerText(), /青葉事務所/);
+    await command("check");
+    await page.waitForFunction(() => globalThis.lessonRuns.length === 4);
+    await frame();
+    assert(!(await download()).equals(sample));
     const load = () =>
       page.locator("#input").setInputFiles({
         name: "例題.ovika",
@@ -90,10 +128,13 @@ async function test(channel) {
         buffer: sample,
       });
     await load();
+    await page.waitForFunction(() =>
+      document.querySelector("#status").innerText.includes("例題.ovika")
+    );
     await mark("saved");
     await command("seismic");
     const initial = await field();
-    await page.mouse.click(110, 710);
+    await page.mouse.click(110, 743);
     await frame();
     await page.evaluate(() => {
       const status = document.querySelector("#status");
@@ -115,10 +156,17 @@ async function test(channel) {
     await page.context().setOffline(true);
     const response = await page.reload();
     assert(response.fromServiceWorker());
-    await mark("restored");
+    for (const license of ["OFL.txt", "LICENSE.txt", "LICENSE-LAPACK.txt"]) {
+      assert(await page.evaluate(async (name) => (await fetch(name)).ok, license));
+    }
+    await start();
+    await page.keyboard.press("Enter");
+    await mark("opened");
     await ready();
     await command("seismic");
     assert((await field()).equals(edited), "再読込後に地域係数 Z が一致しません");
+    await page.keyboard.press("Escape");
+    await frame();
     // 最初の応答を止め、処理時間に依存せず Esc と再実行を確認する。
     await page.evaluate(() => {
       globalThis.runs = [];
@@ -141,19 +189,30 @@ async function test(channel) {
     await page.waitForFunction(() => globalThis.runs.length === 4);
     await frame();
     assert.deepEqual(await page.evaluate(() => globalThis.runs), [true, false, true, false]);
-    await mark("restored");
+    await mark("opened");
     await command("calculate");
     await page.mouse.click(380, 691);
     await mark("saved");
     const recorded = await download();
     assert(recorded.length > sample.length, "計算記録を含む OVIKA を取得できません");
-    if (process.env.SEPIKA_HANDOFF_DIR) {
+    const handoff = (name, bytes) => {
+      if (!process.env.SEPIKA_HANDOFF_DIR) return;
       const path = require("node:path");
       require("node:fs").writeFileSync(
-        path.join(process.env.SEPIKA_HANDOFF_DIR, channel + ".ovika"),
-        recorded,
+        path.join(process.env.SEPIKA_HANDOFF_DIR, channel + name + ".ovika"),
+        bytes,
       );
-    }
+    };
+    handoff("", recorded);
+    await command("report");
+    await page.mouse.click(1370, 690);
+    await frame();
+    const report = page.waitForEvent("download");
+    await page.mouse.click(1385, 690);
+    const zip = await report;
+    assert.match(zip.suggestedFilename(), /\.zip$/i);
+    const payload = require("node:fs").readFileSync(await zip.path());
+    assert(payload.includes(Buffer.from("html/06_応力解析.html")));
     const failNextWrite = () =>
       page.evaluate(() => {
         const put = IDBObjectStore.prototype.put;
@@ -191,6 +250,32 @@ async function test(channel) {
       await answer;
       await mark(discard ? "opened" : "error");
     }
+    // 一覧へ戻った Enter が次の画面に伝わらず、新規物件に元の物件を上書きしない。
+    await command("start");
+    await page.mouse.click(258, 245);
+    await frame();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type("5000/3000/3200");
+    // 「作成する」から「戻る」「空の建物」の順に逆送りして選択、作成する。
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await mark("saved");
+    assert.match(await page.locator("#status").innerText(), /新規物件/);
+    await page.reload();
+    await start();
+    await page.keyboard.press("Enter");
+    await mark("opened");
+    assert.match(await page.locator("#status").innerText(), /新規物件/);
+    handoff("-empty", await download());
+    await command("start");
+    await cdp.send("Input.insertText", { text: "青葉" });
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() =>
+      document.querySelector("#status").innerText.includes("青葉事務所")
+    );
+    await mark("opened");
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error(
