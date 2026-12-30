@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0365](../0365-maximum-ds-wall-shear.md) | 明示指定した最大DsによるRC柱・耐力壁のせん断力割増し省略 | — |
 | [0364](../0364-rc-wall-failure-prevention.md) | RC耐力壁のせん断破壊と曲げ圧縮破壊の自動照査、個別確認を残す条件 | — |
 | [0363](../0363-wall-side-column-interaction.md) | 耐震壁の面内と側柱の面外の照査、同時作用の取扱い | — |
 | [0361](../0361-holding-adoption.md) | 保有水平耐力の採用条件。崩壊形、確認耐力、部材種別、RC柱の保証設計と二軸照査。引張履歴、側柱の同時作用、RC耐力壁の破壊防止に関する一律の制限を除く | [0362](../0362-rc-column-tension-review.md)、[0363](../0363-wall-side-column-interaction.md)、[0364](../0364-rc-wall-failure-prevention.md) |

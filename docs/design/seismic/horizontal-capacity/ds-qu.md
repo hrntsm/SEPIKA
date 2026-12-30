@@ -79,6 +79,15 @@ SEPIKAの増分解析では次の条件を使います。
 
 設計画面と増分結果画面には不足する全条件の理由を表示し、レポートCSVにも各理由を出力します。前回の採用結果や合否を残しません。評価点の入力・run・方向・確定状態の混合や釣合い不成立がある場合は、その既存検査の理由を先に表示します。CSVの採用保留理由一覧は、これらの成立確認とは独立して出力します。
 
+## 最大DsによるRC柱と耐力壁のせん断力の割増し省略
+
+- **既定**　平19国交告594号第4第三号ハの割増係数を使います。部材種別によるDsが最大値でも、自動では省略しません。
+- **設計者の指定**　2025年版技術基準解説書6.4.4（3）p.434の解説を適用する場合に、Ds評価点で加力方向・符号ごとに対象のRC造の階を指定します。指定はRC柱と耐力壁で共通です。梁、別の階、別の方向・符号には適用しません。
+- **設計用Ds**　対象階では純ラーメン0.45、耐力壁併用と壁式0.55を必要保有水平耐力の計算に使います。割増しを省いて部材種別が変わっても最大値を維持します。
+- **評価点**　Qu時の割増係数を1.00とし、Ds時にも準用します。各時点の地震時せん断力と耐力を比較します。同じ解析実行・同じステップに限り結果を共用します。
+- **適用上の注意**　最大Dsによる省略は告示本文に明記された免除ではありません。変形に伴う耐力低下を見落とすと危険側となるため、材料・変形能力と適用根拠を設計者が確認してください。特殊な高強度材料に一般化できません。部材の破壊防止、先行破壊、付着及び抵抗維持の確認は残ります。
+- **出力**　計算書第12章に対象階と部材種別の表値、設計用Ds、省略の根拠を示します。せん断破壊を想定しない壁に地震時せん断力が作用するときは、評価点別の係数、設計用せん断力、せん断耐力と判定を確認できます。対応する記録は `holding.json` の各階の `maximum_ds` と `wall_shear` です。
+
 ## 増分解析結果の設計採用と個別確認票
 
 - 設計用Dsの選択、全地上階の確認耐力・RC付着の判定、増分解析結果の設計採用を分けて表示します。X・Yの正負それぞれで採用条件がそろうと、計算書第12章で全方向の成立を確認できます。
@@ -106,6 +115,7 @@ cargo run --locked -p sepika-app --example holding_reviews -- 入力.ovika 確�
 第12章では X・Y 各正負の全地上階の耐力比較と RC 付着の総合判定を示します。この判定が対象とするのは入力した架構と下記の設計条件です。建物全体の採用に必要な別途照査は残ります。
 
 - **解説の扱い**　2025年版『建築物の構造関係技術基準解説書』6.2.4 イ p.366 の確認済み耐力の考え方を用います。非崩壊階については同書 pp.425–427 の追加水平力の検討に注意してください。
+- **最大Ds**　1階はX・Y正負とも最大Ds 0.55を明示指定し、RC柱・耐力壁のせん断力の割増しを省略します。2階の鉄骨造には適用しません。
 - **例題の指定**　1階の壁が先にせん断破壊した場合、2階もその時点まで、または先に到達した Qu 用の変形制限までに確認した層力の絶対値を使います。2階の Ds は初回崩壊時の応力から求めます。載荷を続けた場合の分担が変わると Ds・Qun が過小になり得ます。各階の比較は Qu ≧ Qun、非崩壊階を含む総合 OK は全地上階で Qu ＞ Qun とします。指定脆性部材や先行する終局到達があるとき、または必要な記録がないときは OK にしません。
 - **付着**　RC規準2024年版16条の付着割裂照査を行います。C1 と G1 は全長同一の一段配筋で全数通し筋、両端降伏とし、主筋の強度上昇を見込みます。柱は両軸、梁は上端・下端を照査し、梁の割裂面にあばら筋2肢を算入します。付着検定比は付着応力度を付着強度で割った値で、1を超えれば NG です。打切りがある場合や割裂面を横切る補強筋が少ない場合は付着を過大評価し得ます。
 - **定着と接合部**　部材内の通し筋と仕口での通し配筋定着は別の条件です。SEPIKA は詳細未入力の仕口について、同規準17条1項(1)の「必要定着長さ ℓab 以上の定着長さ ℓa を確保する」との条件を満たし、通し配筋定着は同項(4)によると仮定します。詳細未入力の柱脚と RC 柱梁接合部は必要な応力を伝達できると仮定します。
@@ -201,6 +211,6 @@ RC梁・柱のせん断破壊を伴う部分・局部崩壊を別途確認した
 
 <div class="impl-ref">
 
-**実装参照**：指定部材の適用判定と耐力比は `brittle_shear_ratios`（`crates/sepika-design-jp/src/ultimate/brittle.rs`）、荷重区間の探索は `try_load_step`（`crates/sepika-solver/src/nonlinear/pushover/driver.rs`）、初到達の確認は `brittle_qu`（`crates/sepika-job/src/brittle.rs`）、`PushoverResult::brittle_qu`（`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`）。評価点の照合は `crates/sepika-job/src/holding/points.rs`、層別の比較と採用保留の判定は `DsEvaluation::compare_layers`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、応答の収集は `HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`）。結果の採用は `App::compute_holding_capacity`、`App::noncollapsed_story_design_ds`（`crates/sepika-app/src/app/actions/design/holding.rs`）、別途解析は `App::separate_steel_ds` と `crates/sepika-job/src/holding/separate.rs`、個別確認は `MemberReview`（`crates/sepika-design-jp/src/secondary/adoption/member_review.rs`）、登録は `App::set_holding_member_reviews`（`crates/sepika-app/src/app/actions/design/holding.rs`）、全体の採用保留の理由は `evaluated_reasons`（`crates/sepika-design-jp/src/secondary/adoption.rs`）。
+**実装参照**：指定部材の適用判定と耐力比は `brittle_shear_ratios`（`crates/sepika-design-jp/src/ultimate/brittle.rs`）、荷重区間の探索は `try_load_step`（`crates/sepika-solver/src/nonlinear/pushover/driver.rs`）、初到達の確認は `brittle_qu`（`crates/sepika-job/src/brittle.rs`）、`PushoverResult::brittle_qu`（`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`）。評価点の照合は `crates/sepika-job/src/holding/points.rs`、層別の比較と採用保留の判定は `DsEvaluation::compare_layers`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、応答の収集は `HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`）。最大Dsの指定は `App::set_holding_maximum_ds_layers`、結果の採用は `App::compute_holding_capacity`、`App::noncollapsed_story_design_ds`（`crates/sepika-app/src/app/actions/design/holding.rs`）、別途解析は `App::separate_steel_ds` と `crates/sepika-job/src/holding/separate.rs`、個別確認は `MemberReview`（`crates/sepika-design-jp/src/secondary/adoption/member_review.rs`）、登録は `App::set_holding_member_reviews`（`crates/sepika-app/src/app/actions/design/holding.rs`）、全体の採用保留の理由は `evaluated_reasons`（`crates/sepika-design-jp/src/secondary/adoption.rs`）。
 
 </div>
