@@ -68,7 +68,8 @@ async function test(channel) {
     await page.keyboard.press("Escape");
     await frame();
     await page.keyboard.press("Enter");
-    await mark("sample");
+    await mark("new");
+    assert.match(await page.locator("#status").innerText(), /青葉事務所/);
     assert.equal(await page.title(), "SEPIKA Web版");
     await ready();
     const cdp = await page.context().newCDPSession(page);

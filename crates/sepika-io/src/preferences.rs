@@ -126,16 +126,39 @@ pub fn recent_projects() -> std::io::Result<Vec<PathBuf>> {
 }
 
 pub fn remember_project(path: &Path) -> std::io::Result<()> {
-    let mut list = recent_projects()?;
-    let path = std::path::absolute(path)?;
-    add_recent(&mut list, path);
-    write_json(&desktop_directory()?.join("recent.json"), &list)
+    remember_in(&desktop_directory()?, std::path::absolute(path)?)
+}
+
+fn remember_in(dir: &Path, path: PathBuf) -> std::io::Result<()> {
+    update_list(dir, "recent", |list| {
+        add_recent(list, path);
+        Ok(())
+    })?;
+    Ok(())
 }
 
 fn add_recent(list: &mut Vec<PathBuf>, path: PathBuf) {
     list.retain(|p| p != &path);
     list.insert(0, path);
     list.truncate(30);
+}
+
+#[test]
+fn 複数の画面から更新した履歴に両方の物件が残る() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for name in ["A.ovika", "B.ovika"] {
+            let (path, barrier) = (dir.path(), &start);
+            scope.spawn(move || {
+                barrier.wait();
+                remember_in(path, name.into()).unwrap();
+            });
+        }
+    });
+    let mut paths: Vec<PathBuf> = read_json(&dir.path().join("recent.json")).unwrap().unwrap();
+    paths.sort();
+    assert_eq!(paths, [PathBuf::from("A.ovika"), PathBuf::from("B.ovika")]);
 }
 
 #[test]
@@ -171,15 +194,23 @@ fn update_materials_in(
     dir: &Path,
     edit: impl FnOnce(&mut Vec<Material>) -> std::io::Result<()>,
 ) -> std::io::Result<Vec<Material>> {
+    update_list(dir, "materials", edit)
+}
+
+fn update_list<T: Serialize + DeserializeOwned>(
+    dir: &Path,
+    name: &str,
+    edit: impl FnOnce(&mut Vec<T>) -> std::io::Result<()>,
+) -> std::io::Result<Vec<T>> {
     std::fs::create_dir_all(dir)?;
     // ファイルの置換をまたいで複数ウィンドウの読み直しと追記を直列化する。
     let lock = std::fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join("materials.lock"))?;
+        .open(dir.join(format!("{name}.lock")))?;
     lock.lock()?;
-    let path = dir.join("materials.json");
+    let path = dir.join(format!("{name}.json"));
     let mut values = read_json(&path)?.unwrap_or_default();
     edit(&mut values)?;
     write_json(&path, &values)?;

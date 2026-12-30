@@ -1,6 +1,34 @@
 use super::*;
 use anyhow::{Result, anyhow};
+
+impl start::Start {
+    pub(super) fn load_recent(&mut self) {
+        match sepika_app::app::App::recent_projects() {
+            Ok(paths) => {
+                self.recent = paths
+                    .into_iter()
+                    .map(|path| start::Recent {
+                        name: path
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        detail: path.display().to_string(),
+                        path,
+                    })
+                    .collect()
+            }
+            Err(e) => self.message = format!("履歴を読み込めません　{e}"),
+        }
+    }
+}
+
 impl Shell {
+    pub(super) fn open_recent(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some(item) = self.start.recent.get(i) {
+            self.open(item.path.clone(), cx);
+        }
+    }
     pub(super) fn choose_file(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
@@ -50,7 +78,7 @@ impl Shell {
                             p.title,
                             p.members.len()
                         ));
-                        shell.install_project(p, false);
+                        shell.install_project(p, ProjectOrigin::Opened);
                         shell.remember_project();
                     }
                     Err(e) => {

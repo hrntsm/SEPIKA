@@ -76,10 +76,9 @@ function commit(data, name, serial) {
     notify("failed:" + serial);
   });
 }
-globalThis.newBrowserProject = (sample) => {
-  const base = sample ? "青葉事務所（例題）" : "新規物件";
+globalThis.newBrowserProject = (base) => {
   active = fresh(base + " " + new Date().toLocaleString("sv-SE").replace(/:/g, "-") + ".ovika");
-  set(sample ? "sample" : "new", base);
+  set("new", base);
 };
 globalThis.projectChanged = () => {
   saveFailed = false;

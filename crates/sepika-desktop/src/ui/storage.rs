@@ -10,9 +10,9 @@ extern "C" {
     #[wasm_bindgen(js_namespace=globalThis,js_name=pickOvika)]
     pub(super) fn pick();
     #[wasm_bindgen(js_namespace=globalThis,js_name=refreshStart)]
-    pub(super) fn refresh_start();
+    fn refresh_start();
     #[wasm_bindgen(js_namespace=globalThis,js_name=openRecent)]
-    pub(super) fn open_recent(id: &str);
+    fn open_recent(id: &str);
     #[wasm_bindgen(js_namespace=globalThis,js_name=storeOvika)]
     fn store(bytes: &[u8], name: &str, download: bool, serial: u32);
     #[wasm_bindgen(js_namespace=globalThis,js_name=projectOpened)]
@@ -20,12 +20,23 @@ extern "C" {
     #[wasm_bindgen(js_namespace=globalThis,js_name=projectChanged)]
     pub(crate) fn changed();
     #[wasm_bindgen(js_namespace=globalThis,js_name=newBrowserProject)]
-    pub(crate) fn new_project(sample: bool);
+    pub(super) fn new_project(title: &str);
     #[wasm_bindgen(js_namespace=globalThis,js_name=projectError)]
     pub(super) fn error(text: &str);
 }
 
+impl start::Start {
+    pub(super) fn load_recent(&mut self) {
+        refresh_start();
+    }
+}
+
 impl Shell {
+    pub(super) fn open_recent(&mut self, i: usize, _cx: &mut Context<Self>) {
+        if let Some(item) = self.start.recent.get(i) {
+            open_recent(&item.id);
+        }
+    }
     pub(super) fn request_save(
         &mut self,
         _as_new: bool,
@@ -90,7 +101,7 @@ impl Shell {
                                 Ok(p) => {
                                     let text = "読み込みました";
                                     shell.log(format!("{name}　{} 件を{text}", p.members.len()));
-                                    shell.install_project(p, false);
+                                    shell.install_project(p, ProjectOrigin::Opened);
                                     let serial = if mode == "import" {
                                         shell.autosave.importing()
                                     } else {

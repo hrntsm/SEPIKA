@@ -723,7 +723,7 @@ impl Shell {
                     return Ok(String::new());
                 }
                 Some(Guard::New(p)) => {
-                    self.install_project(*p, true);
+                    self.install_project(*p, ProjectOrigin::New);
                     return Ok("新規物件を作成しました".into());
                 }
                 #[cfg(windows)]
@@ -731,7 +731,7 @@ impl Shell {
                 #[cfg(windows)]
                 Some(Guard::Recover(copy)) => {
                     let project = Project::recovered(&copy)?;
-                    self.install_project(project, false);
+                    self.install_project(project, ProjectOrigin::Opened);
                     self.recovery = Some(copy);
                     return Ok("復元しました。正式な保存先を指定して保存してください".into());
                 }
@@ -1267,7 +1267,7 @@ impl Shell {
                 self.ask(Guard::New(Box::new(p)), cx);
                 return Ok("未保存の変更があります".into());
             }
-            self.install_project(p, true);
+            self.install_project(p, ProjectOrigin::New);
             return Ok("新規物件を作成しました".into());
         }
         if let Tool::Transform(k) = t

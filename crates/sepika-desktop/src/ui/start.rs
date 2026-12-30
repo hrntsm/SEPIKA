@@ -18,14 +18,14 @@ enum Page {
     Help,
 }
 
-#[derive(serde::Deserialize)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Deserialize))]
 pub(super) struct Recent {
-    name: String,
-    detail: String,
+    pub(super) name: String,
+    pub(super) detail: String,
     #[cfg(windows)]
-    path: PathBuf,
+    pub(super) path: PathBuf,
     #[cfg(target_arch = "wasm32")]
-    id: String,
+    pub(super) id: String,
 }
 
 impl Start {
@@ -57,27 +57,6 @@ impl Start {
             items.push(Back)
         }
         items
-    }
-
-    #[cfg(windows)]
-    pub(super) fn load_recent(&mut self) {
-        match sepika_app::app::App::recent_projects() {
-            Ok(paths) => {
-                self.recent = paths
-                    .into_iter()
-                    .map(|path| Recent {
-                        name: path
-                            .file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned(),
-                        detail: path.display().to_string(),
-                        path,
-                    })
-                    .collect()
-            }
-            Err(e) => self.message = format!("履歴を読み込めません　{e}"),
-        }
     }
 }
 
@@ -114,10 +93,7 @@ impl Shell {
             returning: true,
             ..Start::default()
         };
-        #[cfg(windows)]
         self.start.load_recent();
-        #[cfg(target_arch = "wasm32")]
-        storage::refresh_start();
         self.command.clear();
         self.drag = None;
         self.picking = None;
@@ -147,22 +123,9 @@ impl Shell {
             }
             Back => self.start.page = Page::Home,
             Help => self.start.page = Page::Help,
-            Sample => {
-                let p = Project::office()?;
-                self.install_project(p, false);
-                #[cfg(target_arch = "wasm32")]
-                storage::new_project(true);
-                self.begin_lesson();
-            }
+            Sample => self.install_project(Project::office()?, ProjectOrigin::Example),
             Open => self.choose_file(cx),
-            File(i) => {
-                if let Some(item) = self.start.recent.get(i) {
-                    #[cfg(windows)]
-                    self.open(item.path.clone(), cx);
-                    #[cfg(target_arch = "wasm32")]
-                    storage::open_recent(&item.id);
-                }
-            }
+            File(i) => self.open_recent(i, cx),
             New => {
                 self.start.page = Page::New(0);
                 self.command = super::build::FRAME_DEFAULT.into();
@@ -175,7 +138,7 @@ impl Shell {
             Create => {
                 if let Page::New(i) = self.start.page {
                     let p = crate::editing::frame(&self.command, i)?;
-                    self.install_project(p, true);
+                    self.install_project(p, ProjectOrigin::New);
                     self.log("新規物件を作成しました。伏図で入力を始めてください".into());
                 }
             }

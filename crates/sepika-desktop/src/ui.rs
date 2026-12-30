@@ -164,6 +164,13 @@ impl WindowPick {
         d[0].hypot(d[1]) > 3.
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+enum ProjectOrigin {
+    Opened,
+    New,
+    Example,
+}
+
 pub struct Shell {
     start: start::Start,
     lesson: lesson::Lesson,
@@ -263,7 +270,7 @@ impl Shell {
         shell.listen_storage(cx);
         shell
     }
-    fn install_project(&mut self, p: Project, new: bool) {
+    fn install_project(&mut self, p: Project, origin: ProjectOrigin) {
         for warning in &p.warnings {
             self.log(format!("Warn　{warning}"))
         }
@@ -283,17 +290,20 @@ impl Shell {
         self.discard_recovery();
         self.start = start::Start::default();
         self.lesson = lesson::Lesson::default();
-        self.autosave.reset(&p, new);
+        self.autosave.reset(&p, origin == ProjectOrigin::New);
         self.state.load(p);
         self.state.dock = Dock::Command;
         self.preedit = None;
-        if new {
-            self.state.stage = 0;
-            #[cfg(target_arch = "wasm32")]
-            storage::new_project(false);
-        } else {
-            #[cfg(windows)]
+        #[cfg(windows)]
+        if origin == ProjectOrigin::Opened {
             crate::prefs::restore(&mut self.state);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if origin != ProjectOrigin::Opened {
+            storage::new_project(&self.state.project.title);
+        }
+        if origin == ProjectOrigin::Example {
+            self.begin_lesson();
         }
         self.table_scroll = Default::default();
         self.sheets.clear();

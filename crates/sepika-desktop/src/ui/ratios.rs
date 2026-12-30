@@ -38,7 +38,7 @@ impl Shell {
                 match &result {
                     Err(e) => shell.log(format!("Error　断面算定　{e}")),
                     Ok(v) => {
-                        shell.lesson.capture(&shell.state.project,v);
+                        shell.lesson.capture(&shell.state.project, v);
                         for (level, msg) in &v.notices {
                             shell.log(diagnostic_text(*level, msg));
                         }
