@@ -4,7 +4,7 @@ use super::{PushoverResult, PushoverSign, PushoverTermination};
 use crate::statics::analysis::SeismicDir;
 use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementKind, LoadCase, Model};
-use sepika_element::behavior::{Ctx, ElementBehavior, ElementUpdateError};
+use sepika_element::behavior::{Ctx, ElementBehavior, ElementUpdateError, FiberSectionState};
 use sepika_element::factory::StrengthBasis;
 use sepika_element::wall::static_face::{StaticWallFace, WallFaceForces};
 use sepika_element::wall::wall_element::{RcWallShearParameters, WallElement};
@@ -117,39 +117,6 @@ impl RcWallSideColumnFaces {
         let ratio = entries.next()?.1;
         (entries.next().is_none() && ratio.is_finite() && ratio >= 0.).then_some(ratio)
     }
-}
-
-fn concrete_compression(sections: &[sepika_element::behavior::FiberSectionState]) -> Option<f64> {
-    let mut peak = 0.0_f64;
-    if sections.is_empty() {
-        return None;
-    }
-    for section in sections {
-        let mut concrete = false;
-        for sample in section
-            .fibers
-            .iter()
-            .filter(|f| matches!(f.material, 0 | 4))
-        {
-            concrete = true;
-            if !sample.strain.is_finite()
-                || !sample.yield_ratio.is_finite()
-                || sample.yield_ratio < 0.
-            {
-                return None;
-            }
-            if sample.strain < 0. {
-                if sample.yield_ratio == 0. {
-                    return None;
-                }
-                peak = peak.max(sample.yield_ratio);
-            }
-        }
-        if !concrete {
-            return None;
-        }
-    }
-    Some(peak)
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -943,7 +910,7 @@ impl RcWallShearSystem {
             for (id, index) in std::iter::once((wall.input.id, wall.position)).chain(columns) {
                 if let Some(peak) = behaviors[index]
                     .fiber_section_states()
-                    .and_then(|states| concrete_compression(&states))
+                    .and_then(|states| FiberSectionState::peak_concrete_compression_ratio(&states))
                 {
                     compression.push((id, peak));
                 }
@@ -1369,38 +1336,6 @@ pub(super) mod tests {
             assert!((force.qu_n - expected_story_n).abs() < 20.0);
             assert!((force.beta_u - expected_shear_n / expected_story_n).abs() < 1e-5);
         }
-    }
-
-    #[test]
-    fn 圧縮履歴はコンクリートの圧縮側だけで全断面の最大を採る() {
-        use sepika_element::behavior::{FiberSectionState, FiberStateSample};
-        let fiber = |material, strain, yield_ratio| FiberStateSample {
-            material,
-            strain,
-            yield_ratio,
-            area: 1.,
-            y: 0.,
-            z: 0.,
-        };
-        let mut sections = [
-            FiberSectionState {
-                xi: 0.,
-                fibers: vec![
-                    fiber(0, -0.001, 0.5),
-                    fiber(0, 0.003, 1.5),
-                    fiber(1, -0.004, 2.),
-                ],
-            },
-            FiberSectionState {
-                xi: 1.,
-                fibers: vec![fiber(0, -0.0016, 0.8)],
-            },
-        ];
-        assert_eq!(concrete_compression(&sections), Some(0.8));
-        sections[0].fibers[0].strain = f64::NAN;
-        assert_eq!(concrete_compression(&sections), None);
-        sections[0].fibers.clear();
-        assert_eq!(concrete_compression(&sections), None);
     }
 
     #[test]
