@@ -45,7 +45,7 @@ pub(crate) fn ratio_value(v: f64) -> String {
 
 pub(crate) fn ratio_text(r: &Reading) -> String {
     match r.ratio {
-        None => r.verdict.into(),
+        None => r.verdict.to_string(),
         Some(v) => {
             let text = ratio_value(v);
             if r.incomplete {
@@ -64,10 +64,10 @@ fn 丸めて境界に見える検定比を超過側の表示と区別する() {
     let show = |ratio: f64| {
         let r = Reading {
             ratio: Some(ratio),
-            verdict: "",
+            verdict: "".into(),
             incomplete: false,
             combination: String::new(),
-            item: "",
+            item: "".into(),
             detail: String::new(),
             xi: None,
             moment_sides_nmm: None,

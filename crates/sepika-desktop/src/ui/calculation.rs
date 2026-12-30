@@ -16,6 +16,9 @@ mod worker;
 #[cfg(target_arch = "wasm32")]
 use worker::Run;
 
+#[cfg(target_arch = "wasm32")]
+pub(super) use worker::preview;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Cmd {
     Show,
@@ -250,6 +253,57 @@ impl Controls<'_, '_> {
 mod tests {
     use super::*;
     use sepika_app::app::App;
+
+    #[test]
+    fn 検定比の送受信は直接計算と同じ明細を返し物件の記録を更新しない() {
+        let mut p = Project::example();
+        let app = &mut p.session;
+        let start = app.save_revision();
+        let expected = app.ratio_preview_task()().unwrap();
+        assert!(!expected.long.members.is_empty() && !expected.short.members.is_empty());
+        let (request, pending) = app.web_ratio_request().unwrap();
+        let response = App::web_calculate(&request, |_| Ok(())).unwrap();
+        let (_, other) = app.web_ratio_request().unwrap();
+        assert!(other.complete(app, &response).is_err());
+        assert_eq!(pending.complete(app, &response).unwrap(), expected);
+        assert_eq!(app.save_revision(), start);
+        assert!(app.state().scoped.results.is_none());
+        let (request, pending) = app.web_ratio_request().unwrap();
+        let response = App::web_calculate(&request, |_| Ok(())).unwrap();
+        let mut settings = app.state().analysis_cfg;
+        settings.z = 0.9;
+        assert!(app.commit_analysis_settings(settings));
+        assert!(pending.complete(app, &response).is_err());
+    }
+
+    #[test]
+    #[ignore = "Web版の操作試験で出力した両ブラウザの物件が必要"]
+    fn web版の計算記録をwindowsで開き変更した地震力条件を保って再計算する() {
+        let dir = std::path::PathBuf::from(std::env::var_os("SEPIKA_HANDOFF_DIR").unwrap());
+        for name in ["chrome.ovika", "msedge.ovika"] {
+            let mut p = Project::open(dir.join(name)).unwrap();
+            assert_eq!(p.session.state().analysis_cfg.z, 0.9);
+            let from_web = p.session.recorded_ratios().unwrap();
+            let run = p.session.calculation_task(Scope::Design, |_| Ok(()))().unwrap();
+            p.session.apply_calculation(run).unwrap();
+            let local = p.session.recorded_ratios().unwrap();
+            for (before, after) in [
+                (&from_web.long, &local.long),
+                (&from_web.short, &local.short),
+            ] {
+                assert!(!before.members.is_empty());
+                assert_eq!(before.combinations, after.combinations);
+                assert!(before.members.keys().eq(after.members.keys()));
+                for (id, member) in &before.members {
+                    let reread = &after.members[id];
+                    assert_eq!(member.stations.len(), reread.stations.len());
+                    for (a, b) in member.stations.iter().zip(&reread.stations) {
+                        assert!((a.xi - b.xi).abs() < 1e-9);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn 計算用の送受信で準備計算を記録し別の物件への反映を拒む() {

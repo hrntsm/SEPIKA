@@ -10,27 +10,27 @@ use sepika_design_jp::{CheckOutcome, CheckRatioFilter, CutSide};
 use sepika_job::member_design::GirderCuts;
 use std::collections::BTreeMap;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct RatioPreview {
     pub long: PeriodChecks,
     pub short: PeriodChecks,
     pub notices: Vec<(DiagSeverity, String)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct PeriodChecks {
     pub combinations: Vec<String>,
     pub failures: Vec<String>,
     pub members: BTreeMap<ElemId, MemberRatios>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct MemberRatios {
     pub peak: Reading,
     pub stations: Vec<Station>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Station {
     /// 実材軸の i 端からの位置（0～1）。検定済みの位置だけを記録する。
     pub xi: f64,
@@ -39,13 +39,13 @@ pub struct Station {
     pub cases: Vec<Reading>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Reading {
     pub ratio: Option<f64>,
-    pub verdict: &'static str,
+    pub verdict: std::borrow::Cow<'static, str>,
     pub incomplete: bool,
     pub combination: String,
-    pub item: &'static str,
+    pub item: std::borrow::Cow<'static, str>,
     pub detail: String,
     pub xi: Option<f64>,
     /// 取付点の組合せ別の局所 [Mx, My, Mz] [N·mm]。i 端側、j 端側の順。
@@ -60,10 +60,10 @@ impl Reading {
         let best = top.governing.filter(|_| ratio.is_some());
         let mut result = Self {
             ratio,
-            verdict: top.verdict(),
+            verdict: top.verdict().into(),
             incomplete: top.incomplete,
             combination: String::new(),
-            item: "",
+            item: "".into(),
             detail: String::new(),
             xi: None,
             moment_sides_nmm: None,
@@ -71,7 +71,7 @@ impl Reading {
         };
         if let Some(g) = best {
             result.combination = g.index.map_or_else(String::new, |i| names[i].clone());
-            result.item = g.component.kind.label();
+            result.item = g.component.kind.label().into();
             result.xi = g.position.map(|p| p.xi);
             let side = match g.component.section.as_ref().map(|s| s.side) {
                 Some(CutSide::I) => "i端側　",
@@ -225,77 +225,83 @@ impl App {
         let model = self.core.model.clone();
         let analysis = self.core.analysis_cfg;
         let settings = DesignSettings::capture(&self.core);
-        move || {
-            if !model.combinations.iter().any(|c| !c.display_only) {
-                return Err("断面検定の対象となる荷重組合せがありません".into());
-            }
-            if sepika_job::member_design::needs_segments(&model)? {
-                let run = sepika_job::member_design::check_girders(&model, &analysis)?;
-                let bundle = ResultsBundle {
-                    design_rows: run.rows,
-                    check_all_combinations: true,
-                    ..Default::default()
-                };
-                let notices = run
-                    .notices
-                    .into_iter()
-                    .map(|d| (d.severity, d.message))
-                    .chain(
-                        run.support_errors
-                            .into_iter()
-                            .map(|msg| (DiagSeverity::Error, msg)),
-                    )
-                    .collect();
-                return Ok(RatioPreview::with_details(
-                    &run.prepared,
-                    &bundle,
-                    notices,
-                    &run.cuts,
-                    &run.attachments,
-                ));
-            }
-            model.check_frame_analysis()?;
-            let mut app = Box::<App>::default();
-            if !app.load_model(model) {
-                return Err(app
-                    .core
-                    .scoped
-                    .last_error
-                    .take()
-                    .unwrap_or_else(|| "建物モデルを読み込めません".into()));
-            }
-            app.core.analysis_cfg = analysis;
-            settings.apply(&mut app.core);
-            app.run_static_all();
-            let scoped = &app.core.scoped;
-            app.require_design_input()
-                .map_err(|e| scoped.last_error.clone().unwrap_or(e))?;
-            let bundle = scoped.results.as_ref().ok_or("断面検定結果がありません")?;
-            if !bundle.check_all_combinations || scoped.staleness.design_stale {
-                return Err("一括断面検定結果が無効です".into());
-            }
-            Ok(RatioPreview::from_batch(
-                &app.core.model,
-                bundle,
-                scoped
-                    .last_error
-                    .iter()
-                    .cloned()
-                    .map(|msg| (DiagSeverity::Error, msg))
-                    .chain(
-                        scoped
-                            .last_notice
-                            .iter()
-                            .cloned()
-                            .map(|msg| (DiagSeverity::Warning, msg)),
-                    )
-                    .collect(),
-            ))
-        }
+        move || RatioPreview::compute(model, analysis, settings)
     }
 }
 
 impl RatioPreview {
+    pub(super) fn compute(
+        model: Model,
+        analysis: super::AnalysisSettings,
+        settings: DesignSettings,
+    ) -> Result<Self, String> {
+        if !model.combinations.iter().any(|c| !c.display_only) {
+            return Err("断面検定の対象となる荷重組合せがありません".into());
+        }
+        if sepika_job::member_design::needs_segments(&model)? {
+            let run = sepika_job::member_design::check_girders(&model, &analysis)?;
+            let bundle = ResultsBundle {
+                design_rows: run.rows,
+                check_all_combinations: true,
+                ..Default::default()
+            };
+            let notices = run
+                .notices
+                .into_iter()
+                .map(|d| (d.severity, d.message))
+                .chain(
+                    run.support_errors
+                        .into_iter()
+                        .map(|msg| (DiagSeverity::Error, msg)),
+                )
+                .collect();
+            return Ok(RatioPreview::with_details(
+                &run.prepared,
+                &bundle,
+                notices,
+                &run.cuts,
+                &run.attachments,
+            ));
+        }
+        model.check_frame_analysis()?;
+        let mut app = Box::<App>::default();
+        if !app.load_model(model) {
+            return Err(app
+                .core
+                .scoped
+                .last_error
+                .take()
+                .unwrap_or_else(|| "建物モデルを読み込めません".into()));
+        }
+        app.core.analysis_cfg = analysis;
+        settings.apply(&mut app.core);
+        app.run_static_all();
+        let scoped = &app.core.scoped;
+        app.require_design_input()
+            .map_err(|e| scoped.last_error.clone().unwrap_or(e))?;
+        let bundle = scoped.results.as_ref().ok_or("断面検定結果がありません")?;
+        if !bundle.check_all_combinations || scoped.staleness.design_stale {
+            return Err("一括断面検定結果が無効です".into());
+        }
+        Ok(RatioPreview::from_batch(
+            &app.core.model,
+            bundle,
+            scoped
+                .last_error
+                .iter()
+                .cloned()
+                .map(|msg| (DiagSeverity::Error, msg))
+                .chain(
+                    scoped
+                        .last_notice
+                        .iter()
+                        .cloned()
+                        .map(|msg| (DiagSeverity::Warning, msg)),
+                )
+                .collect(),
+        ))
+    }
+
     pub(super) fn with_details(
         model: &Model,
         bundle: &ResultsBundle,
