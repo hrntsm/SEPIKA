@@ -94,6 +94,7 @@ fn prepare_web_report(example: &std::path::Path) -> anyhow::Result<()> {
         example.join("office.zip").is_file(),
         "計算書一式がありません"
     );
+    fs::remove_file(example.join("office.ovika"))?;
     let report = example.join("report");
     for (i, direction) in [
         "X方向 正加力",
