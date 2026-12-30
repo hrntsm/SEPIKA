@@ -23,7 +23,7 @@ env:
 jobs:
   # PR では CI の必須チェックが同じビルドと操作試験を実行する。
   web:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'hrntsm/SEPIKA'
+    if: &publish github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'hrntsm/SEPIKA'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -37,19 +37,14 @@ jobs:
           retention-days: 1
 
   build:
-    needs: web
-    if: >-
-      !cancelled() && github.event.action != 'closed' &&
-      (needs.web.result == 'success' || needs.web.result == 'skipped')
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
 
       - name: Check docs
         run: cargo run -p xtask -- check-docs
-
-      # rustdoc 用の依存ビルドをキャッシュ（ci.yml と同じアクション）。
-      - uses: Swatinem/rust-cache@v2
 
       # 公式 release の prebuilt バイナリを使う（cargo install のソースビルド
       # 数分に対し数秒で完了し、main への push 時のデプロイも同じだけ速くなる）。
@@ -70,16 +65,35 @@ jobs:
       - name: Build documentation site
         run: cargo run -p xtask -- build-docs --with-api
 
+      - name: 検証済みのドキュメントを公開用に渡す
+        if: *publish
+        uses: actions/upload-artifact@v4
+        with:
+          name: sepika-docs
+          path: book
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: [web, build]
+    if: *publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sepika-docs
+          path: book
+
       - name: 検証済みの Web版をドキュメントと同じサイトに配置
-        if: needs.web.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: sepika-web
           path: book/app
 
       - name: 公開ファイルと容量を確認
-        if: needs.web.result == 'success'
         run: |
+          test -s book/api/index.html
+          test -s book/guide/examples/office/report/index.html
           test -s book/app/index.html
           test -s book/app/sepika_bg.wasm
           test -s book/app/sw.js
@@ -89,14 +103,12 @@ jobs:
           test "$bytes" -lt 1000000000
 
       - name: Upload Pages artifact
-        if: needs.web.result == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: book
 
   deploy:
-    needs: [web, build]
-    if: needs.web.result == 'success' && needs.build.result == 'success'
+    needs: package
     permissions:
       contents: read
       pages: write
