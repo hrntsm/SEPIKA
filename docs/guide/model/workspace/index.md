@@ -29,12 +29,22 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。起動直後�
 2. プレビューで形状や適用範囲を確認して確定します。複数の値をまとめて変更する場合は[表入力](../07_テーブル編集とグリッド操作.md)を使います。
 3. 画面下部のコマンド欄と履歴で操作結果や診断を確認します。変更を残すには「保存」または「別名保存」を使います。
 
+## 自動保存と復元
+
+入力を確定したとき、元に戻す・やり直しを行ったとき、計算記録を更新したときに、最後の変更から約 0.35 秒後に自動保存を開始します。確定前の入力は含みません。保存待ちや保存中に終了すると、最後の変更が残らないことがあります。
+
+- Windows 版では、物件ファイルとは別に `%LOCALAPPDATA%\SEPIKA\Recovery` に復元用コピーを作ります。「復元用に保存」と表示されても、物件ファイルへの保存は必要です。正式に保存するか、変更を破棄すると復元用コピーを削除します。
+- 異常終了した場合は、物件を指定せずに Windows 版を起動してください。使用中のコピーを除き、最も新しいコピーの復元を提案します。「復元する」で内容を確認し、改めて保存先を選んでください。「戻る」を選ぶとコピーは残ります。
+- ブラウザ試用版では、同じブラウザの同じプロファイルに作業を保存します。次回は直前の物件を開きます。サイトデータを消すと作業も消えるため、残したい物件は「OVIKA 出力」でファイルに保存してください。Windows 版に引き継げます。試用版での計算書出力は HTML 形式です。
+
+「保存失敗・再試行」が表示されたら、空き容量や保存先を確認してボタンを押してください。失敗が続く場合は、Windows 版では「別名保存」、試用版では「OVIKA 出力」で物件を退避してから切り替えてください。
+
 ## 計算結果の扱い
 
 「応力解析」で図に表示する結果と、[計算実行](../../files/index.md#計算を実行して記録を保存する)で更新する計算書用の記録は区別します。入力を変更した後は、計算時の入力との対応と[準備計算](../../preparation/index.md)の診断を確認してください。
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
+**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
 
 </div>
