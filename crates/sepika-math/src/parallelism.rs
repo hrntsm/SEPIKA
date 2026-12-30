@@ -35,6 +35,7 @@ static POOL: OnceLock<Mutex<Option<(usize, Arc<rayon::ThreadPool>)>>> = OnceLock
 /// 並列度を設定し、faer のグローバル並列設定へ即時反映する。
 pub fn set_parallelism(p: Parallelism) {
     let v = match p {
+        _ if cfg!(target_arch = "wasm32") => 1,
         Parallelism::Deterministic => 1,
         Parallelism::Auto => 0,
         Parallelism::Threads(n) => n,
@@ -72,7 +73,11 @@ pub fn effective_threads() -> usize {
 pub fn apply_to_faer() {
     let par = match parallelism() {
         Parallelism::Deterministic => faer::Par::Seq,
+        #[cfg(target_arch = "wasm32")]
+        _ => faer::Par::Seq,
+        #[cfg(not(target_arch = "wasm32"))]
         Parallelism::Auto => faer::Par::rayon(0),
+        #[cfg(not(target_arch = "wasm32"))]
         Parallelism::Threads(n) => faer::Par::rayon(n),
     };
     faer::set_global_parallelism(par);

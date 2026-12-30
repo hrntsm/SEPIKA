@@ -53,8 +53,12 @@ impl Controls<'_, '_> {
         {
             bar = bar
                 .child(
-                    self.button("−", change(n.saturating_sub(1)), false)
-                        .bg(rgb(c.rail)),
+                    self.button(
+                        if cfg!(windows) { "−" } else { "－" },
+                        change(n.saturating_sub(1)),
+                        false,
+                    )
+                    .bg(rgb(c.rail)),
                 )
                 .child(
                     self.button("＋", change((n + 1).min(len - 1)), false)
@@ -151,6 +155,11 @@ impl Controls<'_, '_> {
                         let result = shell.draw_click(view, start);
                         shell.note_build(result, cx);
                         return;
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        shell.waiting = None;
+                        shell.hover_wait = None;
                     }
                     shell.picking = Some(WindowPick {
                         view,

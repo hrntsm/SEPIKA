@@ -158,7 +158,7 @@ impl Staleness {
     /// 解析の成功は、再計算していない検定を認定しない。
     pub fn mark_fresh(&mut self) {
         self.results_stale = false;
-        self.last_run = Some(SystemTime::now());
+        self.last_run = Some(sepika_job::record_time());
     }
 }
 
@@ -475,14 +475,14 @@ impl LogEntry {
 
 /// セッション内イベントログ。下ドック（ログパネル）に表示する。
 pub struct EventLog {
-    started: std::time::Instant,
+    started: web_time::Instant,
     pub entries: Vec<LogEntry>,
 }
 
 impl Default for EventLog {
     fn default() -> Self {
         Self {
-            started: std::time::Instant::now(),
+            started: web_time::Instant::now(),
             entries: Vec::new(),
         }
     }

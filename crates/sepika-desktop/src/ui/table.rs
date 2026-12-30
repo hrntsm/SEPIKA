@@ -253,7 +253,7 @@ impl Render for Table {
             }
         }
         div()
-            .font_family("Yu Gothic UI")
+            .font_family(super::UI_FONT)
             .text_size(px(13.))
             .size_full()
             .bg(rgb(WHITE))

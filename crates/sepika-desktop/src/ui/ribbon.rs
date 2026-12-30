@@ -14,16 +14,22 @@ impl Controls<'_, '_> {
             .bg(rgb(c.bar))
             .text_color(rgb(WHITE))
             .child(
-                div().size(px(30.)).rounded(px(7.)).bg(rgb(c.mint)).child(
-                    svg()
-                        .size(px(30.))
-                        .data(crate::icons::squid())
-                        .text_color(rgb(c.bar)),
-                ),
+                div()
+                    .size(px(30.))
+                    .flex_shrink_0()
+                    .rounded(px(7.))
+                    .bg(rgb(c.mint))
+                    .child(
+                        svg()
+                            .size(px(30.))
+                            .flex_shrink_0()
+                            .data(crate::icons::squid())
+                            .text_color(rgb(c.bar)),
+                    ),
             )
             .child(
                 bold("S E P I K A")
-                    .font_family("Segoe UI")
+                    .font_family(if cfg!(windows) { "Segoe UI" } else { UI_FONT })
                     .text_size(px(16.)),
             )
             .child(
@@ -49,9 +55,13 @@ impl Controls<'_, '_> {
                     .bg(rgb(c.mint))
                     .text_color(rgb(c.bar))
                     .child(if s.project.unsaved() {
-                        "● 未保存"
+                        if cfg!(windows) {
+                            "● 未保存"
+                        } else {
+                            "編集あり"
+                        }
                     } else if s.project.path.is_some() {
-                        "保存済"
+                        if cfg!(windows) { "保存済" } else { "OVIKA" }
                     } else {
                         "表示例"
                     }),
@@ -61,7 +71,11 @@ impl Controls<'_, '_> {
                 [
                     ("新規", Action::Build(Build::Begin(Tool::New))),
                     ("開く", Action::Open),
+                    #[cfg(target_arch = "wasm32")]
+                    ("OVIKA 出力", Action::Build(Build::Save(false))),
+                    #[cfg(windows)]
                     ("保存", Action::Build(Build::Save(false))),
+                    #[cfg(windows)]
                     ("別名保存", Action::Build(Build::Save(true))),
                     ("元に戻す", Action::Build(Build::History(false))),
                     ("やり直す", Action::Build(Build::History(true))),
@@ -173,28 +187,46 @@ impl Controls<'_, '_> {
             &[],
             &[("計算書", "report"), ("図面", "plan")],
         ];
-        let tile = |name: &'static str, ico: &str, a: Action, selected: bool| {
-            self.button("", a, false)
-                .flex_col()
-                .gap(px(1.))
-                .h(px(50.))
-                .min_w(px(if wide { 51. } else { 40. }))
-                .px(px(if wide { 6. } else { 3. }))
-                .text_size(px(if wide { 13. } else { 12. }))
-                .border_1()
-                .border_color(rgb(if selected { 0xf2a268 } else { c.line }))
-                .shadow_sm()
-                .bg(rgb(if selected {
-                    PEACH
-                } else if matches!(a, Action::Tool(_) | Action::Dimensions | Action::Labels) {
-                    c.rail
-                } else {
-                    WHITE
-                }))
-                .text_color(rgb(if selected { HOT } else { c.accent }))
-                .child(icon(ico, 21.).text_color(rgb(if selected { HOT } else { c.accent })))
-                .child(name)
-        };
+        let tile =
+            |name: &'static str, ico: &str, a: Action, selected: bool| {
+                self.button("", a, false)
+                    .flex_col()
+                    .gap(px(1.))
+                    .h(px(50.))
+                    .min_w(px(if wide { 51. } else { 40. }))
+                    .px(px(if cfg!(target_arch = "wasm32") {
+                        2.
+                    } else if wide {
+                        6.
+                    } else {
+                        3.
+                    }))
+                    .text_size(px(if wide { 13. } else { 12. }))
+                    .border_1()
+                    .border_color(rgb(if selected { 0xf2a268 } else { c.line }))
+                    .shadow_sm()
+                    .bg(rgb(if selected {
+                        PEACH
+                    } else if matches!(a, Action::Tool(_) | Action::Dimensions | Action::Labels) {
+                        c.rail
+                    } else {
+                        WHITE
+                    }))
+                    .text_color(rgb(if selected { HOT } else { c.accent }))
+                    .child(
+                        icon(ico, if cfg!(windows) { 21. } else { 19. })
+                            .text_color(rgb(if selected { HOT } else { c.accent })),
+                    )
+                    .child(if cfg!(windows) {
+                        name.into_any_element()
+                    } else {
+                        div()
+                            .text_size(px(if wide { 11. } else { 10. }))
+                            .line_height(px(13.))
+                            .child(name)
+                            .into_any_element()
+                    })
+            };
         if s.stage == 4 {
             strip = strip
                 .child(tile("一括検定", "solver", Action::Check, false))

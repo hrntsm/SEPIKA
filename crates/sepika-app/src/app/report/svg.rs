@@ -295,6 +295,7 @@ pub(super) fn sheet(f: &Figure, source: &str, links: Option<(&Index<'_>, &str)>)
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn print_graphic(f: &Figure) -> (String, usize) {
     let mut body = String::new();
     let (top, omitted) = graphic(&mut body, f, None);

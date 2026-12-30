@@ -209,3 +209,56 @@ impl App {
         }
     }
 }
+
+/// Worker に渡した入力と戻り値を対応付ける。開始後に生じた編集は適用時に照合する。
+pub struct PendingCalculation {
+    input: super::references::InputReference,
+    conditions: Vec<u8>,
+}
+impl PendingCalculation {
+    pub fn complete(self, bytes: &[u8]) -> Result<Calculation, String> {
+        let results = rmp_serde::from_slice(bytes).map_err(|e| e.to_string())?;
+        Ok(Calculation {
+            input: self.input,
+            conditions: self.conditions,
+            results,
+        })
+    }
+}
+
+impl App {
+    pub fn web_request(
+        &self,
+        scope: CalculationScope,
+    ) -> Result<(Vec<u8>, PendingCalculation), String> {
+        let pending = PendingCalculation {
+            input: self.input_reference(),
+            conditions: self.job_input(),
+        };
+        let bytes = rmp_serde::to_vec_named(&(
+            &self.core.model,
+            self.core.analysis_cfg,
+            self.design_seismic_period(),
+            scope,
+        ))
+        .map_err(|e| e.to_string())?;
+        Ok((bytes, pending))
+    }
+    /// 同じ版の計算用 Worker だけで処理する一時データ。物件には保存しない。
+    pub fn web_calculate(
+        bytes: &[u8],
+        advance: impl FnMut(CalculationStage) -> Result<(), String>,
+    ) -> Result<Vec<u8>, String> {
+        let (model, settings, period, scope) =
+            rmp_serde::from_slice(bytes).map_err(|e| e.to_string())?;
+        let results = calculation::run(
+            &model,
+            &settings,
+            period,
+            scope,
+            Self::diagnose_input,
+            advance,
+        )?;
+        rmp_serde::to_vec_named(&results).map_err(|e| e.to_string())
+    }
+}

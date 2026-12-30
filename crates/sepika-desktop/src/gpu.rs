@@ -1,13 +1,15 @@
 use crate::scene::Sheet;
 use anyhow::{Context, Result, bail};
-use gpui::Window;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use wgpu::{self as w, util::DeviceExt};
-use windows::{
-    Win32::{Foundation::HWND, Graphics::DirectComposition::*},
-    core::Interface,
-};
 
+#[cfg(windows)]
+mod composition;
+#[cfg(windows)]
+pub use Layer as Renderer;
+#[cfg(target_arch = "wasm32")]
+mod canvas;
+#[cfg(target_arch = "wasm32")]
+pub use canvas::Renderer;
 mod solid;
 #[derive(Default)]
 pub struct SheetCache {
@@ -15,6 +17,21 @@ pub struct SheetCache {
     ids: Option<solid::IdMap>,
 }
 impl SheetCache {
+    #[cfg(target_arch = "wasm32")]
+    pub fn pending(&self) -> Option<u64> {
+        self.ids
+            .as_ref()
+            .filter(|id| id.pending())
+            .map(|id| id.tag())
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub fn generation(&self) -> Option<u64> {
+        self.ids.as_ref().map(|id| id.tag())
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub fn error(&self) -> Option<&str> {
+        self.ids.as_ref()?.error()
+    }
     pub fn visible_ids(
         &self,
         a: crate::scene::Point,
@@ -27,13 +44,12 @@ impl SheetCache {
     }
 }
 
-pub struct Renderer {
+pub struct Layer {
     solids: solid::Solids,
-    // Surface が参照する Visual と合成先は、Surface より後で破棄する。
+    // 合成先は Surface より後で破棄する。
     surface: w::Surface<'static>,
-    _visual: IDCompositionVisual,
-    _target: IDCompositionTarget,
-    composition: IDCompositionDevice,
+    #[cfg(windows)]
+    composition: composition::Composition,
     device: w::Device,
     queue: w::Queue,
     config: w::SurfaceConfiguration,
@@ -41,49 +57,44 @@ pub struct Renderer {
     configured: bool,
 }
 
-impl Renderer {
-    pub fn new(window: &Window) -> Result<Self> {
-        let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw()
-        else {
-            bail!("Windowsのウィンドウが必要です")
-        };
-        let hwnd = HWND(handle.hwnd.get() as _);
-        // GPUI が下層を使用する。同じ HWND の上層には図面以外を透明にした面を置く。
-        let (composition, target, visual) = unsafe {
-            let device: IDCompositionDevice = DCompositionCreateDevice2(None)?;
-            let target = device.CreateTargetForHwnd(hwnd, true)?;
-            let visual = device.CreateVisual()?;
-            target.SetRoot(&visual)?;
-            (device, target, visual)
-        };
-        let mut desc = w::InstanceDescriptor::new_without_display_handle();
-        desc.backends = w::Backends::DX12;
-        let instance = w::Instance::new(desc);
-        // 作成済みの COM オブジェクトは上のフィールド順で生存を保証する。
-        let surface = unsafe {
-            instance
-                .create_surface_unsafe(w::SurfaceTargetUnsafe::CompositionVisual(visual.as_raw()))?
-        };
-        let adapter = pollster::block_on(instance.request_adapter(&w::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+impl Layer {
+    async fn initialize(
+        instance: w::Instance,
+        surface: w::Surface<'static>,
+        #[cfg(windows)] composition: composition::Composition,
+    ) -> Result<Self> {
+        let adapter = instance
+            .request_adapter(&w::RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await?;
+        let (device, queue) = adapter.request_device(&Default::default()).await?;
         let mut config = surface
             .get_default_config(&adapter, 1, 1)
             .context("合成面を構成できません")?;
-        let caps = surface.get_capabilities(&adapter);
-        config.format = caps
-            .formats
-            .into_iter()
-            .find(|f| !f.is_srgb())
-            .context("図面の色形式が未対応です")?;
         config.alpha_mode = w::CompositeAlphaMode::PreMultiplied;
-        anyhow::ensure!(
-            caps.alpha_modes.contains(&config.alpha_mode),
-            "透過合成に対応していません"
-        );
+        #[cfg(windows)]
+        {
+            let caps = surface.get_capabilities(&adapter);
+            config.format = caps
+                .formats
+                .into_iter()
+                .find(|f| !f.has_srgb_suffix())
+                .context("図面の色形式が未対応です")?;
+            anyhow::ensure!(
+                caps.alpha_modes.contains(&config.alpha_mode),
+                "透過合成に対応していません"
+            );
+        }
+
         let shader = device.create_shader_module(w::include_wgsl!("sheet.wgsl"));
+        let layouts = [w::VertexBufferLayout {
+            array_stride: 48,
+            step_mode: w::VertexStepMode::Instance,
+            attributes: &w::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4],
+        }];
+        let layouts = layouts.map(Some);
         let pipeline = device.create_render_pipeline(&w::RenderPipelineDescriptor {
             label: Some("図面"),
             layout: None,
@@ -91,11 +102,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                buffers: &[w::VertexBufferLayout {
-                    array_stride: 48,
-                    step_mode: w::VertexStepMode::Instance,
-                    attributes: &w::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4],
-                }],
+                buffers: &layouts,
             },
             fragment: Some(w::FragmentState {
                 module: &shader,
@@ -116,8 +123,7 @@ impl Renderer {
         Ok(Self {
             solids: solid::Solids::new(&device, config.format),
             surface,
-            _visual: visual,
-            _target: target,
+            #[cfg(windows)]
             composition,
             device,
             queue,
@@ -136,8 +142,8 @@ impl Renderer {
             self.config.width = w;
             self.config.height = h;
             self.surface.configure(&self.device, &self.config);
-            // wgpu は Visual に swap chain を設定する。外部デバイスの Commit は呼出側の責務。
-            unsafe { self.composition.Commit()? };
+            #[cfg(windows)]
+            self.composition.commit()?;
             self.configured = true;
         }
         let frame = match self.surface.get_current_texture() {
@@ -241,7 +247,7 @@ impl Renderer {
             }
         }
         self.queue.submit([encoder.finish()]);
-        frame.present();
+        self.queue.present(frame);
         Ok(true)
     }
 }

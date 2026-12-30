@@ -46,8 +46,11 @@ pub struct ReportOutput {
     pub input: InputReference,
     pub notes: Vec<String>,
     files: Vec<(String, String)>,
+    #[cfg(not(target_arch = "wasm32"))]
     layout: Option<sepika_pdf::Layout>,
+    #[cfg(not(target_arch = "wasm32"))]
     pdf_names: Vec<String>,
+    #[cfg(not(target_arch = "wasm32"))]
     zip: bool,
 }
 
@@ -185,8 +188,15 @@ impl Report<'_> {
 impl ReportSnapshot {
     /// 組版・掲載先の照合が完了するまで保存先には触れない。
     pub fn generate(self) -> Result<ReportOutput, String> {
+        #[cfg(target_arch = "wasm32")]
+        if self.format != ReportFormat::Electronic {
+            return Err("ブラウザでは電子版のみ作成できます".into());
+        }
+        #[cfg(target_arch = "wasm32")]
+        let pages: Option<pdf::Pages> = None;
         let chapters = &self.chapters;
         let index = links::Index::build(&self.id, chapters)?;
+        #[cfg(not(target_arch = "wasm32"))]
         let layout = if self.format == ReportFormat::Electronic {
             None
         } else {
@@ -200,10 +210,12 @@ impl ReportSnapshot {
             );
             Some(sepika_pdf::layout(&document)?)
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let pages = layout
             .as_ref()
             .map(|l| pdf::Pages::build(l, &index))
             .transpose()?;
+        #[cfg(not(target_arch = "wasm32"))]
         let pdf_names = pages
             .as_ref()
             .map(|p| p.documents.iter().map(|d| d.file.clone()).collect())
@@ -227,8 +239,11 @@ impl ReportSnapshot {
             input: self.input,
             notes: self.notes,
             files,
+            #[cfg(not(target_arch = "wasm32"))]
             layout,
+            #[cfg(not(target_arch = "wasm32"))]
             pdf_names,
+            #[cfg(not(target_arch = "wasm32"))]
             zip,
         })
     }
@@ -301,6 +316,11 @@ impl Electronic {
 }
 
 impl ReportOutput {
+    #[cfg(target_arch = "wasm32")]
+    pub fn electronic_archive(&self) -> Result<Vec<u8>, String> {
+        sepika_io::report::report_archive(&self.files).map_err(|e| e.to_string())
+    }
+
     pub(super) fn drawings(
         input: InputReference,
         notes: Vec<String>,
@@ -310,12 +330,16 @@ impl ReportOutput {
             input,
             notes,
             files,
+            #[cfg(not(target_arch = "wasm32"))]
             layout: None,
+            #[cfg(not(target_arch = "wasm32"))]
             pdf_names: vec![],
+            #[cfg(not(target_arch = "wasm32"))]
             zip: true,
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn page_count(&self) -> usize {
         self.layout
             .as_ref()
@@ -323,12 +347,17 @@ impl ReportOutput {
     }
 
     /// 通し頁は 1 始まり。PDF を含まない場合と範囲外では None。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn preview_svg(&self, page: usize) -> Option<String> {
         self.layout.as_ref()?.preview(page)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        let bytes: Vec<(&String, Vec<u8>)> = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
         let mut bytes = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(layout) = &self.layout {
             for (i, name) in self.pdf_names.iter().enumerate() {
                 let data = layout.pdf(i + 1)?;

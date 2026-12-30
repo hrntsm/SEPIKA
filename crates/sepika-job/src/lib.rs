@@ -52,3 +52,19 @@ pub use ultimate_demand::{
     complete_ultimate_static_demand, member_demand_from_static_forces,
     q_long_map_from_member_forces,
 };
+
+/// OVIKA の記録には両環境で標準ライブラリの時刻型を使用する。
+pub fn record_time() -> std::time::SystemTime {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use web_time::SystemTime;
+        std::time::UNIX_EPOCH
+            + SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+    }
+}

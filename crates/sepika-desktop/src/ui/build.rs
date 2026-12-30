@@ -97,6 +97,7 @@ pub(super) enum Guard {
     Close,
     Open,
     New(Box<Project>),
+    #[cfg(windows)]
     Overwrite(PathBuf),
 }
 
@@ -591,11 +592,17 @@ impl Shell {
         self.dirty = true;
         cx.notify();
     }
+    #[cfg(windows)]
     fn persist(&mut self, path: PathBuf) -> Result<String> {
         self.state.project.save(path)?;
         crate::prefs::save(&self.state)?;
         Ok(format!("保存しました　{}", self.state.project.title))
     }
+    #[cfg(target_arch = "wasm32")]
+    fn request_save(&mut self, _as_new: bool, _cx: &mut Context<Self>) -> Result<String> {
+        self.download_project()
+    }
+    #[cfg(windows)]
     fn request_save(&mut self, as_new: bool, cx: &mut Context<Self>) -> Result<String> {
         let path = self.state.project.path.clone();
         if !as_new && let Some(p) = path {
@@ -638,9 +645,15 @@ impl Shell {
         Ok(String::new())
     }
     fn install_new(&mut self, p: Project) {
+        #[cfg(windows)]
         let _ = crate::prefs::save(&self.state);
         self.review = Default::default();
         self.state.load(p);
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::ui::storage::new_project();
+            crate::ui::storage::changed();
+        }
         self.state.stage = 0;
         self.editor = Editor::default();
         self.command.clear();
@@ -781,6 +794,7 @@ impl Shell {
                     self.install_new(*p);
                     return Ok("新規物件を作成しました".into());
                 }
+                #[cfg(windows)]
                 Some(Guard::Overwrite(p)) => return self.persist(p),
                 _ => return Ok(String::new()),
             },
@@ -1967,7 +1981,7 @@ impl Controls<'_, '_> {
             .px(px(10.))
             .py(px(8.));
         if let Some(guard) = &e.guard {
-            let (title, desc, ok) = match guard {
+            let (title, desc, ok): (&str, String, &str) = match guard {
                 Guard::Close => (
                     "未保存の変更",
                     "変更を保存する場合は、戻って保存してください。".into(),
@@ -1983,6 +1997,7 @@ impl Controls<'_, '_> {
                     "次の物件を開くと、現在の未保存の変更を破棄します。".into(),
                     "開く",
                 ),
+                #[cfg(windows)]
                 Guard::Overwrite(path) => (
                     "上書き保存",
                     format!(

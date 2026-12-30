@@ -13,6 +13,11 @@ pub(crate) fn needs_recording_confirm(results_bytes: usize, has_recording: bool)
     has_recording && results_bytes > SAVE_RECORDING_CONFIRM_BYTES
 }
 
+enum Destination<'a> {
+    File(std::path::PathBuf),
+    Buffer(&'a mut Vec<u8>),
+}
+
 impl App {
     pub fn load_desktop_workspace<T: serde::de::DeserializeOwned>(
         project: &std::path::Path,
@@ -118,6 +123,21 @@ impl App {
         path: std::path::PathBuf,
         include_recording: Option<bool>,
     ) {
+        self.save_into(Destination::File(path), include_recording)
+    }
+    /// 入力と保存可能な記録をまとめる。編集中の保存先と変更状態は維持する。
+    pub fn ovika_bytes(&mut self) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        self.save_into(Destination::Buffer(&mut out), Some(true));
+        if let Some(e) = self.core.scoped.last_error.take() {
+            return Err(e);
+        }
+        if out.is_empty() {
+            return Err("保存データを作成できません".into());
+        }
+        Ok(out)
+    }
+    fn save_into(&mut self, destination: Destination<'_>, include_recording: Option<bool>) {
         self.core.scoped.last_error = None;
         if let Err(error) = self.core.model.validate_reference_ids() {
             self.report_error(format!("保存エラー: {error}"));
@@ -261,7 +281,7 @@ impl App {
         let results_bytes = self.encoded_or_notice(results, "解析結果");
         let analysis_settings_bytes = self.encoded_or_notice(analysis_settings, "解析設定");
 
-        if include_recording.is_none() {
+        if let (Destination::File(path), None) = (&destination, include_recording) {
             let has_recording = self
                 .core
                 .scoped
@@ -271,7 +291,8 @@ impl App {
                 .is_some_and(|b| b.has_th_recording());
             let size = results_bytes.as_ref().map(|b| b.len()).unwrap_or(0);
             if needs_recording_confirm(size, has_recording) {
-                self.core.scoped.pending_save_recording = Some((path, size as u64 / (1024 * 1024)));
+                self.core.scoped.pending_save_recording =
+                    Some((path.clone(), size as u64 / (1024 * 1024)));
                 return;
             }
         }
@@ -310,23 +331,37 @@ impl App {
             }
             model
         });
-        let save_result = sepika_io::ovika::save_ovika_with_records(
-            &path,
-            save_model.as_ref().unwrap_or(&self.core.model),
-            extras,
-            diagnostic_bytes.as_deref(),
-            Some(&report_bytes),
-        );
+        let target = save_model.as_ref().unwrap_or(&self.core.model);
+        let archive = diagnostic_bytes.as_deref();
+        let save_result = match destination {
+            Destination::Buffer(out) => sepika_io::ovika::write_ovika(
+                || Ok(std::io::Cursor::new(out)),
+                target,
+                extras,
+                archive,
+                Some(&report_bytes),
+            )
+            .map(|_| None),
+            Destination::File(path) => sepika_io::ovika::save_ovika_with_records(
+                &path,
+                target,
+                extras,
+                archive,
+                Some(&report_bytes),
+            )
+            .map(|_| Some(path)),
+        };
         if let Some((spatial, lumped)) = taken_vibration_cases {
             self.core.model.vibration_cases = spatial;
             self.core.model.lumped_vibration_cases = lumped;
         }
-        if save_result.is_ok() && diagnostic_bytes.is_some() {
+        if matches!(save_result, Ok(Some(_))) && diagnostic_bytes.is_some() {
             self.core.scoped.saved_diagnostics = diagnostics.sections;
             self.core.scoped.diagnostic_revision += 1;
         }
         match save_result {
-            Ok(()) => {
+            Ok(None) => {}
+            Ok(Some(path)) => {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -385,8 +420,22 @@ impl App {
     /// （`mass_method`）だけは、解析設定の同梱有無によらず、読み込んだ
     /// モデル側の値へ必ず同期する（単一情報源の原則。詳細は本体側のコメント参照）。
     pub fn open_project_from(&mut self, path: std::path::PathBuf) {
+        let contents = sepika_io::ovika::load_ovika(&path);
+        self.open_contents(path, contents)
+    }
+    pub fn open_ovika_bytes(&mut self, path: std::path::PathBuf, data: &[u8]) {
+        self.open_contents(
+            path,
+            sepika_io::ovika::read_ovika(std::io::Cursor::new(data)),
+        )
+    }
+    fn open_contents(
+        &mut self,
+        path: std::path::PathBuf,
+        contents: Result<sepika_io::ovika::OvikaContents, impl std::fmt::Display>,
+    ) {
         self.core.scoped.last_error = None;
-        match sepika_io::ovika::load_ovika(&path) {
+        match contents {
             Ok(contents) => {
                 if let Err(e) = contents.model.validate_for_project_load() {
                     self.report_error(format!("読込モデルの検証エラー: {:?}", e));

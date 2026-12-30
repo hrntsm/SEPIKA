@@ -519,7 +519,7 @@ pub fn build_preparation_result(
             })
             .collect::<Result<Vec<_>, _>>()?,
         analysis_contract_version: sepika_core::result_contract::ANALYSIS_CONTRACT_VERSION,
-        computed_at: SystemTime::now(),
+        computed_at: crate::record_time(),
         summary: build_prep_summary(model),
         stories: build_prep_stories(model),
         seismic,

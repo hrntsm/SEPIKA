@@ -32,7 +32,16 @@ impl Shell {
     pub(super) fn stop_calculation(&mut self, cx: &mut Context<Self>) {
         if let Some(stop) = &self.calculation.running {
             stop.store(true, Ordering::Release);
-            self.calculation.message = "停止待ち　現在の工程が終わったら結果を破棄します".into();
+            #[cfg(target_arch = "wasm32")]
+            {
+                worker::cancel();
+                self.calculation.message = "計算を停止しています".into();
+            }
+            #[cfg(windows)]
+            {
+                self.calculation.message =
+                    "停止待ち　現在の工程が終わったら結果を破棄します".into();
+            }
             cx.notify();
         }
     }
@@ -85,52 +94,96 @@ impl Shell {
         self.calculation.running = Some(cancelled.clone());
         self.calculation.message = progress(Stage::Preparation).into();
         self.loading = true;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let work = self
-            .state
-            .project
-            .session
-            .calculation_task(scope, move |stage| {
-                if cancelled.load(Ordering::Acquire) {
-                    return Err("計算を停止しました".into());
-                }
-                tx.send(stage)
-                    .map_err(|_| "画面を閉じたため計算を停止しました".to_string())
+        #[cfg(windows)]
+        let (rx, task) = {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let work = self
+                .state
+                .project
+                .session
+                .calculation_task(scope, move |stage| {
+                    if cancelled.load(Ordering::Acquire) {
+                        return Err("計算を停止しました".into());
+                    }
+                    tx.send(stage)
+                        .map_err(|_| "画面を閉じたため計算を停止しました".to_string())
+                });
+            let task = cx.background_executor().spawn(async move {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                    .unwrap_or_else(|_| Err("計算を完了できませんでした".into()))
             });
-        let task = cx.background_executor().spawn(async move {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| Err("計算を完了できませんでした".into()))
-        });
-        cx.spawn(async move |this, cx| {
-            loop {
-                match rx.try_recv() {
-                    Ok(stage) => {
-                        if this
-                            .update(cx, |sh, cx| {
-                                if sh
-                                    .calculation
-                                    .running
-                                    .as_ref()
-                                    .is_some_and(|f| !f.load(Ordering::Acquire))
-                                {
-                                    sh.calculation.message = progress(stage).into();
-                                    cx.notify();
-                                }
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(80))
-                            .await
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            (rx, task)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let pending = {
+            let (data, complete) = match self.state.project.session.web_request(scope) {
+                Ok(request) => request,
+                Err(reason) => {
+                    self.calculation.message = format!("Error　{reason}");
+                    self.loading = false;
+                    self.calculation.running = None;
+                    cx.notify();
+                    return;
                 }
-            }
-            let result = task.await;
+            };
+            worker::begin(&data);
+            complete
+        };
+        cx.spawn(async move |this, cx| {
+            #[cfg(windows)]
+            let result = {
+                loop {
+                    match rx.try_recv() {
+                        Ok(stage) => {
+                            if this
+                                .update(cx, |sh, cx| {
+                                    if sh
+                                        .calculation
+                                        .running
+                                        .as_ref()
+                                        .is_some_and(|f| !f.load(Ordering::Acquire))
+                                    {
+                                        sh.calculation.message = progress(stage).into();
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(80))
+                                .await
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    }
+                }
+                task.await
+            };
+            #[cfg(target_arch = "wasm32")]
+            let result = loop {
+                let event = worker::next().await.as_string().unwrap_or_default();
+                if event == "done" {
+                    break pending.complete(&worker::response());
+                }
+                if let Some(text) = event.strip_prefix("progress:") {
+                    if this
+                        .update(cx, |sh, cx| {
+                            sh.calculation.message = text.to_owned();
+                            cx.notify()
+                        })
+                        .is_err()
+                    {
+                        worker::cancel();
+                        return;
+                    }
+                } else {
+                    break Err(event);
+                }
+            };
+
             let _ = this.update(cx, |sh, cx| {
                 sh.loading = false;
                 let stopped = sh
@@ -150,6 +203,8 @@ impl Shell {
                         Ok(()) => {
                             let p = &mut sh.state.project;
                             p.clear_analysis_views();
+                            #[cfg(target_arch = "wasm32")]
+                            crate::ui::storage::changed();
                             sh.sheets.clear();
                             sh.dirty = true;
                             "計算記録を更新しました。物件を保存すると記録も保存されます".into()
@@ -251,5 +306,67 @@ impl Controls<'_, '_> {
             body = body.child(div().child(panel.message.clone()));
         }
         body
+    }
+}
+#[cfg(target_arch = "wasm32")]
+mod worker {
+    use super::progress;
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace=globalThis,js_name=beginCalculation)]
+        pub(super) fn begin(data: &[u8]);
+        #[wasm_bindgen(js_namespace=globalThis,js_name=cancelCalculation)]
+        pub(super) fn cancel();
+        #[wasm_bindgen(js_namespace=globalThis,js_name=nextCalculation)]
+        pub(super) async fn next() -> JsValue;
+        #[wasm_bindgen(js_namespace=globalThis,js_name=calculationBytes)]
+        pub(super) fn response() -> Vec<u8>;
+        #[wasm_bindgen(js_namespace=globalThis,js_name=calculationProgress)]
+        pub(super) fn advance(stage: &str);
+    }
+    #[wasm_bindgen]
+    pub fn execute(bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+        sepika_app::app::App::web_calculate(bytes, |stage| {
+            advance(progress(stage));
+            Ok(())
+        })
+        .map_err(|e| JsValue::from_str(&e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sepika_app::app::App;
+
+    #[test]
+    fn 計算用の送受信で準備計算を記録し別の物件への反映を拒む() {
+        let mut project = Project::example();
+        let app = &mut project.session;
+        let (request, pending) = app.web_request(Scope::Preparation).unwrap();
+        let result = App::web_calculate(&request, |_| Ok(())).unwrap();
+        let (_, other) = app.web_request(Scope::Preparation).unwrap();
+        let mut different = Project::example();
+        assert!(
+            different
+                .session
+                .apply_calculation(other.complete(&result).unwrap())
+                .is_err()
+        );
+        assert!(different.session.state().scoped.preparation.is_none());
+        app.apply_calculation(pending.complete(&result).unwrap())
+            .unwrap();
+        assert!(app.state().scoped.preparation.is_some());
+        let before = app.input_reference();
+        let dirty = project.unsaved();
+        let bytes = project.session.ovika_bytes().unwrap();
+        assert_eq!(project.session.input_reference(), before);
+        assert_eq!(project.unsaved(), dirty);
+        let mut restored = Box::<App>::default();
+        restored.open_ovika_bytes("準備計算.ovika".into(), &bytes);
+        assert_eq!(restored.state().scoped.last_error, None);
+        assert!(restored.state().scoped.preparation.is_some());
+        assert!(restored.state().scoped.results.is_none());
     }
 }

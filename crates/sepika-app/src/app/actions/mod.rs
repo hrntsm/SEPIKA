@@ -401,7 +401,7 @@ impl App {
         self.core.scoped.job = Some(AnalysisJob {
             reference_source: self.input_reference(),
             kind,
-            started: std::time::SystemTime::now(),
+            started: sepika_job::record_time(),
             input: self.job_input(),
             rx,
         });

@@ -25,3 +25,6 @@ sepika-core    = { path = "../sepika-core" }
 [dev-dependencies]
 smallvec = { workspace = true }
 sepika-element = { path = "../sepika-element" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zip = { workspace = true, features = ["time", "zstd"] }

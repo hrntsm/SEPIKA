@@ -99,7 +99,7 @@ impl<'a> Report<'a> {
             },
             holding: Vec::new(),
             id: uuid::Uuid::new_v4().to_string(),
-            generated_unix_ms: SystemTime::now()
+            generated_unix_ms: sepika_job::record_time()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map_err(|e| e.to_string())?
                 .as_millis() as u64,

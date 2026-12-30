@@ -256,6 +256,13 @@ impl Controls<'_, '_> {
                 area = area.child(colors).child(grid);
             }
         }
+        let field = div()
+            .ml(px(10.))
+            .max_w(px(w - 186.))
+            .truncate()
+            .text_color(rgb(c.bar));
+        #[cfg(target_arch = "wasm32")]
+        let field = field.relative().child(shell.command_input(self.cx));
         let input = row()
             .h(px(33.))
             .px(px(12.))
@@ -264,29 +271,30 @@ impl Controls<'_, '_> {
             .border_color(rgb(c.line))
             .child(icon("cmd", 16.).text_color(rgb(c.accent)))
             .child(bold(shell.editor.tool.map_or("コマンド", Tool::name)))
-            .child(
-                div()
-                    .ml(px(10.))
-                    .max_w(px(w - 186.))
-                    .truncate()
-                    .text_color(rgb(c.bar))
-                    .child(if shell.command.is_empty() && s.pick_active() {
-                        "選択中　　Enter・右クリックで確定　／　Esc で元の選択に戻す".into()
-                    } else if shell.command.is_empty() && shell.editor.tool.is_some() {
-                        "Enter で確認・確定　／　Esc で取消".into()
-                    } else if shell.command.is_empty() {
-                        if matches!(s.dock, Dock::Review | Dock::Calculation | Dock::Output) {
-                            shell.history.first().cloned().unwrap_or_default()
-                        } else {
-                            "コマンドを入力　　open  /  plan  /  3d  /  front  /  fit  /  部材番号"
-                                .into()
-                        }
-                    } else {
-                        format!("{}│", shell.command)
-                    }),
-            )
+            .child(field.child(if let Some(t) = &shell.preedit {
+                format!("{}【{}】", shell.command, t)
+            } else if shell.command.is_empty() && s.pick_active() {
+                "選択中　　Enter・右クリックで確定　／　Esc で元の選択に戻す".into()
+            } else if shell.command.is_empty() && shell.editor.tool.is_some() {
+                "Enter で確認・確定　／　Esc で取消".into()
+            } else if shell.command.is_empty() {
+                if matches!(s.dock, Dock::Review | Dock::Calculation | Dock::Output) {
+                    shell.history.first().cloned().unwrap_or_default()
+                } else {
+                    "コマンドを入力　　open  /  plan  /  3d  /  front  /  fit  /  部材番号".into()
+                }
+            } else {
+                format!("{}│", shell.command)
+            }))
             .child(spacer())
-            .child(self.button("↵", Action::Submit, false).bg(rgb(c.rail)));
+            .child(
+                self.button(
+                    if cfg!(windows) { "↵" } else { "実行" },
+                    Action::Submit,
+                    false,
+                )
+                .bg(rgb(c.rail)),
+            );
         let status = row()
             .h(px(25.))
             .w_full()

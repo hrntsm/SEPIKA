@@ -9,7 +9,7 @@ use sepika_core::model::Model;
 use sepika_design_jp::{design_batch::DesignCheck, floor::FloorDesignChecks};
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum CalculationScope {
     Preparation,
     Static,
@@ -25,11 +25,13 @@ pub enum CalculationStage {
     Floor,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CalculationResults {
     pub preparation: PreparationResult,
     pub analysis: Option<AnalysisResults>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct AnalysisResults {
     pub responses: StaticAllComputed,
     pub design: Option<DesignResults>,
@@ -66,6 +68,7 @@ fn checked_shapes(run: &GirderChecks) -> CheckedShapes {
     shapes
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct DesignResults {
     pub shapes: CheckedShapes,
     pub rows: Vec<DesignCheck>,

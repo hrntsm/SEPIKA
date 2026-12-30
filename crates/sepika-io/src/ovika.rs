@@ -40,7 +40,7 @@ fn sha256_of(data: &[u8]) -> String {
 /// ヘッダ申告サイズで早期に弾き、申告が嘘でも `take` で実バイトを上限に縛る
 /// （メモリを使い切る前に止まる）。
 fn read_entry_capped(
-    archive: &mut zip::ZipArchive<std::fs::File>,
+    archive: &mut zip::ZipArchive<impl Read + std::io::Seek>,
     name: &str,
     max_uncompressed_bytes: u64,
 ) -> Result<Vec<u8>, IoError> {
@@ -153,6 +153,27 @@ pub fn save_ovika_with_records(
     diagnostics: Option<&[u8]>,
     report_info: Option<&[u8]>,
 ) -> Result<(), IoError> {
+    let tmp_path = path.with_extension("ovika.tmp");
+    write_ovika(
+        || Ok(std::fs::File::create(&tmp_path)?),
+        model,
+        extras,
+        diagnostics,
+        report_info,
+    )?
+    .sync_all()?;
+    std::fs::rename(&tmp_path, path)?;
+    sync_parent_dir(path)?;
+    Ok(())
+}
+
+pub fn write_ovika<W: Write + std::io::Seek>(
+    writer: impl FnOnce() -> Result<W, IoError>,
+    model: &Model,
+    extras: OvikaExtras<'_>,
+    diagnostics: Option<&[u8]>,
+    report_info: Option<&[u8]>,
+) -> Result<W, IoError> {
     model
         .validate_wall_plate_openings()
         .map_err(IoError::Decode)?;
@@ -181,7 +202,6 @@ pub fn save_ovika_with_records(
     model
         .validate_member_load_extents()
         .map_err(IoError::Decode)?;
-    let tmp_path = path.with_extension("ovika.tmp");
 
     let model_bytes = rmp_serde::to_vec_named(model).map_err(|e| IoError::Decode(e.to_string()))?;
     let model_hash = sha256_of(&model_bytes);
@@ -217,7 +237,7 @@ pub fn save_ovika_with_records(
         serde_json::to_vec_pretty(&manifest).map_err(|e| IoError::Decode(e.to_string()))?;
 
     {
-        let f = std::fs::File::create(&tmp_path)?;
+        let f = writer()?;
         let mut zip = zip::ZipWriter::new(f);
         let opts = zip::write::FileOptions::<()>::default()
             .compression_method(zip::CompressionMethod::Deflated);
@@ -238,13 +258,8 @@ pub fn save_ovika_with_records(
             }
         }
 
-        let f = zip.finish().map_err(|e| IoError::Zip(e.to_string()))?;
-        f.sync_all()?;
+        zip.finish().map_err(|e| IoError::Zip(e.to_string()))
     }
-
-    std::fs::rename(&tmp_path, path)?;
-    sync_parent_dir(path)?;
-    Ok(())
 }
 
 /// rename というディレクトリエントリ変更自体を永続化する（Unix のみ。
@@ -268,7 +283,9 @@ fn sync_parent_dir(_path: &Path) -> std::io::Result<()> {
 /// 保存したプロジェクト）では [`OvikaContents`] の該当項目が `None` になる。
 /// 参照 ID や壁の主材料に不備があれば付随データを返す前に拒否する。
 pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
-    let f = std::fs::File::open(path)?;
+    read_ovika(std::fs::File::open(path)?)
+}
+pub fn read_ovika(f: impl Read + std::io::Seek) -> Result<OvikaContents, IoError> {
     let mut archive = zip::ZipArchive::new(f).map_err(|e| IoError::Zip(e.to_string()))?;
 
     let manifest_bytes = read_entry_capped(&mut archive, "manifest.json", MAX_ENTRY_UNCOMPRESSED)?;

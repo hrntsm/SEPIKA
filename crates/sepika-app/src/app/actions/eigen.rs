@@ -41,7 +41,7 @@ impl App {
                 bundle.record_scoped_input(input_key, input, self.result_source_reference());
                 bundle.modal = Some(modal);
                 self.core.scoped.results = Some(bundle);
-                self.core.scoped.staleness.last_run = Some(SystemTime::now());
+                self.core.scoped.staleness.last_run = Some(sepika_job::record_time());
                 if self.core.analysis_cfg.ai_mode == AiMode::SemiPrecise {
                     self.invalidate_frame_preparation_if_auto_load_inputs_changed();
                 }
