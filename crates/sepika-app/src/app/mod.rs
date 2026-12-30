@@ -755,6 +755,7 @@ type FramePreparationState = Result<CachedFrameAnalysis, (u64, String)>;
 pub struct ModelScoped {
     rc_bond_records: result_validity::RcBondRecords,
     pub(crate) reference_preparation_revisions: u64,
+    pub(crate) recorded_revision: u64,
     pub reference_session: String,
     pub(crate) applying_result_source: Option<references::InputReference>,
     pub references: references::ProjectReferences,
@@ -866,6 +867,7 @@ impl Default for ModelScoped {
         Self {
             rc_bond_records: Default::default(),
             reference_preparation_revisions: 0,
+            recorded_revision: 0,
             reference_session: uuid::Uuid::new_v4().to_string(),
             references: references::ProjectReferences::default(),
             applying_result_source: None,
@@ -916,6 +918,8 @@ use sepika_core::model::{EX_CASE_NAME, EY_CASE_NAME};
 
 pub mod calculation_records;
 pub mod references;
+#[cfg(not(target_arch = "wasm32"))]
+pub use sepika_io::recovery::Recovery;
 mod report;
 pub use report::{
     DrawingSnapshot, LoadBasis, PrintOptions, ReportCoverage, ReportDetail, ReportFormat,

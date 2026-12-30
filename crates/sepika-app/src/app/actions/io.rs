@@ -19,6 +19,11 @@ enum Destination<'a> {
 }
 
 impl App {
+    /// 同じ物件を開いている間の入力と確定計算記録の変更を識別する。表示だけの操作は含まない。
+    pub fn save_revision(&self) -> (u64, u64) {
+        (self.input_generation(), self.core.scoped.recorded_revision)
+    }
+
     pub fn load_desktop_workspace<T: serde::de::DeserializeOwned>(
         project: &std::path::Path,
     ) -> Option<T> {

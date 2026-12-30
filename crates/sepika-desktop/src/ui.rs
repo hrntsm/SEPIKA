@@ -163,6 +163,9 @@ impl WindowPick {
     }
 }
 pub struct Shell {
+    autosave: autosave::Autosave,
+    #[cfg(windows)]
+    recovery: Option<sepika_app::app::Recovery>,
     #[cfg(target_arch = "wasm32")]
     waiting: Option<(u64, WindowPick)>,
     #[cfg(target_arch = "wasm32")]
@@ -202,7 +205,7 @@ impl Shell {
         window.on_window_should_close(cx, move |_, cx| {
             owner
                 .update(cx, |shell, cx| {
-                    if shell.state.project.unsaved() {
+                    if shell.autosave.needs_confirmation(&shell.state.project) {
                         shell.ask(Guard::Close, cx);
                         false
                     } else {
@@ -211,7 +214,11 @@ impl Shell {
                 })
                 .unwrap_or(true)
         });
+        let state = State::default();
         let mut shell = Self {
+            autosave: autosave::Autosave::opened(&state.project),
+            #[cfg(windows)]
+            recovery: None,
             #[cfg(target_arch = "wasm32")]
             waiting: None,
             #[cfg(target_arch = "wasm32")]
@@ -224,7 +231,7 @@ impl Shell {
             table_scroll: Default::default(),
             focus,
             renderer: Renderer::new(window).map_err(|e| format!("{e:#}")),
-            state: State::default(),
+            state,
             sheets: vec![],
             drag: None,
             preedit: None,
@@ -240,77 +247,14 @@ impl Shell {
         #[cfg(windows)]
         if let Some(path) = std::env::args_os().nth(1) {
             shell.open(path.into(), cx)
+        } else {
+            shell.offer_recovery(cx);
         }
         #[cfg(target_arch = "wasm32")]
         shell.listen_storage(cx);
         shell
     }
-    #[cfg(windows)]
-    fn choose_file(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("SEPIKA 物件（.ovika）を開く".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let result = paths.await;
-            let _ = this.update(cx, |shell, cx| match result {
-                Ok(Ok(Some(mut paths))) => {
-                    if let Some(path) = paths.pop() {
-                        shell.open(path, cx)
-                    }
-                }
-                Ok(Ok(None)) => {}
-                _ => {
-                    shell.log("Error　ファイル選択に失敗しました".into());
-                    cx.notify()
-                }
-            });
-        })
-        .detach();
-    }
-    #[cfg(windows)]
-    fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.loading {
-            return;
-        }
-        self.loading = true;
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        self.log(format!("読込中　{}", path.display()));
-        let task = cx
-            .background_executor()
-            .spawn(async move { Project::open(path) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |shell, cx| {
-                shell.loading = false;
-                match result {
-                    Ok(p) => {
-                        shell.log(format!(
-                            "{}　{} 件を読み込みました",
-                            p.title,
-                            p.members.len()
-                        ));
-                        shell.install_project(p);
-                    }
-                    Err(e) => {
-                        shell.state.dock = Dock::Command;
-                        shell.dirty = true;
-                        shell.log(format!("Error　{name}　{e}"))
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-    fn install_project(&mut self, p: Project) {
+    fn install_project(&mut self, p: Project, new: bool) {
         for warning in &p.warnings {
             self.log(format!("Warn　{warning}"))
         }
@@ -326,9 +270,19 @@ impl Shell {
         self.editor = Editor::default();
         self.review = Default::default();
         self.calculation = Default::default();
-        self.state.load(p);
         #[cfg(windows)]
-        crate::prefs::restore(&mut self.state);
+        self.discard_recovery();
+        self.autosave.reset(&p, new);
+        self.state.load(p);
+        self.preedit = None;
+        if new {
+            self.state.stage = 0;
+            #[cfg(target_arch = "wasm32")]
+            storage::new_project();
+        } else {
+            #[cfg(windows)]
+            crate::prefs::restore(&mut self.state);
+        }
         self.table_scroll = Default::default();
         self.sheets.clear();
         self.dirty = true;
@@ -336,12 +290,7 @@ impl Shell {
         {
             self.waiting = None;
             self.hover_wait = None;
-            self.preedit = None;
         }
-    }
-    #[cfg(target_arch = "wasm32")]
-    fn choose_file(&mut self, _cx: &mut Context<Self>) {
-        storage::pick();
     }
     fn choose(&mut self, i: usize, mode: Selection, cx: &mut Context<Self>) {
         if self.loading
@@ -917,7 +866,7 @@ impl Shell {
                 return;
             }
             Action::Open => {
-                if s.project.unsaved() {
+                if cfg!(windows) && s.project.unsaved() {
                     self.ask(Guard::Open, cx)
                 } else {
                     self.choose_file(cx)
@@ -1278,21 +1227,19 @@ impl Shell {
                 self.dirty = true;
                 self.command = self.previous.clone();
             }
+            // Windows では同じ文字が WM_CHAR で入力ハンドラに届く。
+            #[cfg(target_arch = "wasm32")]
             _ => {
                 if let Some(t) = k
                     .key_char
                     .as_ref()
                     .or_else(|| (k.key.len() == 1).then_some(&k.key))
-                    && self.command.len() < 2048
-                    && !t.chars().any(char::is_control)
                 {
-                    self.editor.input_changed();
-                    self.dirty = true;
-                    if !self.editor.edit_field(&mut self.command, t) {
-                        self.command.push_str(t);
-                    }
+                    self.commit_text(None, t);
                 }
             }
+            #[cfg(windows)]
+            _ => {}
         }
         cx.notify();
     }
@@ -1467,13 +1414,15 @@ fn parse(raw: &str, project: &Project) -> Option<Action> {
         }
     })
 }
+mod autosave;
 mod batch;
 mod build;
 mod calculation;
 mod detail;
 mod dock;
+#[cfg(windows)]
+mod files;
 mod floor_checks;
-#[cfg(target_arch = "wasm32")]
 mod ime;
 mod mpc;
 mod output;
@@ -1525,6 +1474,7 @@ impl Controls<'_, '_> {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.observe_changes(cx);
         let size = window.viewport_size();
         let w = f32::from(size.width);
         let h = f32::from(size.height);
@@ -1744,7 +1694,7 @@ impl Render for Shell {
             cx,
         };
         root = root
-            .child(controls.header(w))
+            .child(controls.header(w, &self.autosave))
             .child(controls.dock(self, &f, w, h));
         if !self.state.expanded {
             if f.nav > 0. {
@@ -1837,4 +1787,4 @@ mod tests {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) mod storage;
+mod storage;

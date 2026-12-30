@@ -203,8 +203,6 @@ impl Shell {
                         Ok(()) => {
                             let p = &mut sh.state.project;
                             p.clear_analysis_views();
-                            #[cfg(target_arch = "wasm32")]
-                            crate::ui::storage::changed();
                             sh.sheets.clear();
                             sh.dirty = true;
                             "計算記録を更新しました。物件を保存すると記録も保存されます".into()

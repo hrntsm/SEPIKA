@@ -100,6 +100,7 @@ impl App {
             self.clear_attempt(&DiagnosticScope::Floor);
         }
         let scoped = &mut self.core.scoped;
+        scoped.recorded_revision += 1;
         scoped.staleness.unsaved_changes = true;
         scoped.last_error = None;
         scoped.last_notice = None;

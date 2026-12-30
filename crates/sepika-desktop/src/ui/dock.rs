@@ -261,7 +261,6 @@ impl Controls<'_, '_> {
             .max_w(px(w - 186.))
             .truncate()
             .text_color(rgb(c.bar));
-        #[cfg(target_arch = "wasm32")]
         let field = field.relative().child(shell.command_input(self.cx));
         let input = row()
             .h(px(33.))

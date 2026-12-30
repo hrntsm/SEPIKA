@@ -267,8 +267,6 @@ impl Project {
             "変更はありません。配置位置・支持先を確認してください"
         );
         self.refresh();
-        #[cfg(target_arch = "wasm32")]
-        crate::ui::storage::changed();
         Ok(())
     }
     pub fn history(&mut self, redo: bool) -> Result<()> {
@@ -292,8 +290,6 @@ impl Project {
             "履歴を反映できません"
         );
         self.refresh();
-        #[cfg(target_arch = "wasm32")]
-        crate::ui::storage::changed();
         Ok(())
     }
 }

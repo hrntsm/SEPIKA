@@ -6,7 +6,7 @@ const set = (mark, text) => {
   el("status").textContent = text;
   el("status").dataset.mark = mark;
 };
-let db, active, incoming, dirty = false, rev = 0, timer, waiting, busy = false;
+let db, active, incoming, dirty = false, rev = 0, saveFailed = false, waiting, busy = false;
 const queue = [];
 function notify(event) {
   if (waiting) {
@@ -48,9 +48,12 @@ const fresh = (name) => ({ id: crypto.randomUUID(), name });
 const normalize = (s) => /\.ovika$/i.test(s) ? s : s + ".ovika";
 const failed = (e) =>
   set("error", "自動保存失敗　OVIKA 出力で退避してください　" + (e?.message || e));
-globalThis.projectError = failed;
-function commit(data, name) {
-  clearTimeout(timer);
+globalThis.projectError = (e) => {
+  saveFailed = true;
+  failed(e);
+};
+function commit(data, name, serial) {
+  saveFailed = false;
   const id = ++rev;
   active ??= fresh(normalize(name));
   const info = { ...active, saved: Date.now(), bytes: data.length };
@@ -65,27 +68,29 @@ function commit(data, name) {
     // 保存中の追加入力を保存済みと表示しない。
     if (id !== rev) return;
     dirty = false;
+    notify("saved:" + serial);
     set("saved", "自動保存済み　" + info.name);
   }).catch((e) => {
-    if (id === rev) failed(e);
+    if (id !== rev) return;
+    globalThis.projectError(e);
+    notify("failed:" + serial);
   });
 }
 globalThis.newBrowserProject = () => {
   active = fresh("新規物件 " + new Date().toLocaleString("sv-SE").replace(/:/g, "-") + ".ovika");
 };
 globalThis.projectChanged = () => {
-  clearTimeout(timer);
+  saveFailed = false;
   rev++;
   dirty = true;
   set("waiting", "変更あり　保存待ち");
-  timer = setTimeout(() => notify("save"), 350);
 };
-globalThis.storeOvika = (view, title, download) => {
+globalThis.storeOvika = (view, title, download, serial) => {
   if (download) globalThis.sepikaDownloadZip(view, active?.name || normalize(title));
-  else commit(view.slice(), title);
+  else commit(view.slice(), title, serial);
 };
 function load(info, data, mode) {
-  if (incoming || busy || dirty) {
+  if (incoming || busy || (dirty && !saveFailed)) {
     set("blocked", "処理の完了をお待ちください");
     return;
   }
@@ -93,10 +98,16 @@ function load(info, data, mode) {
     set("rejected", "物件データがありません");
     return;
   }
+  if (
+    dirty &&
+    !confirm(
+      "自動保存に失敗した作業があります。必要なら先に OVIKA を出力してください。未保存の変更を破棄して別の物件を開きますか？",
+    )
+  ) return;
   incoming = { info, data, mode };
   notify(mode + ":" + info.name);
 }
-globalThis.projectOpened = (ok, text) => {
+globalThis.projectOpened = (ok, text, serial) => {
   const { info, data, mode } = incoming;
   incoming = null;
   if (!ok) {
@@ -104,8 +115,10 @@ globalThis.projectOpened = (ok, text) => {
     return;
   }
   active = info;
+  dirty = false;
+  saveFailed = false;
   if (mode === "import") {
-    commit(data, info.name);
+    commit(data, info.name, serial);
     return;
   }
   if (mode === "resume") {
@@ -197,7 +210,7 @@ async function render() {
         await tx(true, (c) => c.put(r, r.id));
         if (current) {
           active = r;
-          set("saved", "自動保存済み　" + r.name);
+          if (!dirty) set("saved", "自動保存済み　" + r.name);
         }
         await render();
       }),
@@ -215,7 +228,7 @@ async function render() {
   }
 }
 button.onclick = async () => {
-  if (dirty || incoming || busy || !db) return;
+  if ((dirty && !saveFailed) || incoming || busy || !db) return;
   dlg.showModal();
   await render();
 };

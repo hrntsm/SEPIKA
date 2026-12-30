@@ -1,7 +1,7 @@
 use super::*;
 
 impl Controls<'_, '_> {
-    pub(super) fn header(&self, w: f32) -> Div {
+    pub(super) fn header(&self, w: f32, autosave: &autosave::Autosave) -> Div {
         let c = self.c;
         let s = self.s;
         let wide = w > 1120.;
@@ -48,24 +48,25 @@ impl Controls<'_, '_> {
                 s.project.model().stories.len(),
                 s.project.members.len()
             ))
-            .child(
+            .child(if autosave.failed() {
+                self.button("保存失敗・再試行", Action::Build(Build::RetrySave), false)
+                    .bg(rgb(PEACH))
+            } else {
                 div()
                     .rounded(px(7.))
                     .px(px(8.))
                     .bg(rgb(c.mint))
                     .text_color(rgb(c.bar))
-                    .child(if s.project.unsaved() {
-                        if cfg!(windows) {
-                            "● 未保存"
+                    .child(autosave.label().unwrap_or_else(|| {
+                        if s.project.unsaved() {
+                            "未保存"
+                        } else if s.project.path.is_some() {
+                            "保存済"
                         } else {
-                            "編集あり"
+                            "表示例"
                         }
-                    } else if s.project.path.is_some() {
-                        if cfg!(windows) { "保存済" } else { "OVIKA" }
-                    } else {
-                        "表示例"
-                    }),
-            )
+                    }))
+            })
             .child(spacer())
             .children(
                 [
