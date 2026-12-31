@@ -31,8 +31,8 @@ impl Controls<'_, '_> {
                         Toggle::Rectangle => m.rectangle = !m.rectangle,
                         Toggle::Selection(mode) => m.selection = (!on).then_some(mode),
                         Toggle::Erase => {
-                            if sh.preedit.is_none() {
-                                sh.command.pop();
+                            if !sh.loading && sh.preedit.is_none() {
+                                sh.editor.backspace(&mut sh.command);
                             }
                         }
                     }

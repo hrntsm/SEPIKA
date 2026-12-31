@@ -78,28 +78,16 @@ impl Shell {
             }
             Drag => camera.drag(view, g.delta, false, false, [0.; 2]),
             Begin | Tap | Hold => {
-                if self.loading || self.editor.tool == Some(Tool::Sections) {
+                if self.editor.drawing() && !matches!(g.kind, Tap) {
                     return;
                 }
-                if self.editor.drawing() {
-                    if matches!(g.kind, Tap) {
-                        let result = self.draw_click(view, p);
-                        self.note_build(result, cx);
-                    }
-                    return;
-                }
-                self.waiting = None;
-                self.hover_wait = None;
-                self.picking = Some(WindowPick {
-                    view,
-                    start: p,
-                    end: p,
-                    mode: self.mobile.selection.unwrap_or(Selection::Replace),
-                    open_member: matches!(g.kind, Hold),
-                });
-                if !matches!(g.kind, Begin) {
+                let mode = self.mobile.selection.unwrap_or(Selection::Replace);
+                let mut pick = WindowPick::new(view, p, mode);
+                pick.open_member = matches!(g.kind, Hold);
+                if self.begin_pick(pick, cx) && !matches!(g.kind, Begin) {
                     self.finish_pick(p, cx);
                 }
+                return;
             }
             Cancel | Move | End => return,
         }

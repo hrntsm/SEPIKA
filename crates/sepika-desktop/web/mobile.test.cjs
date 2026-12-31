@@ -98,6 +98,12 @@ module.exports = async function mobile(browser, url) {
     const first = await check();
     // 2階の G1 の変更案を確認して確定し、同じ伏図で再検定する。
     await tap(901, 157);
+    const preview = await check();
+    await tap(849, 704); // 一字消去
+    assert(!preview.equals(await check()), "寸法を消去しても古い断面の変更案が残っています");
+    await tap(1000, 704); // 変更を取り消して例題の案に戻る
+    await tap(901, 157);
+    assert(preview.equals(await check()), "再選択時に断面の変更案が復元されません");
     await tap(954, 704);
     await mark("saved");
     await frame();

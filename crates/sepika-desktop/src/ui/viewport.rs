@@ -144,32 +144,8 @@ impl Controls<'_, '_> {
             .on_mouse_down(
                 MouseButton::Left,
                 self.cx.listener(move |shell, e: &MouseDownEvent, _, cx| {
-                    let start = xy(e.position);
-                    if shell.loading
-                        || shell.editor.guard.is_some()
-                        || shell.editor.tool == Some(Tool::Sections)
-                    {
-                        return;
-                    }
-                    if shell.editor.drawing() {
-                        let result = shell.draw_click(view, start);
-                        shell.note_build(result, cx);
-                        return;
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        shell.waiting = None;
-                        shell.hover_wait = None;
-                    }
-                    shell.picking = Some(WindowPick {
-                        view,
-                        start,
-                        end: start,
-                        mode: Selection::modifiers(e.modifiers.shift, e.modifiers.control),
-                        #[cfg(target_arch = "wasm32")]
-                        open_member: false,
-                    });
-                    cx.notify();
+                    let mode = Selection::modifiers(e.modifiers.shift, e.modifiers.control);
+                    shell.begin_pick(WindowPick::new(view, xy(e.position), mode), cx);
                 }),
             );
         if self.editor.tool.is_some_and(Tool::line) {

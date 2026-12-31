@@ -162,6 +162,16 @@ struct WindowPick {
     open_member: bool,
 }
 impl WindowPick {
+    fn new(view: View, start: [f32; 2], mode: Selection) -> Self {
+        Self {
+            view,
+            start,
+            end: start,
+            mode,
+            #[cfg(target_arch = "wasm32")]
+            open_member: false,
+        }
+    }
     fn moved(&self) -> bool {
         let d = offset(self.end, self.start);
         d[0].hypot(d[1]) > 3.
@@ -385,6 +395,25 @@ impl Shell {
         self.dirty = true;
         cx.notify();
     }
+    fn begin_pick(&mut self, pick: WindowPick, cx: &mut Context<Self>) -> bool {
+        if self.loading || self.editor.guard.is_some() || self.editor.tool == Some(Tool::Sections) {
+            return false;
+        }
+        if self.editor.drawing() {
+            let result = self.draw_click(pick.view, pick.start);
+            self.note_build(result, cx);
+            return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.waiting = None;
+            self.hover_wait = None;
+        }
+        self.picking = Some(pick);
+        cx.notify();
+        true
+    }
+
     fn finish_pick(&mut self, p: [f32; 2], cx: &mut Context<Self>) {
         if let Some((view, start)) = self.editor.handle_drag.take() {
             if (p[0] - start[0]).hypot(p[1] - start[1]) > 3.
@@ -1297,11 +1326,8 @@ impl Shell {
             "escape" => self.run(Action::Cancel, cx),
             "f1" => self.run(Action::Dock(Dock::Help), cx),
             "backspace" => {
-                self.editor.input_changed();
+                self.editor.backspace(&mut self.command);
                 self.dirty = true;
-                if !self.editor.edit_field(&mut self.command, "") {
-                    self.command.pop();
-                }
             }
             "tab" if self.editor.tool == Some(Tool::Sections) => {
                 self.run(

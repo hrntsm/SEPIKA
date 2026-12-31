@@ -164,6 +164,13 @@ impl Editor {
         self.section = form.section;
         form.input
     }
+    pub(super) fn backspace(&mut self, command: &mut String) {
+        self.input_changed();
+        if !self.edit_field(command, "") {
+            command.pop();
+        }
+    }
+
     pub(super) fn edit_field(&mut self, command: &mut String, key: &str) -> bool {
         if let Some(f) = &mut self.library {
             if std::mem::take(&mut f.replace) && !key.is_empty() {
