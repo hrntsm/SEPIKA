@@ -14,7 +14,6 @@ pub(super) enum Source {
     Diagnostic(usize),
     Message(usize),
     Segment(usize),
-    Cut(f64),
 }
 
 #[derive(Default)]

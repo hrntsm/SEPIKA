@@ -104,11 +104,7 @@ impl Draft {
             );
         }
         if s.stage == 4 {
-            self.add(
-                "検定期間",
-                if s.short_checks { "短期" } else { "長期" },
-                true,
-            );
+            self.add("検定期間", s.check_period(), true);
             if let Some(Err(reason)) = &p.ratios {
                 self.add("検定停止の理由", reason.clone(), false);
             } else if let Some(period) = s.ratios() {
@@ -163,118 +159,11 @@ impl Draft {
                 }
             }
         }
-        if s.stage == 4 {
-            self.checks(s, i);
+        if let Some(report) = ratios::report(s, i) {
+            self.add("検定位置と判定", report, false);
         }
-        let mm = if let Source::Cut(x) = source {
-            Some(x)
-        } else {
-            s.cursor_mm
-        };
-        if s.show_detail()
-            && let (Some(mm), Some(elem)) = (mm, m.element)
-        {
-            self.cut(s, elem, mm);
-        }
-    }
-
-    fn checks(&mut self, s: &State, i: usize) {
-        if let Some(checks) = s.member_ratios(i)
-            && let Some(point) = ratios::chosen(
-                &checks.stations,
-                s.ratio_xi.or(checks.peak.xi).unwrap_or(0.5),
-            )
-        {
-            let mut text = format!(
-                "{}　{}",
-                point.label,
-                if point.peak.incomplete {
-                    "支配未確定"
-                } else {
-                    "組合せ別の検定"
-                }
-            );
-            for case in &point.cases {
-                let _ = write!(
-                    text,
-                    "\n{}　{}　{}　{}　{}",
-                    case.combination,
-                    case.item,
-                    crate::scene::results::ratio_text(case),
-                    case.verdict,
-                    case.detail
-                );
-                if let Some(sides) = case.force_sides_n {
-                    for (side, v) in ["i端側", "j端側"].into_iter().zip(sides) {
-                        let _ = write!(
-                            text,
-                            "\n{side} 割増前 N/Qy/Qz (kN)　{}",
-                            v.map(|x| detail::reading(x / 1e3)).join(" / ")
-                        );
-                    }
-                }
-                if let Some(sides) = case.moment_sides_nmm {
-                    for (side, v) in ["i端側", "j端側"].into_iter().zip(sides) {
-                        let _ = write!(
-                            text,
-                            "\n{side} 割増前 Mx/My/Mz (kN·m)　{}",
-                            v.map(|x| detail::reading(x / 1e6)).join(" / ")
-                        );
-                    }
-                }
-            }
-            self.add("検定位置と判定", text, false);
-        }
-    }
-
-    fn cut(&mut self, s: &State, elem: usize, mm: f64) {
-        let p = &s.project;
-        if let Some(preview) = &p.linear {
-            let id = p.model().elements[elem].id;
-            let mut text = format!("{}　i端から {mm:.2} mm", s.result_label());
-            if let Some(env) = &preview.envelope {
-                match env.cut_mm(id, mm) {
-                    Ok(bounds) => {
-                        for c in detail::components(s.weak_axis) {
-                            let pair = &bounds[c.force_index()];
-                            for (label, side) in ["i端側", "j端側"]
-                                .into_iter()
-                                .zip(std::iter::once(&pair.i).chain(pair.j.as_ref()))
-                            {
-                                for (kind, ex) in ["最大", "最小"].into_iter().zip(side) {
-                                    let _ = write!(
-                                        text,
-                                        "\n{label} {kind} {} {} {}　{}",
-                                        c.label(),
-                                        detail::reading(ex.value * c.display_scale()),
-                                        c.unit(),
-                                        ex.names.join("・")
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let _ = write!(text, "\n{e}");
-                    }
-                }
-            } else if let Ok(cut) = preview.single.response.member_cut_mm(id, mm) {
-                for (label, v) in ["i端側", "j端側"]
-                    .into_iter()
-                    .zip(std::iter::once(cut.forces).chain(cut.j_side))
-                {
-                    for c in detail::components(s.weak_axis) {
-                        let _ = write!(
-                            text,
-                            "\n{label} {} {} {}",
-                            c.label(),
-                            detail::reading(v[c.force_index()] * c.display_scale()),
-                            c.unit()
-                        );
-                    }
-                }
-            }
-            self.add("部材詳細図の断面力", text, false);
+        if let Some(report) = detail::report(s) {
+            self.add("部材詳細図の断面力", report, false);
         }
     }
 }
@@ -282,6 +171,29 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 部材詳細の初期表示とカーソル移動後の断面力を選べる() {
+        let mut s = State::default();
+        s.project.linear = Some(s.project.session.linear_preview_task("DL".into())().unwrap());
+        s.stage = 3;
+        s.detail = true;
+        s.selected = s.project.members.iter().position(|m| m.kind == "大梁");
+        let mut draft = Draft::default();
+        draft.selection(&s, Source::Screen);
+        let item = draft
+            .evidence
+            .iter()
+            .find(|e| e.label == "部材詳細図の断面力")
+            .unwrap();
+        assert!(item.text.contains("i端から") && item.text.contains("kN"));
+        assert!(!item.included);
+        s.cursor_mm = Some(123.25);
+        let moved = detail::report(&s).unwrap();
+        assert!(moved.contains("i端から 123.25 mm"));
+        assert!(!item.text.contains("123.25 mm"));
+        assert!(!moved.contains("i端側") && !moved.contains("j端側"));
+    }
 
     #[test]
     fn 選択した部材の入力値と検定を別々に選択し物件名を含めない() {
