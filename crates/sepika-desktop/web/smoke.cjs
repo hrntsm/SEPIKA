@@ -71,6 +71,21 @@ async function test(channel) {
     await page.keyboard.press("Enter");
     await frame();
   };
+  const returnToStart = async () => {
+    // 一覧の取得前にも初回用の画面が描画され、検索入力を受け付けない。
+    await page.evaluate(() => {
+      const refresh = globalThis.refreshStart;
+      globalThis.catalogReady = false;
+      globalThis.refreshStart = async () => {
+        globalThis.refreshStart = refresh;
+        await refresh();
+        globalThis.catalogReady = true;
+      };
+    });
+    await command("start");
+    await page.waitForFunction(() => globalThis.catalogReady);
+    await frame();
+  };
   // GPUI はキャンバス描画のため、同じ画面内の地域係数 Z の表示を比較する。
   const field = () => page.screenshot({ clip: { x: 109, y: 734, width: 42, height: 18 } });
   const download = async () => {
@@ -280,7 +295,7 @@ async function test(channel) {
       await mark(discard ? "opened" : "error");
     }
     // 一覧へ戻った Enter が次の画面に伝わらず、新規物件に元の物件を上書きしない。
-    await command("start");
+    await returnToStart();
     await page.mouse.click(258, 245);
     await frame();
     await page.keyboard.press("Control+a");
@@ -298,7 +313,7 @@ async function test(channel) {
     await mark("opened");
     assert.match(await page.locator("#status").innerText(), /新規物件/);
     handoff("-empty", await download());
-    await command("start");
+    await returnToStart();
     await cdp.send("Input.insertText", { text: "青葉" });
     await page.keyboard.press("Enter");
     await page.waitForFunction(() =>
