@@ -220,20 +220,6 @@ pub struct SecondaryBeamLoads {
     pub contributed_slab_ids: HashSet<SlabId>,
 }
 
-#[cfg(test)]
-fn coord(model: &Model, id: NodeId) -> Option<[f64; 3]> {
-    model.nodes.get(id.index()).map(|n| n.coord)
-}
-
-#[cfg(test)]
-fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
-}
-
 /// 分配辺の局所長さ `loaded_len` 上の荷重を、材軸区間 `[s0, s1]` へ写す。
 /// 合計力は保存する（長さが変われば線荷重強度を逆比でスケールする）。
 fn map_loads_onto_axis(
@@ -451,6 +437,7 @@ pub(crate) fn secondary_beam_distribution(
     }
 
     let axes = model.secondary_beam_axes();
+    let mut checked = HashSet::new();
     for slab in &model.slabs {
         let Some(region) = assigned.remove(&slab.id) else {
             return Err(FloorDistributionError::InvalidBoundary(format!(
@@ -466,7 +453,7 @@ pub(crate) fn secondary_beam_distribution(
             PolygonIntegrationOptions::default(),
         )?;
         let loads = resolve_edges_to_span(model, slab, Some(region), &axes, d.loads)?;
-        if let Err(reason) = validate_receivers(model, &loads) {
+        if let Err(reason) = validate_receivers(model, &loads, &mut checked) {
             let message = format!("床板 {}: {reason}", slab.id.0);
             issues.report(&message)?;
             for bl in loads {
@@ -545,15 +532,20 @@ pub(super) fn validate_enclosed_distribution(
     slab: &Slab,
     loads: &[BeamLoad],
 ) -> Result<(), FloorDistributionError> {
-    validate_receivers(model, loads).map_err(|reason| super::floor_support_error(slab, reason))
+    validate_receivers(model, loads, &mut HashSet::new())
+        .map_err(|reason| super::floor_support_error(slab, reason))
 }
 
-fn validate_receivers(model: &Model, loads: &[BeamLoad]) -> Result<(), String> {
-    let mut checked = HashSet::new();
+fn validate_receivers(
+    model: &Model,
+    loads: &[BeamLoad],
+    checked: &mut HashSet<SupportMemberId>,
+) -> Result<(), String> {
     for load in loads {
         let receiver = boundary_receiver(load).ok_or("分配先の支持辺がありません")?;
-        if checked.insert(receiver) {
+        if !checked.contains(&receiver) {
             validate_floor_receiver(model, receiver)?;
+            checked.insert(receiver);
         }
     }
     Ok(())
@@ -1037,26 +1029,9 @@ mod tests {
         let map = secondary_beam_distribution_loads(&model, w_of).unwrap();
         let key = sepika_core::ids::SecondaryMemberId(4);
         let entry = map.get(&key).expect("分割辺も全長小梁へ合成される");
-        let total: f64 = entry
-            .member_loads
-            .iter()
-            .map(|l| match l {
-                MemberLoadKind::Point { p, .. } => *p,
-                MemberLoadKind::Distributed { a, b, w1, w2 } => (w1 + w2) / 2.0 * (b - a),
-            })
-            .sum();
-        let unsplit = square_model_with_shared_beam();
-        let unsplit_map = secondary_beam_distribution_loads(&unsplit, w_of).unwrap();
-        let unsplit_total: f64 = unsplit_map[&key]
-            .member_loads
-            .iter()
-            .map(|l| match l {
-                MemberLoadKind::Point { p, .. } => *p,
-                MemberLoadKind::Distributed { a, b, w1, w2 } => (w1 + w2) / 2.0 * (b - a),
-            })
-            .sum();
-        // 左側の分割境界にも荷重が伝わるため、未分割時の総量とは一致しない。
-        let half = 2000.0_f64;
+        let total_n: f64 = entry.member_loads.iter().map(member_load_total).sum();
+        // 5 kN/m² に対し左の正方形2枚から各1 m²、右の長方形から3 m²を負担する。
+        assert!((total_n - 25_000.).abs() < 1e-6, "{total_n} N");
         let load_on = |s0: f64, s1: f64| -> f64 {
             entry
                 .member_loads
@@ -1084,37 +1059,18 @@ mod tests {
                 })
                 .sum()
         };
-        let left = load_on(0.0, half);
-        let right = load_on(half, 4000.0);
-        assert!(
-            left > 5000.0,
-            "始端側半区間の荷重が薄い left={left}（左側欠落の兆候）"
-        );
-        assert!(right > 5000.0, "終端側半区間の荷重が薄い right={right}");
-        assert!(
-            total > 0.9 * (left + right).min(unsplit_total),
-            "split={total} left+right={} unsplit={unsplit_total}",
-            left + right
-        );
-        assert!(
-            total > 20000.0,
-            "右側だけだと ~15000。合成後はそれを十分上回る total={total}"
-        );
-        let (mut s_min, mut s_max) = (f64::INFINITY, 0.0_f64);
-        for l in &entry.member_loads {
-            match l {
-                MemberLoadKind::Point { a, .. } => {
-                    s_min = s_min.min(*a);
-                    s_max = s_max.max(*a);
-                }
-                MemberLoadKind::Distributed { a, b, .. } => {
-                    s_min = s_min.min(*a);
-                    s_max = s_max.max(*b);
-                }
-            }
+        for (from_mm, to_mm, expected_n) in [
+            (0., 2000., 12_500.),
+            (2000., 4000., 12_500.),
+            (0., 200., 200.),
+            (3800., 4000., 200.),
+        ] {
+            let force_n = load_on(from_mm, to_mm);
+            assert!(
+                (force_n - expected_n).abs() < 1e-6,
+                "{from_mm}..{to_mm} mm: {force_n} N"
+            );
         }
-        assert!(s_min < 200.0, "始端側が欠ける s_min={s_min}");
-        assert!(s_max > 3800.0, "終端側が欠ける s_max={s_max}");
         // 左下1枚だけを残し、支持区間を1.6 mとする。
         model.nodes[7].coord[1] = 1600.;
         model.nodes[6].coord[1] = 1600.;
@@ -1138,6 +1094,21 @@ mod tests {
                 w2: 5.
             }]
         );
+
+        let mut extra = model.floor_regions[0].secondary_beams[0].clone();
+        extra.id = SecondaryMemberId(15);
+        let mut other = FloorRegion::new(FloorRegionId(1), model.floor_regions[0].boundary.clone());
+        other.secondary_beams.push(extra);
+        model.floor_regions.push(other);
+        assert_eq!(
+            secondary_beam_distribution_loads(&model, w_of).unwrap(),
+            map
+        );
+
+        let extra = model.floor_regions[1].secondary_beams.pop().unwrap();
+        model.unassigned_beams.push(extra);
+        let error = secondary_beam_distribution_loads(&model, w_of).unwrap_err();
+        assert!(error.to_string().contains("複数の小梁"), "{error}");
     }
 
     #[test]
@@ -1148,6 +1119,8 @@ mod tests {
         let key = sepika_core::ids::SecondaryMemberId(4);
         let entry = map.get(&key).expect("共有辺");
         assert_eq!(entry.contributed_slab_ids.len(), 2);
+        let total_n: f64 = entry.member_loads.iter().map(member_load_total).sum();
+        assert!((total_n - 30_000.).abs() < 1e-6, "{total_n} N");
         assert!(beam_distribution_is_ready(entry, 4000.0));
         let l = 4000.0_f64;
         let ex = simple_beam_extremes(&entry.member_loads, l, 205_000.0, 1.0e8).unwrap();
@@ -1181,71 +1154,30 @@ mod tests {
     }
 
     #[test]
-    fn span_attaches_to_nearest_beam_only() {
-        let mut model = square_model_with_shared_beam();
-        model.nodes.push(Node {
-            id: NodeId(6),
-            coord: [2005.0, 0.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-        model.nodes.push(Node {
-            id: NodeId(7),
-            coord: [2005.0, 4000.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-        model.floor_regions[0]
-            .secondary_beams
-            .push(SecondaryMember {
-                display_local_axis: None,
-                id: sepika_core::ids::SecondaryMemberId(6),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                gravity_end_shares: None,
-                post_distances: None,
-                lateral_bracing_exclusions: None,
-                kind: SecondaryMemberKind::Beam,
-                ends: sepika_core::model::SecondaryMemberEnds::Detached([
-                    [2005.0, 0.0, 0.0],
-                    [2005.0, 4000.0, 0.0],
-                ]),
-                section: None,
-                name: "J2".into(),
-            });
-        let w_of = |_: &Slab| 0.005_f64;
-        let map = secondary_beam_distribution_loads(&model, w_of).unwrap();
-        let k1 = sepika_core::ids::SecondaryMemberId(4);
-        let k2 = sepika_core::ids::SecondaryMemberId(6);
-        let t1 = map
-            .get(&k1)
-            .map(|e| {
-                e.member_loads
-                    .iter()
-                    .map(|l| match l {
-                        MemberLoadKind::Point { p, .. } => *p,
-                        MemberLoadKind::Distributed { a, b, w1, w2 } => (w1 + w2) / 2.0 * (b - a),
-                    })
-                    .sum::<f64>()
-            })
-            .unwrap_or(0.0);
-        let t2 = map
-            .get(&k2)
-            .map(|e| {
-                e.member_loads
-                    .iter()
-                    .map(|l| match l {
-                        MemberLoadKind::Point { p, .. } => *p,
-                        MemberLoadKind::Distributed { a, b, w1, w2 } => (w1 + w2) / 2.0 * (b - a),
-                    })
-                    .sum::<f64>()
-            })
-            .unwrap_or(0.0);
-        assert!(t1 > 10000.0, "近い小梁 t1={t1}");
-        assert!(t2 < 1.0, "遠い小梁へ二重計上 t2={t2}");
+    fn 共有辺と外周に並走する小梁や離れた未所属の小梁には分配しない() {
+        for (id, assigned, ends_mm) in [
+            (6, true, [[2005., 0., 0.], [2005., 4000., 0.]]),
+            (8, true, [[0., 5., 0.], [4000., 5., 0.]]),
+            (10, false, [[8000., 0., 0.], [8000., 4000., 0.]]),
+        ] {
+            let mut model = square_model_with_shared_beam();
+            let extra = SecondaryMember {
+                id: SecondaryMemberId(id),
+                ends: sepika_core::model::SecondaryMemberEnds::Detached(ends_mm),
+                ..Default::default()
+            };
+            if assigned {
+                model.floor_regions[0].secondary_beams.push(extra);
+            } else {
+                model.unassigned_beams.push(extra);
+            }
+            let map = secondary_beam_distribution_loads(&model, |_| 0.005).unwrap();
+            assert!(!map.contains_key(&SecondaryMemberId(id)), "小梁 {id}");
+            let shared = &map[&SecondaryMemberId(4)];
+            let total_n: f64 = shared.member_loads.iter().map(member_load_total).sum();
+            assert!((total_n - 30_000.).abs() < 1e-6, "小梁 {id}: {total_n} N");
+            assert!(beam_distribution_is_ready(shared, 4000.));
+        }
     }
 
     #[test]
@@ -1286,11 +1218,10 @@ mod tests {
 
     #[test]
     fn map_loads_onto_axis_preserves_total_force() {
-        let model = square_model_with_shared_beam();
-        let a = coord(&model, NodeId(4)).unwrap();
-        let b = coord(&model, NodeId(5)).unwrap();
-        let s0 = project_on_segment(lerp3(a, b, 0.375), a, b, MEMBER_AXIS_TOL_MM).unwrap();
-        let s1 = project_on_segment(lerp3(a, b, 0.625), a, b, MEMBER_AXIS_TOL_MM).unwrap();
+        let a = [2000., 0., 0.];
+        let b = [2000., 4000., 0.];
+        let s0 = project_on_segment([2000., 1500., 0.], a, b, MEMBER_AXIS_TOL_MM).unwrap();
+        let s1 = project_on_segment([2000., 2500., 0.], a, b, MEMBER_AXIS_TOL_MM).unwrap();
         assert!((s0 - 1500.0).abs() < 1e-6);
         assert!((s1 - 2500.0).abs() < 1e-6);
         for (intensity, start_mm, end_mm, expected_intensity, intensity_tolerance) in
@@ -1312,62 +1243,6 @@ mod tests {
             assert!((w1 - expected_intensity).abs() < intensity_tolerance);
             assert!((w2 - expected_intensity).abs() < intensity_tolerance);
         }
-    }
-
-    #[test]
-    fn perimeter_parallel_beam_does_not_steal_beam_span() {
-        let mut model = square_model_with_shared_beam();
-        model.nodes.push(Node {
-            id: NodeId(8),
-            coord: [0.0, 5.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-        model.nodes.push(Node {
-            id: NodeId(9),
-            coord: [4000.0, 5.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-        model.floor_regions[0]
-            .secondary_beams
-            .push(SecondaryMember {
-                display_local_axis: None,
-                id: sepika_core::ids::SecondaryMemberId(8),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                gravity_end_shares: None,
-                post_distances: None,
-                lateral_bracing_exclusions: None,
-                kind: SecondaryMemberKind::Beam,
-                ends: sepika_core::model::SecondaryMemberEnds::Detached([
-                    [0.0, 5.0, 0.0],
-                    [4000.0, 5.0, 0.0],
-                ]),
-                section: None,
-                name: "parallel".into(),
-            });
-        let w_of = |_: &Slab| 0.005_f64;
-        let map = secondary_beam_distribution_loads(&model, w_of).unwrap();
-        let k_shared = sepika_core::ids::SecondaryMemberId(4);
-        let k_par = sepika_core::ids::SecondaryMemberId(8);
-        let t_shared = map
-            .get(&k_shared)
-            .map(|e| e.member_loads.iter().map(member_load_total).sum::<f64>())
-            .unwrap_or(0.0);
-        let t_par = map
-            .get(&k_par)
-            .map(|e| e.member_loads.iter().map(member_load_total).sum::<f64>())
-            .unwrap_or(0.0);
-        assert!(t_shared > 20000.0, "共有辺 t_shared={t_shared}");
-        assert!(t_par < 1.0, "外周並走が大梁辺を奪う t_par={t_par}");
-        assert!(
-            beam_distribution_is_ready(&map[&k_shared], 4000.0),
-            "共有辺の荷重分配が未確定"
-        );
     }
 
     #[test]
@@ -1400,47 +1275,15 @@ mod tests {
     }
 
     #[test]
-    fn zero_expected_axis_does_not_receive_spans() {
+    fn 共有小梁の断面不備を設計用分配で両方の床板に報告する() {
         let mut model = square_model_with_shared_beam();
-        model.nodes.push(Node {
-            id: NodeId(10),
-            coord: [8000.0, 0.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-        model.nodes.push(Node {
-            id: NodeId(11),
-            coord: [8000.0, 4000.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-        model.unassigned_beams.push(SecondaryMember {
-            display_local_axis: None,
-            id: sepika_core::ids::SecondaryMemberId(10),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            gravity_end_shares: None,
-            post_distances: None,
-            lateral_bracing_exclusions: None,
-            kind: SecondaryMemberKind::Beam,
-            ends: sepika_core::model::SecondaryMemberEnds::Detached([
-                [8000.0, 0.0, 0.0],
-                [8000.0, 4000.0, 0.0],
-            ]),
-            section: None,
-            name: "far".into(),
-        });
-        let w_of = |_: &Slab| 0.005_f64;
-        let map = secondary_beam_distribution_loads(&model, w_of).unwrap();
-        let k_far = sepika_core::ids::SecondaryMemberId(10);
-        let k_shared = sepika_core::ids::SecondaryMemberId(4);
-        assert!(
-            !map.contains_key(&k_far),
-            "期待床板 0 枚の材軸は付着先にしない"
-        );
-        assert!(beam_distribution_is_ready(&map[&k_shared], 4000.0));
+        model.floor_regions[0].secondary_beams[0].section = None;
+        let transfer = crate::cascade::solve_for_design(&model, |_| 0.005, false).unwrap();
+        let errors = transfer.support_errors();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        for (id, error) in errors.iter().enumerate() {
+            assert!(error.contains(&format!("床板 {id}")), "{error}");
+            assert!(error.contains("支持部材 4 の小梁用途"), "{error}");
+        }
     }
 }

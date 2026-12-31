@@ -415,26 +415,26 @@ fn resolve_edges_to_span(
                             .map(|t| sepika_core::geom::vec3::lerp(a, b, t));
                         let mut receiver = None;
                         for axis in axes {
+                            let project =
+                                |x| crate::secondary::project_on_segment(x, axis.a, axis.b, 1e-9);
+                            let Some(a_mm) = project(p) else { continue };
+                            let Some(b_mm) = project(q) else { continue };
                             if model
                                 .floor_region_of_beam(axis.member)
                                 .is_some_and(|r| !r.slab_ids.contains(&slab.id))
                             {
                                 continue;
                             }
-                            let project =
-                                |x| crate::secondary::project_on_segment(x, axis.a, axis.b, 1e-9);
-                            if let (Some(a), Some(b)) = (project(p), project(q)) {
-                                if receiver.is_some() {
-                                    return Err(floor_support_error(
-                                        slab,
-                                        format!("支持辺 {k} に複数の小梁が重なります"),
-                                    ));
-                                }
-                                receiver = Some(LoadTarget::Secondary {
-                                    member: axis.member,
-                                    t: [a / axis.len, b / axis.len],
-                                });
+                            if receiver.is_some() {
+                                return Err(floor_support_error(
+                                    slab,
+                                    format!("支持辺 {k} に複数の小梁が重なります"),
+                                ));
                             }
+                            receiver = Some(LoadTarget::Secondary {
+                                member: axis.member,
+                                t: [a_mm / axis.len, b_mm / axis.len],
+                            });
                         }
                         slot.insert(receiver);
                     }
