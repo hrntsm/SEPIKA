@@ -203,11 +203,14 @@ impl Projection {
         };
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
+        let view_coords = |p| [dot(p, horizontal), dot(p, vertical), dot(p, depth)];
         let include = |p| {
-            for (i, v) in [dot(p, horizontal), dot(p, vertical), dot(p, depth)]
-                .into_iter()
-                .enumerate()
-            {
+            let point_mm = if key.view == View::Orbit {
+                p
+            } else {
+                view_coords(p)
+            };
+            for (i, v) in point_mm.into_iter().enumerate() {
                 min[i] = min[i].min(v);
                 max[i] = max[i].max(v);
             }
@@ -245,7 +248,7 @@ impl Projection {
         } else {
             10.
         };
-        let perspective = if key.view == View::Orbit && c.perspective {
+        let perspective: f64 = if key.view == View::Orbit && c.perspective {
             0.4
         } else {
             0.
@@ -255,12 +258,21 @@ impl Projection {
                 .hypot(max[1] - min[1])
                 .hypot(max[2] - min[2]))
         .max(1.);
-        let fit = 1. - perspective * (max[2] - min[2]) * 0.5 / radius_mm;
-        let scale = fit
-            * (((r.w - margin).max(20.) as f64 / (max[0] - min[0]).max(1.))
-                .min((r.h - margin - header).max(20.) as f64 / (max[1] - min[1]).max(1.)))
+        let midpoint_mm = std::array::from_fn(|i| (min[i] + max[i]) * 0.5);
+        let (center, width_mm, height_mm) = if key.view == View::Orbit {
+            // 投影後の外接矩形に合わせると回転のたびに倍率と回転中心が変わる。
+            let diameter_mm = 2. * radius_mm / (1. - perspective * perspective).sqrt();
+            (view_coords(midpoint_mm), diameter_mm, diameter_mm)
+        } else {
+            (
+                midpoint_mm,
+                (max[0] - min[0]).max(1.),
+                (max[1] - min[1]).max(1.),
+            )
+        };
+        let scale = ((r.w - margin).max(20.) as f64 / width_mm)
+            .min((r.h - margin - header).max(20.) as f64 / height_mm)
             * c.zoom() as f64;
-        let center = std::array::from_fn(|i| (min[i] + max[i]) * 0.5);
         let screen = std::array::from_fn(|i| r.center()[i] + c.pan[i]);
         Self {
             radius_mm,
@@ -1082,6 +1094,41 @@ impl Sheet {
                         false,
                         None,
                     )
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 立体図は拡大後に旋回や俯仰をしても倍率と視点距離を保つ() {
+        let mut s = State::default();
+        let rect = Rect {
+            x: 0.,
+            y: 0.,
+            w: 1200.,
+            h: 800.,
+        };
+        let view = View::Orbit;
+        for style in [MemberStyle::Axis, MemberStyle::Outline, MemberStyle::Solid] {
+            s.styles[view as usize] = style;
+            for perspective in [false, true] {
+                let mut key = Key::new(&s, view, rect, 0);
+                key.camera.perspective = perspective;
+                let initial = Projection::new(&s, &key);
+                key.camera.scale_at([20., -10.], 2_f32.ln());
+                for delta in [[80., 0.], [0., 42.], [-150., -70.]] {
+                    key.camera.drag(view, delta, false, false, [0.; 2]);
+                    let rotated = Projection::new(&s, &key);
+                    assert_eq!(rotated.scale, 2. * initial.scale);
+                    assert_eq!(rotated.radius_mm, initial.radius_mm);
+                    if style == MemberStyle::Axis {
+                        assert_eq!(rotated.map([10500., 6000., 5400.]), [580., 410.]);
+                    }
                 }
             }
         }
