@@ -5,7 +5,7 @@
 | [0324](../0324-rc-beam-steel-secondary-boundary.md) | RC梁の曲げと平均付着で平行なH形鋼小梁の上フランジ側面を内法の基準にする条件 | — |
 | [0323](../0323-rc-girder-deflection-clear-span.md) | 両端支持RC梁の長期たわみの有効長さ、下柱の優先、鉛直柱の側面の延長と剛域の扱い | — |
 | [0294](../0294-rc-beam-post-yield.md) | 逆対称基準と材端別基準におけるRC梁の降伏後勾配 | — |
-| [0293](../0293-rc-beam-directional-springs.md) | 大梁・基礎梁の材端別基準と正負別骨格、鉄筋比の実験範囲外の通知 | — |
+| [0293](../0293-rc-beam-directional-springs.md) | 大梁・基礎梁の材端別基準と正負別骨格、鉄筋比の実験範囲外の通知、確定ステップ照査 | — |
 | [0273](../0273-rc-beam-section-checks.md) | RC梁の配筋標準、平行小梁、一次付着の既定と許容曲げ・せん断の照合条件 | — |
 | [0272](../0272-girder-loads-and-rc-shear.md) | 弾性大梁の全長換算、屋上柱面、RC柱・梁の方向別QD2割増と未算定時の参考値 | — |
 | [0214](../0214-rc-beam-q0-clear-span-supports.md) | RC梁のQ0はQD1の内法境界で符号付き端反力を合成する | — |
