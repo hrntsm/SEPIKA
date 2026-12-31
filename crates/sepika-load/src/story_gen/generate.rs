@@ -225,64 +225,15 @@ pub fn generate_stories_with_record(
         }
     }
     model.validate_damper_weights()?;
-    if model.nodes.is_empty() {
-        return Err("節点がありません".into());
-    }
-
-    let generated: std::collections::HashSet<NodeId> =
-        model.generated_masters.iter().copied().collect();
-    let struct_nodes: Vec<&Node> = model
+    let first_node = model
         .nodes
         .iter()
-        .filter(|n| !generated.contains(&n.id))
-        .collect();
-    if struct_nodes.is_empty() {
-        return Err("節点がありません".into());
-    }
-
-    let structural = sepika_core::dof::structural_nodes(model);
-
+        .find(|node| !model.generated_masters.contains(&node.id))
+        .ok_or("節点がありません")?;
     model.validate_story_plans()?;
-    model.validate_story_structure_inputs()?;
-    let level_errors = model.story_level_diagnostics();
-    if !level_errors.is_empty() {
-        return Err(level_errors.join("\n"));
-    }
+    let mut nodes_by_story = model.checked_story_nodes()?;
     let story_levels: Vec<f64> = model.stories.iter().map(|s| s.sl_mm().unwrap()).collect();
-    if model.base_elevation() > story_levels[0] {
-        return Err(format!(
-            "階 {}: SL が構造最下端より低く、所属区間が成立しません",
-            model.stories[0].id.0
-        ));
-    }
-    let spans = model.story_spans();
-
-    let mut nodes_by_story: Vec<Vec<NodeId>> = vec![Vec::new(); story_levels.len()];
-    for n in &struct_nodes {
-        let z = n.coord[2];
-        let hit = if let Some(explicit) = model.explicit_story_of_node(n.id) {
-            if explicit.index() >= story_levels.len() {
-                return Err(format!("節点 {}: 階 {} が存在しません", n.id.0, explicit.0));
-            }
-            Some(explicit.index())
-        } else {
-            spans.iter().enumerate().position(|(i, &(b, t))| {
-                if i == 0 {
-                    z >= b && z <= t
-                } else {
-                    z > b && z <= t
-                }
-            })
-        };
-        if let Some(i) = hit {
-            nodes_by_story[i].push(n.id);
-        } else if structural.get(n.id.index()).copied().unwrap_or(false) {
-            return Err(format!(
-                "節点 {}: SL 区間内の所属階を解決できません",
-                n.id.0
-            ));
-        }
-    }
+    let structural = sepika_core::dof::structural_nodes(model);
 
     let mut trace = record.then(|| Recorder::new(&nodes_by_story, model.nodes.len()));
     let mut node_weight = vec![0.0f64; model.nodes.len()];
@@ -1086,13 +1037,7 @@ pub fn generate_stories_with_record(
                 .nodes
                 .get(master.index())
                 .filter(|n| n.id == master)
-                .or_else(|| {
-                    if existing.is_none() {
-                        struct_nodes.first().copied()
-                    } else {
-                        None
-                    }
-                })
+                .or_else(|| existing.is_none().then_some(first_node))
             else {
                 return Err(format!(
                     "階 {name} の剛床代表節点 {} が存在しません。",
