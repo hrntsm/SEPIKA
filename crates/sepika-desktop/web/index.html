@@ -20,6 +20,14 @@
       pointer-events: none;
       z-index: 1;
     }
+    #startup-error {
+      position: fixed;
+      inset: 15% 6% auto;
+      z-index: 2;
+      color: #183f3b;
+      font: 18px/1.7 sans-serif;
+      text-align: center;
+    }
 
     #library {
       pointer-events: auto;
@@ -98,6 +106,7 @@
   </head>
   <body>
     <canvas id="sheet"></canvas>
+    <p id="startup-error" role="alert" hidden></p>
     <dialog id="projects">
       <header>
         <h2>このブラウザの物件</h2>
@@ -126,6 +135,6 @@
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     };
     </script>
-    <script type="module" src="./storage.js"></script>
+    <script type="module" src="./startup.js"></script>
   </body>
 </html>

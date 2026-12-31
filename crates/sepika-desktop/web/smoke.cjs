@@ -4,6 +4,34 @@ process.env.SEPIKA_PORT = "0";
 const base = process.env.SEPIKA_BASE_PATH || "/";
 const server = require("./serve.cjs");
 
+async function testStartupErrors(browser, url) {
+  for (const feature of ["WebGPU", "WebAssembly"]) {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      serviceWorkers: "block",
+    });
+    try {
+      await page.addInitScript((feature) => {
+        const key = feature === "WebGPU" ? "gpu" : "locks";
+        Object.defineProperty(navigator, key, { value: undefined });
+      }, feature);
+      let fetched = false;
+      await page.route("**/sepika_bg.wasm", (route) => {
+        fetched = true;
+        return route.fulfill({ contentType: "application/wasm", body: "invalid" });
+      });
+      await page.goto(url);
+      const message = page.getByRole("alert");
+      await message.waitFor({ state: "visible" });
+      assert((await message.innerText()).includes(feature));
+      assert.equal(fetched, feature === "WebAssembly");
+      assert(await message.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function test(channel) {
   const browser = await chromium.launch({
     channel,
@@ -43,6 +71,21 @@ async function test(channel) {
     await page.keyboard.press("Enter");
     await frame();
   };
+  const returnToStart = async () => {
+    // 一覧の取得前にも初回用の画面が描画され、検索入力を受け付けない。
+    await page.evaluate(() => {
+      const refresh = globalThis.refreshStart;
+      globalThis.catalogReady = false;
+      globalThis.refreshStart = async () => {
+        globalThis.refreshStart = refresh;
+        await refresh();
+        globalThis.catalogReady = true;
+      };
+    });
+    await command("start");
+    await page.waitForFunction(() => globalThis.catalogReady);
+    await frame();
+  };
   // GPUI はキャンバス描画のため、同じ画面内の地域係数 Z の表示を比較する。
   const field = () => page.screenshot({ clip: { x: 109, y: 734, width: 42, height: 18 } });
   const download = async () => {
@@ -56,6 +99,7 @@ async function test(channel) {
   };
   try {
     const url = "http://127.0.0.1:" + server.address().port + base;
+    await testStartupErrors(browser, url);
     await page.goto(url);
     const start = async () => {
       await mark("start");
@@ -308,7 +352,7 @@ async function test(channel) {
       await mark(discard ? "opened" : "error");
     }
     // 一覧へ戻った Enter が次の画面に伝わらず、新規物件に元の物件を上書きしない。
-    await command("start");
+    await returnToStart();
     await page.mouse.click(258, 245);
     await frame();
     await page.keyboard.press("Control+a");
@@ -326,13 +370,25 @@ async function test(channel) {
     await mark("opened");
     assert.match(await page.locator("#status").innerText(), /新規物件/);
     handoff("-empty", await download());
-    await command("start");
+    await returnToStart();
     await cdp.send("Input.insertText", { text: "青葉" });
     await page.keyboard.press("Enter");
     await page.waitForFunction(() =>
       document.querySelector("#status").innerText.includes("青葉事務所")
     );
     await mark("opened");
+    // 描画できない端末でも保存済みの物件を退避できる。
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "gpu", { value: { requestAdapter: async () => null } });
+    });
+    await page.reload();
+    await mark("error");
+    await page.locator("#library").click();
+    const project = page.locator(".project").filter({ hasText: "青葉事務所" }).first();
+    assert(await project.getByRole("button", { name: "開く" }).isDisabled());
+    const rescue = page.waitForEvent("download");
+    await project.getByRole("button", { name: "出力" }).click();
+    assert.match((await rescue).suggestedFilename(), /青葉事務所.*\.ovika$/i);
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error(

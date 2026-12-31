@@ -20,7 +20,7 @@ runs:
         "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
     - uses: taiki-e/install-action@v2
       with:
-        tool: wasm-bindgen@${{ steps.binding.outputs.version }}
+        tool: wasm-bindgen@${{ steps.binding.outputs.version }},wasm-tools
         fallback: none
     - name: ブラウザ試験の準備
       shell: pwsh
@@ -32,6 +32,9 @@ runs:
     - name: Web版のビルド
       shell: pwsh
       run: ./crates/sepika-desktop/web/build.ps1 -Pages
+    - name: Relaxed SIMD 非対応のブラウザでも読み込めることを検証
+      shell: pwsh
+      run: wasm-tools validate --features=-relaxed-simd target/sepika-pages/sepika_bg.wasm
     - name: Pages の公開パスで例題の編集・再開・計算・OVIKA の入出力
       shell: pwsh
       run: |
