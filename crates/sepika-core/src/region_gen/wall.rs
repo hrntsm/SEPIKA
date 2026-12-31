@@ -49,7 +49,7 @@ use crate::geom::{is_vertical_pair, MEMBER_AXIS_TOL_MM};
 use crate::ids::{ElemId, NodeId};
 #[cfg(test)]
 use crate::model::ElementKind;
-use crate::model::Model;
+use crate::model::{ElementData, Model};
 use std::collections::HashMap;
 
 /// 局所座標 `(s, z)` での部材の最小長さ [mm]。3 次元長さではなく射影後の長さで判定する
@@ -144,7 +144,7 @@ impl WallRegionBoundary {
     /// 正規化後の方向ベクトルが浮動小数点の誤差だけずれうるため。位置の実距離
     /// のほうが頑健な同一性判定になる。`wall_planes` の候補統合と同じ判断）。
     pub fn is_same_plane(&self, origin: [f64; 2]) -> bool {
-        is_same_line(self.plane_origin, self.plane_direction, &[origin])
+        is_on_line(self.plane_origin, self.plane_direction, origin)
     }
 }
 
@@ -164,8 +164,9 @@ pub struct WallRegionBoundaryScan {
 /// モデルは変更しない。生成規則はモジュールドキュメントを参照。
 pub fn scan_wall_region_boundaries(model: &Model) -> WallRegionBoundaryScan {
     let mut scan = WallRegionBoundaryScan::default();
+    let members = WallMembers::new(primary_axes(model));
     for (origin, direction) in wall_planes(model) {
-        let edges = members_on_plane(model, origin, direction);
+        let edges = members_on_plane(&members, origin, direction);
         let proj = |n: NodeId| -> Option<[f64; 2]> {
             model
                 .nodes
@@ -196,43 +197,21 @@ pub fn generate_wall_region_boundaries(model: &Model) -> Vec<WallRegionBoundary>
     scan_wall_region_boundaries(model).boundaries
 }
 
-/// 柱脚位置（XY）から鉛直構面の候補直線を検出する。戻り値は `(origin, direction)`。
-/// `direction` は見出し角 `[0, π)` に正規化した単位ベクトル。
-///
-/// **候補ペアの重複判定にはグリッド索引（[`LineIndex`]）を使う。** 候補ペアは
-/// 柱本数 N に対して O(N²) 生じ、格子状の柱配置では格子点を結ぶ斜め方向の候補が
-/// 大量に残るため、見つかっている直線の本数 L も N の増加とともに増える。
-/// 素朴に「既存の全直線と実距離で比較する」実装（O(N²·L)）は、実測で
-/// 900 本の柱を持つ 30×30 格子で 19 秒を超えた（`crates/sepika-core/tests/perf_probe.rs`）。
-/// グリッド索引は候補を粗く絞り込む役割のみを持ち、**最終的な同一直線の判定は
-/// 必ず [`is_same_line`]（実距離）で行う**ため、索引の取りこぼし・衝突は
-/// 正しさを損なわない（性能上のヒントにすぎない）。
+/// 柱脚位置から検出した構面の原点 [mm] と方向単位ベクトルを、最初に検出した順に返す。
 pub(crate) fn wall_planes(model: &Model) -> Vec<([f64; 2], [f64; 2])> {
     let footprints = column_footprints(model);
     if footprints.len() < 2 {
         return Vec::new();
     }
-    let mut lines: Vec<([f64; 2], [f64; 2])> = Vec::new();
     let mut index = LineIndex::new(&footprints);
-    for i in 0..footprints.len() {
-        for j in (i + 1)..footprints.len() {
-            let (p, q) = (footprints[i], footprints[j]);
-            let Some(direction) = canonical_direction(p, q) else {
-                continue;
-            };
-            let found = index
-                .nearby(p, direction)
-                .into_iter()
-                .find(|&idx| is_same_line(lines[idx].0, lines[idx].1, &[p, q]));
-            if found.is_some() {
-                continue;
+    for (i, &p) in footprints.iter().enumerate() {
+        for &q in &footprints[i + 1..] {
+            if let Some(direction) = canonical_direction(p, q) {
+                index.insert(p, q, direction);
             }
-            let idx = lines.len();
-            lines.push((p, direction));
-            index.insert(idx, p, direction);
         }
     }
-    lines
+    index.lines
 }
 
 /// [`wall_planes`] の候補直線をグリッドで粗く索引する構造体。
@@ -250,6 +229,7 @@ struct LineIndex {
     reference: [f64; 2],
     /// 見出し角 `θ` の量子化刻み（`2θ` 側は `2 * ang_res`）。
     ang_res: f64,
+    lines: Vec<([f64; 2], [f64; 2])>,
     buckets: HashMap<(i64, i64, i64), Vec<usize>>,
 }
 
@@ -265,6 +245,7 @@ impl LineIndex {
         LineIndex {
             reference,
             ang_res,
+            lines: Vec::new(),
             buckets: HashMap::new(),
         }
     }
@@ -280,26 +261,26 @@ impl LineIndex {
         (bc, bs, bo)
     }
 
-    /// このキーの近傍バケット（角度・オフセットとも隣接セルを含む）にある候補の
-    /// 直線インデックス一覧。近傍を含めるのは、量子化の境界をまたぐ場合を拾うため。
-    fn nearby(&self, line_point: [f64; 2], direction: [f64; 2]) -> Vec<usize> {
-        let (bc, bs, bo) = self.key(line_point, direction);
-        let mut out = Vec::new();
+    fn insert(&mut self, p: [f64; 2], q: [f64; 2], direction: [f64; 2]) {
+        let key @ (bc, bs, bo) = self.key(p, direction);
+        // 量子化の境界をまたぐ同一構面もあるため、隣接セルまで実距離で照合する。
         for dc in -1..=1 {
             for ds in -1..=1 {
                 for doff in -1..=1 {
-                    if let Some(v) = self.buckets.get(&(bc + dc, bs + ds, bo + doff)) {
-                        out.extend_from_slice(v);
+                    let Some(indices) = self.buckets.get(&(bc + dc, bs + ds, bo + doff)) else {
+                        continue;
+                    };
+                    for &idx in indices {
+                        let (origin, dir) = self.lines[idx];
+                        if is_on_line(origin, dir, p) && is_on_line(origin, dir, q) {
+                            return;
+                        }
                     }
                 }
             }
         }
-        out
-    }
-
-    fn insert(&mut self, idx: usize, line_point: [f64; 2], direction: [f64; 2]) {
-        let key = self.key(line_point, direction);
-        self.buckets.entry(key).or_default().push(idx);
+        self.buckets.entry(key).or_default().push(self.lines.len());
+        self.lines.push((p, direction));
     }
 }
 
@@ -312,29 +293,25 @@ fn centroid(pts: &[[f64; 2]]) -> [f64; 2] {
     [sum[0] / n, sum[1] / n]
 }
 
-/// 柱の柱脚位置（XY）を [`crate::geom::MEMBER_AXIS_TOL_MM`] 以内で重複排除して集める。
-///
-/// **重複排除は `model.elements` の並び順に依存する（先勝ち）。** 例えば 3 本の柱が
-/// 8mm 間隔で一直線に並ぶ場合、生き残る代表点は `model.elements` の並び順しだいで
-/// 変わりうる。生き残った点が候補直線の原点（[`wall_planes`] の `origin`）になるため、
-/// 検出される構面の原点も並び順の影響を受ける（構面自体・面走査の結果は変わらない。
-/// 影響するのは `WallRegionBoundary::plane_origin` の値のみ）。
+fn primary_axes(model: &Model) -> impl Iterator<Item = (&ElementData, [f64; 3], [f64; 3])> {
+    model.elements.iter().filter_map(|e| {
+        if !e.kind.is_primary_frame_support() || e.nodes.len() != 2 {
+            return None;
+        }
+        let a = model.nodes.get(e.nodes[0].index())?.coord;
+        let b = model.nodes.get(e.nodes[1].index())?.coord;
+        Some((e, a, b))
+    })
+}
+
+// 許容差内で最初に現れた柱脚が構面の原点になるため、要素順を保つ。
 fn column_footprints(model: &Model) -> Vec<[f64; 2]> {
     let mut pts: Vec<[f64; 2]> = Vec::new();
-    for e in &model.elements {
-        if !e.kind.is_primary_frame_support() || e.nodes.len() != 2 {
+    for (_, a, b) in primary_axes(model) {
+        if !is_vertical_pair(a, b) {
             continue;
         }
-        let (Some(a), Some(b)) = (
-            model.nodes.get(e.nodes[0].index()),
-            model.nodes.get(e.nodes[1].index()),
-        ) else {
-            continue;
-        };
-        if !is_vertical_pair(a.coord, b.coord) {
-            continue;
-        }
-        let p = [a.coord[0], a.coord[1]];
+        let p = [a[0], a[1]];
         let dup = pts
             .iter()
             .any(|&q| dist2(p, q) <= MEMBER_AXIS_TOL_MM * MEMBER_AXIS_TOL_MM);
@@ -363,15 +340,9 @@ fn canonical_direction(p: [f64; 2], q: [f64; 2]) -> Option<[f64; 2]> {
     Some(u)
 }
 
-/// 直線 `(origin, direction)` が、`defining_points`（新たな候補直線を定義した柱脚位置）と
-/// 同一の構面とみなせるか。
-///
-/// 角度の許容差ではなく、各点から既存直線までの実距離 [mm] で判定する
-/// （モジュールドキュメント参照）。
-fn is_same_line(origin: [f64; 2], direction: [f64; 2], defining_points: &[[f64; 2]]) -> bool {
-    defining_points
-        .iter()
-        .all(|&p| point_to_line_dist(origin, direction, p) <= MEMBER_AXIS_TOL_MM)
+/// XY 位置 [mm] が構面から部材軸の許容差以内にあるか。方向は単位ベクトル。
+pub(crate) fn is_on_line(origin: [f64; 2], direction: [f64; 2], p: [f64; 2]) -> bool {
+    point_to_line_dist(origin, direction, p) <= MEMBER_AXIS_TOL_MM
 }
 
 /// 点から直線（`origin` を通り `direction` 方向）までの距離 [mm]。
@@ -384,32 +355,63 @@ fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
 
-/// 直線 `(origin, direction)` に乗る主架構支持材（Beam）を辺として集める。
-/// 両端の XY 射影が直線から `MEMBER_AXIS_TOL_MM` 以内にあるものを対象とする。
-fn members_on_plane(model: &Model, origin: [f64; 2], direction: [f64; 2]) -> Vec<Edge> {
+pub(crate) struct WallMembers<T> {
+    axes: Vec<(T, [f64; 3], [f64; 3])>,
+    starts: Vec<([f64; 2], Vec<usize>)>,
+}
+
+impl<T> WallMembers<T> {
+    pub(crate) fn new(axes: impl Iterator<Item = (T, [f64; 3], [f64; 3])>) -> Self {
+        let axes: Vec<_> = axes.collect();
+        let mut starts = Vec::new();
+        let mut groups = HashMap::new();
+        for (i, (_, a, _)) in axes.iter().enumerate() {
+            let xy = [a[0], a[1]];
+            // 許容差で束ねると、同じ組の始点が構面の内外に分かれる。
+            let group = *groups.entry(xy.map(f64::to_bits)).or_insert_with(|| {
+                starts.push((xy, Vec::new()));
+                starts.len() - 1
+            });
+            starts[group].1.push(i);
+        }
+        Self { axes, starts }
+    }
+
+    pub(crate) fn on_plane(
+        &self,
+        outside: impl Fn([f64; 2]) -> bool,
+    ) -> impl Iterator<Item = &(T, [f64; 3], [f64; 3])> {
+        let mut indices = Vec::new();
+        for (xy, group) in &self.starts {
+            if outside(*xy) {
+                continue;
+            }
+            for &i in group {
+                let b = self.axes[i].2;
+                if !outside([b[0], b[1]]) {
+                    indices.push(i);
+                }
+            }
+        }
+        // 同じ辺に複数の支持部材があるときは、元の順で最初の部材を採る。
+        indices.sort_unstable();
+        indices.into_iter().map(|i| &self.axes[i])
+    }
+}
+
+fn members_on_plane(
+    members: &WallMembers<&ElementData>,
+    origin: [f64; 2],
+    direction: [f64; 2],
+) -> Vec<Edge> {
     let mut edges = Vec::new();
-    for e in &model.elements {
-        if !e.kind.is_primary_frame_support() || e.nodes.len() != 2 {
-            continue;
-        }
-        let (Some(a), Some(b)) = (
-            model.nodes.get(e.nodes[0].index()),
-            model.nodes.get(e.nodes[1].index()),
-        ) else {
-            continue;
-        };
-        let (pa, pb) = ([a.coord[0], a.coord[1]], [b.coord[0], b.coord[1]]);
-        if point_to_line_dist(origin, direction, pa) > MEMBER_AXIS_TOL_MM
-            || point_to_line_dist(origin, direction, pb) > MEMBER_AXIS_TOL_MM
-        {
-            continue;
-        }
-        let (sa, sb) = (
-            project(origin, direction, a.coord),
-            project(origin, direction, b.coord),
-        );
-        let proj_len = ((sa[0] - sb[0]).powi(2) + (sa[1] - sb[1]).powi(2)).sqrt();
-        if proj_len < MIN_PROJECTED_EDGE_LEN_MM {
+    for &(e, a, b) in
+        members.on_plane(|p| point_to_line_dist(origin, direction, p) > MEMBER_AXIS_TOL_MM)
+    {
+        let sa = project(origin, direction, a);
+        let sb = project(origin, direction, b);
+        let proj_len_mm = ((sa[0] - sb[0]).powi(2) + (sa[1] - sb[1]).powi(2)).sqrt();
+        if proj_len_mm < MIN_PROJECTED_EDGE_LEN_MM {
             continue;
         }
         edges.push(Edge {
@@ -421,12 +423,7 @@ fn members_on_plane(model: &Model, origin: [f64; 2], direction: [f64; 2]) -> Vec
     edges
 }
 
-/// 実座標を構面 `(origin, direction)` の局所座標 `(s, z)` へ射影する。
-///
-/// 構面が確定していて境界も引けているなら [`WallRegionBoundary::project`] を使う。
-/// 本関数は、境界を作る前の面走査（[`scan_wall_region_boundaries`]）のように、
-/// まだ `WallRegionBoundary` が存在しない段階のためにある。
-fn project(origin: [f64; 2], direction: [f64; 2], coord: [f64; 3]) -> [f64; 2] {
+pub(crate) fn project(origin: [f64; 2], direction: [f64; 2], coord: [f64; 3]) -> [f64; 2] {
     let v = [coord[0] - origin[0], coord[1] - origin[1]];
     let s = v[0] * direction[0] + v[1] * direction[1];
     [s, coord[2]]
@@ -466,83 +463,39 @@ mod tests {
         }
     }
 
-    /// [`add_plane_frame`] の仕様（引数が多くなるため 1 つにまとめる）。
-    struct PlaneFrameSpec {
-        /// XY 平面上の起点。
-        origin: [f64; 2],
-        /// 柱列の見出し角 [度]。
-        heading_deg: f64,
-        /// 柱の水平ピッチ [mm]。
-        bay: f64,
-        /// 階高 [mm]。
-        story_h: f64,
-        /// スパン数。
-        n_bay: usize,
-        /// 階数。
-        n_story: usize,
-    }
-
-    /// `spec.n_bay`×`spec.n_story` の平面骨組を、XY 平面上の `spec.origin` を起点に
-    /// 見出し角 `spec.heading_deg` 方向へ柱列を並べて作る。節点・要素は既存モデルへ追加する。
-    fn add_plane_frame(model: &mut Model, next_id: &mut u32, spec: PlaneFrameSpec) {
-        let PlaneFrameSpec {
-            origin,
-            heading_deg,
-            bay,
-            story_h,
-            n_bay,
-            n_story,
-        } = spec;
+    fn plane_frame(heading_deg: f64, n_bay: u32, n_story: u32) -> Model {
+        let mut model = Model::default();
         let theta = heading_deg.to_radians();
-        let (dx, dy) = (theta.cos(), theta.sin());
-        let base_node = model.nodes.len() as u32;
-        let idx = |ix: usize, iz: usize| base_node + (iz * (n_bay + 1) + ix) as u32;
+        let idx = |ix, iz| iz * (n_bay + 1) + ix;
         for iz in 0..=n_story {
             for ix in 0..=n_bay {
-                let s = ix as f64 * bay;
+                let s_mm = f64::from(ix) * 4000.0;
                 model.nodes.push(node(
                     idx(ix, iz),
-                    origin[0] + s * dx,
-                    origin[1] + s * dy,
-                    iz as f64 * story_h,
+                    s_mm * theta.cos(),
+                    s_mm * theta.sin(),
+                    f64::from(iz) * 3000.0,
                 ));
             }
         }
+        let mut add = |a, b| model.elements.push(beam(model.elements.len() as u32, a, b));
         for ix in 0..=n_bay {
             for iz in 0..n_story {
-                model
-                    .elements
-                    .push(beam(*next_id, idx(ix, iz), idx(ix, iz + 1)));
-                *next_id += 1;
+                add(idx(ix, iz), idx(ix, iz + 1));
             }
         }
         for iz in 0..=n_story {
             for ix in 0..n_bay {
-                model
-                    .elements
-                    .push(beam(*next_id, idx(ix, iz), idx(ix + 1, iz)));
-                *next_id += 1;
+                add(idx(ix, iz), idx(ix + 1, iz));
             }
         }
+        model
     }
 
     #[test]
     fn test_plane_detection_covers_axis_aligned_and_oblique_headings() {
         for heading_deg in [0.0, 90.0, 30.0] {
-            let mut model = Model::default();
-            let mut next_id = 0u32;
-            add_plane_frame(
-                &mut model,
-                &mut next_id,
-                PlaneFrameSpec {
-                    origin: [0.0, 0.0],
-                    heading_deg,
-                    bay: 4000.0,
-                    story_h: 3000.0,
-                    n_bay: 2,
-                    n_story: 2,
-                },
-            );
+            let model = plane_frame(heading_deg, 2, 2);
             let scan = scan_wall_region_boundaries(&model);
             assert_eq!(
                 scan.unclosed, 0,
@@ -564,35 +517,35 @@ mod tests {
     }
 
     #[test]
-    fn test_rectangular_wall_boundary_has_four_vertices_and_four_edges() {
-        let mut model = Model::default();
-        let mut next_id = 0u32;
-        add_plane_frame(
-            &mut model,
-            &mut next_id,
-            PlaneFrameSpec {
-                origin: [0.0, 0.0],
-                heading_deg: 0.0,
-                bay: 4000.0,
-                story_h: 3000.0,
-                n_bay: 1,
-                n_story: 1,
-            },
-        );
+    fn 矩形の壁境界は直交梁を除き重複する辺の先頭部材を保つ() {
+        let mut model = plane_frame(0.0, 1, 1);
         let boundaries = generate_wall_region_boundaries(&model);
         assert_eq!(boundaries.len(), 1);
-        assert_eq!(boundaries[0].boundary.len(), 4);
-        assert_eq!(boundaries[0].edges.len(), 4);
+        assert_eq!(
+            boundaries[0].boundary,
+            [NodeId(0), NodeId(1), NodeId(3), NodeId(2)]
+        );
+        assert_eq!(
+            boundaries[0].edges,
+            [ElemId(2), ElemId(1), ElemId(3), ElemId(0)]
+        );
+
+        model.nodes.push(node(4, 4000.0, 2000.0, 3000.0));
+        model.elements.push(beam(4, 3, 4));
+        assert_eq!(generate_wall_region_boundaries(&model), boundaries);
+
+        model.elements[2].nodes.reverse();
+        model.elements.push(beam(5, 0, 1));
+        assert_eq!(generate_wall_region_boundaries(&model), boundaries);
     }
 
     #[test]
-    fn test_is_same_line_uses_absolute_distance_not_angle() {
-        let origin = [0.0, 0.0];
-        let direction = [1.0, 0.0];
-        let near = [50_000.0, 9.0];
-        let far = [50_000.0, 11.0];
-        assert!(is_same_line(origin, direction, &[near]), "9mm は同一直線");
-        assert!(!is_same_line(origin, direction, &[far]), "11mm は別の直線");
+    fn 構面からの距離は遠方でも10mmちょうどを含む() {
+        let model = plane_frame(0.0, 1, 1);
+        let b = &generate_wall_region_boundaries(&model)[0];
+        assert!(b.is_same_plane([50_000.0, 9.0]));
+        assert!(b.is_same_plane([50_000.0, -10.0]));
+        assert!(!b.is_same_plane([50_000.0, 11.0]));
     }
 
     #[test]
@@ -604,46 +557,10 @@ mod tests {
         assert!((d1[0] - d2[0]).abs() < 1e-9 && (d1[1] - d2[1]).abs() < 1e-9);
     }
 
-    #[test]
-    fn test_perpendicular_beam_does_not_change_face_count() {
-        let mut model = Model::default();
-        let mut next_id = 0u32;
-        add_plane_frame(
-            &mut model,
-            &mut next_id,
-            PlaneFrameSpec {
-                origin: [0.0, 0.0],
-                heading_deg: 0.0,
-                bay: 4000.0,
-                story_h: 3000.0,
-                n_bay: 1,
-                n_story: 1,
-            },
-        );
-        let extra_node = model.nodes.len() as u32;
-        model.nodes.push(node(extra_node, 4000.0, 2000.0, 3000.0));
-        model.elements.push(beam(next_id, 3, extra_node));
-        let boundaries = generate_wall_region_boundaries(&model);
-        assert_eq!(boundaries.len(), 1, "構面に垂直な部材は面の数を変えない");
-    }
-
     // 柱脚も同じ量だけずらすと、鉛直な二直線が張る平面上に全頂点が残る。
     #[test]
     fn test_area_uses_3d_newell_not_projected_area() {
-        let mut model = Model::default();
-        let mut next_id = 0u32;
-        add_plane_frame(
-            &mut model,
-            &mut next_id,
-            PlaneFrameSpec {
-                origin: [0.0, 0.0],
-                heading_deg: 0.0,
-                bay: 4000.0,
-                story_h: 3000.0,
-                n_bay: 2,
-                n_story: 1,
-            },
-        );
+        let mut model = plane_frame(0.0, 2, 1);
         let boundaries = generate_wall_region_boundaries(&model);
         assert_eq!(boundaries.len(), 2, "2 スパンの壁構面は 2 面");
         for b in &boundaries {
@@ -659,13 +576,10 @@ mod tests {
         model.nodes[mid_top].coord[1] += 5.0;
         let boundaries = generate_wall_region_boundaries(&model);
         assert_eq!(boundaries.len(), 2, "5mm のずれは面走査の結果を左右しない");
-        let newell_areas: Vec<f64> = boundaries.iter().map(|b| b.area(&model)).collect();
-        assert!(
-            newell_areas
-                .iter()
-                .any(|a| (a - 4000.0 * 3000.0).abs() > 1.0),
-            "少なくとも 1 面はニューエル面積が投影面積からずれる: {newell_areas:?}"
-        );
+        // 2 本の対角線の外積の半分は各成分の絶対値が 7500、12000000、10000 mm²。
+        for b in &boundaries {
+            assert!((b.area(&model) - 12_000_006.510_414_9).abs() < 1e-6);
+        }
     }
 
     // 軸に沿う構面では射影の丸めが起きず、面積ゼロの往復経路に微小な正の面積が出る条件を再現できない。

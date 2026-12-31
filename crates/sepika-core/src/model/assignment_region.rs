@@ -944,61 +944,42 @@ fn floor_support_segments_at_level(
     (girders, beams)
 }
 
-/// 壁構面 `(origin, direction)` の面走査へ入れる主架構（梁・柱）と間柱（両端支持）の線分。
-fn wall_support_segments_on_plane(
+fn wall_support_segments_by_plane(
     model: &Model,
-    origin: [f64; 2],
-    direction: [f64; 2],
-) -> (Vec<SupportMemberSegment>, Vec<SupportMemberSegment>) {
-    let project = |coord: [f64; 3]| {
-        let v = [coord[0] - origin[0], coord[1] - origin[1]];
-        [v[0] * direction[0] + v[1] * direction[1], coord[2]]
-    };
-    let on_plane = |coord: [f64; 3]| {
-        let v = [coord[0] - origin[0], coord[1] - origin[1]];
-        (v[0] * direction[1] - v[1] * direction[0]).abs() <= crate::geom::MEMBER_AXIS_TOL_MM
-    };
-    let mut primaries = Vec::new();
-    for e in &model.elements {
+) -> impl Iterator<Item = (Vec<SupportMemberSegment>, Vec<SupportMemberSegment>)> {
+    use crate::region_gen::wall::{is_on_line, project, wall_planes, WallMembers};
+    let primary = WallMembers::new(model.elements.iter().filter_map(|e| {
         if !e.kind.is_primary_frame_support() || e.nodes.len() != 2 {
-            continue;
+            return None;
         }
-        let (Some(a), Some(b)) = (
-            model.node(e.nodes[0]).map(|n| n.coord),
-            model.node(e.nodes[1]).map(|n| n.coord),
-        ) else {
-            continue;
-        };
-        if !on_plane(a) || !on_plane(b) {
-            continue;
+        let a = model.node(e.nodes[0])?.coord;
+        let b = model.node(e.nodes[1])?.coord;
+        Some((SupportMemberId::Primary(e.id), a, b))
+    }));
+    let secondary = WallMembers::new(model.posts().chain(model.beams()).filter_map(|member| {
+        if !matches!(member.ends, SecondaryMemberEnds::Supported(_)) {
+            return None;
         }
-        primaries.push(SupportMemberSegment {
-            support: SupportMemberId::Primary(e.id),
-            axis_span: [0.0, 1.0],
-            start: project(a),
-            end: project(b),
-        });
-    }
-    let mut secondaries = Vec::new();
-    for sm in model.posts().chain(model.beams()) {
-        let id = sm.id;
-        if !matches!(sm.ends, SecondaryMemberEnds::Supported(_)) {
-            continue;
-        }
-        let Some((a, b)) = model.support_member_axis(SupportMemberId::Secondary(id)) else {
-            continue;
-        };
-        if !on_plane(a) || !on_plane(b) {
-            continue;
-        }
-        secondaries.push(SupportMemberSegment {
-            support: SupportMemberId::Secondary(id),
-            axis_span: [0.0, 1.0],
-            start: project(a),
-            end: project(b),
-        });
-    }
-    (primaries, secondaries)
+        let support = SupportMemberId::Secondary(member.id);
+        let (a, b) = model.support_member_axis(support)?;
+        Some((support, a, b))
+    }));
+    wall_planes(model)
+        .into_iter()
+        .map(move |(origin, direction)| {
+            let segments = |members: &WallMembers<SupportMemberId>| {
+                members
+                    .on_plane(|p| !is_on_line(origin, direction, p))
+                    .map(|&(support, a, b)| SupportMemberSegment {
+                        support,
+                        axis_span: [0.0, 1.0],
+                        start: project(origin, direction, a),
+                        end: project(origin, direction, b),
+                    })
+                    .collect()
+            };
+            (segments(&primary), segments(&secondary))
+        })
 }
 
 /// 同種の支持部材のうち、同一材軸上で重なる組を `out` へ積む。
@@ -1007,18 +988,22 @@ fn push_same_kind_overlaps(
     segments: &[SupportMemberSegment],
     out: &mut Vec<SameKindSupportOverlap>,
 ) {
-    for (i, si) in segments.iter().enumerate() {
-        let Some((a0, a1)) = model.support_member_axis(si.support) else {
-            continue;
-        };
-        for sj in &segments[i + 1..] {
-            let Some((b0, b1)) = model.support_member_axis(sj.support) else {
-                continue;
-            };
+    if segments.len() < 2 {
+        return;
+    }
+    let axes: Vec<_> = segments
+        .iter()
+        .filter_map(|s| {
+            let (a, b) = model.support_member_axis(s.support)?;
+            Some((s.support, a, b))
+        })
+        .collect();
+    for (i, &(first, a0, a1)) in axes.iter().enumerate() {
+        for &(second, b0, b1) in &axes[i + 1..] {
             if let Some(midpoint) = collinear_overlap_midpoint(a0, a1, b0, b1) {
                 out.push(SameKindSupportOverlap {
-                    first: si.support,
-                    second: sj.support,
+                    first,
+                    second,
                     midpoint,
                 });
             }
@@ -1068,8 +1053,7 @@ impl Model {
             push_same_kind_overlaps(self, &girders, &mut overlaps);
             push_same_kind_overlaps(self, &beams, &mut overlaps);
         }
-        for (origin, direction) in crate::region_gen::wall::wall_planes(self) {
-            let (primaries, secondaries) = wall_support_segments_on_plane(self, origin, direction);
+        for (primaries, secondaries) in wall_support_segments_by_plane(self) {
             push_same_kind_overlaps(self, &primaries, &mut overlaps);
             push_same_kind_overlaps(self, &secondaries, &mut overlaps);
         }
@@ -1247,8 +1231,7 @@ impl Model {
     fn wall_assignment_candidates(&self) -> (Vec<Vec<SupportBoundary>>, usize) {
         let mut boundaries: Vec<Vec<SupportBoundary>> = Vec::new();
         let mut unclosed = 0usize;
-        for (origin, direction) in crate::region_gen::wall::wall_planes(self) {
-            let (primaries, secondaries) = wall_support_segments_on_plane(self, origin, direction);
+        for (primaries, secondaries) in wall_support_segments_by_plane(self) {
             let (mut plane_boundaries, plane_unclosed) =
                 scan_bounded_regions(primaries.iter().chain(secondaries.iter()));
             boundaries.append(&mut plane_boundaries);
@@ -1651,6 +1634,48 @@ mod tests {
             plastic_zone: None,
             spring: None,
         }
+    }
+
+    #[test]
+    fn 壁版割当領域を分ける部材は両端とも構面から10mm以内に限る() {
+        for (start_mm, end_mm, expected) in [(10.0, 10.0, 2), (10.0, 10.01, 1), (10.01, 10.0, 1)] {
+            let mut model = wall_model();
+            for (id, y_mm, z_mm) in [(4, start_mm, 0.0), (5, end_mm, 3000.0)] {
+                model.nodes.push(crate::model::Node {
+                    id: NodeId(id),
+                    coord: [2000.0, y_mm, z_mm],
+                    ..model.nodes[0].clone()
+                });
+            }
+            model.elements.push(beam_element(4, 4, 5));
+            let report = model.rebuild_wall_assignment_regions();
+            assert_eq!(
+                report.created_unset, expected,
+                "{start_mm}, {end_mm}: {report:?}"
+            );
+            assert_eq!(report.unclosed, 0);
+        }
+    }
+
+    #[test]
+    fn 逆向きの柱が複数の構面に重なっても同じ組は一件だけ返す() {
+        let mut model = wall_model();
+        for (id, z_mm) in [(4, 0.0), (5, 3000.0)] {
+            let mut node = model.nodes[0].clone();
+            node.id = NodeId(id);
+            node.coord = [0.0, 4000.0, z_mm];
+            model.nodes.push(node);
+        }
+        model.elements.push(beam_element(4, 4, 5));
+        model.elements.push(beam_element(5, 3, 0));
+        assert_eq!(
+            model.same_kind_support_overlaps(),
+            [SameKindSupportOverlap {
+                first: SupportMemberId::Primary(ElemId(0)),
+                second: SupportMemberId::Primary(ElemId(5)),
+                midpoint: [0.0, 0.0, 1500.0],
+            }]
+        );
     }
 
     #[test]

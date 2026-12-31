@@ -518,21 +518,14 @@ impl Model {
         }
     }
 
-    /// 座標 `p` を通る鉛直構面の方向単位ベクトル [mm]。候補が 1 つに定まらない場合は
-    /// `None`。
+    /// 座標 `p` [mm] を通る鉛直構面が一つに定まる場合に方向単位ベクトルを返す。
     fn wall_plane_direction_at(&self, p: [f64; 3]) -> Option<[f64; 2]> {
-        let mut found = None;
-        for (origin, direction) in crate::region_gen::wall::wall_planes(self) {
-            let v = [p[0] - origin[0], p[1] - origin[1]];
-            if (v[0] * direction[1] - v[1] * direction[0]).abs() <= crate::geom::MEMBER_AXIS_TOL_MM
-            {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(direction);
-            }
-        }
-        found
+        use crate::region_gen::wall::{is_on_line, wall_planes};
+        let mut planes = wall_planes(self)
+            .into_iter()
+            .filter(|&(origin, direction)| is_on_line(origin, direction, [p[0], p[1]]));
+        let (_, direction) = planes.next()?;
+        planes.next().is_none().then_some(direction)
     }
 
     /// 二次部材の材軸 `(始端座標, 終端座標, 材軸長さ)` `[mm]` を返す。
