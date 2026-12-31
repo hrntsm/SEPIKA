@@ -1,30 +1,32 @@
 #[path = "fixtures/seismic_freshness_model.rs"]
 mod fixture;
 use sepika_core::model::*;
-use sepika_job::{prepare::prepare_model, weight_preparation::*, AnalysisSettings};
+use sepika_job::{
+    prepare::{load_sync_hash, prepare_model},
+    weight_preparation::*,
+    AnalysisSettings,
+};
 
 #[test]
 fn old_calculation_contract_and_unversioned_weight_keys_force_regeneration() {
     let settings = AnalysisSettings::default();
     let mut base = fixture::two_storeys_with_weightless_steel_girders();
     prepare_model(&mut base, &settings, None, true).unwrap();
-    let current = base
-        .seismic_weight_generation
-        .as_ref()
-        .unwrap()
-        .input_key
-        .clone();
+    let sync = |model: &Model| load_sync_hash(model, &settings, || None);
+    let initial = sync(&base);
+    let current = &base.seismic_weight_generation.as_ref().unwrap().input_key;
     let mut previous = current.clone();
     previous[..4].copy_from_slice(
         &(sepika_core::result_contract::ANALYSIS_CONTRACT_VERSION - 1).to_le_bytes(),
     );
     for legacy in [current[4..].to_vec(), previous] {
         let mut model = base.clone();
+        model.seismic_weight_generation.as_mut().unwrap().input_key = legacy;
+        assert!(!weights_are_current(&model, settings.mass_method));
+        assert_ne!(sync(&model), initial);
         model.stories[1].seismic_weight = Some(999.);
         let output = weight_output_key(&model);
-        let record = model.seismic_weight_generation.as_mut().unwrap();
-        record.input_key = legacy;
-        record.output_key = output;
+        model.seismic_weight_generation.as_mut().unwrap().output_key = output;
         assert!(!weights_are_current(&model, settings.mass_method));
         prepare_model(&mut model, &settings, None, false).unwrap();
         assert!(weights_are_current(&model, settings.mass_method));
@@ -32,7 +34,19 @@ fn old_calculation_contract_and_unversioned_weight_keys_force_regeneration() {
             model.stories[1].seismic_weight,
             base.stories[1].seismic_weight
         );
+        assert_eq!(sync(&model), initial);
     }
+
+    base.seismic_weight_generation
+        .as_mut()
+        .unwrap()
+        .output_key
+        .clear();
+    assert!(!weights_are_current(&base, settings.mass_method));
+    assert_ne!(sync(&base), initial);
+    prepare_model(&mut base, &settings, None, false).unwrap();
+    assert!(weights_are_current(&base, settings.mass_method));
+    assert_eq!(sync(&base), initial);
 }
 
 #[test]

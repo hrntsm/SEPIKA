@@ -544,6 +544,28 @@ fn checked_interval(label: &str, len: f64, deductions: [f64; 2]) -> Result<[f64;
 /// 大梁自重専用の柱面間区間 `[mm]`。接続柱の距離が複数ある端では最小を採る。
 /// 剛域用の `face_distances` には影響しない。
 pub fn girder_self_weight_interval(model: &Model, elem: &ElementData) -> Result<[f64; 2], String> {
+    girder_weight_interval(model, elem, |node| {
+        model
+            .elements
+            .iter()
+            .filter(move |e| e.nodes.contains(&node))
+    })
+}
+
+/// 大梁自重専用の柱面間区間 [mm]。同じモデルの `NodeAdjacency::self_weight` を使う。
+pub fn girder_self_weight_interval_with_adjacency(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Result<[f64; 2], String> {
+    girder_weight_interval(model, elem, |node| adjacency.elements_at(model, node))
+}
+
+fn girder_weight_interval<'a, I: Iterator<Item = &'a ElementData>>(
+    model: &Model,
+    elem: &ElementData,
+    connected: impl Fn(crate::ids::NodeId) -> I,
+) -> Result<[f64; 2], String> {
     let label = format!("大梁 {}", elem.id.0);
     let ends = [elem.nodes.first(), elem.nodes.last()];
     let [Some(i), Some(j)] = ends else {
@@ -568,11 +590,8 @@ pub fn girder_self_weight_interval(model: &Model, elem: &ElementData) -> Result<
     for (end, node) in [*i, *j].into_iter().enumerate() {
         let mut minimum = f64::INFINITY;
         let mut only_steel_bases = rc;
-        for column in &model.elements {
-            if column.id == elem.id
-                || !column.kind.is_weight_frame()
-                || !column.nodes.contains(&node)
-            {
+        for column in connected(node) {
+            if column.id == elem.id || !column.kind.is_weight_frame() {
                 continue;
             }
             let sec = model.element_section(column).ok_or_else(|| {
@@ -792,34 +811,41 @@ fn secondary_support_face(
     }
 }
 
-/// 節点 `node` で対象部材と概ね直交する Beam 要素の最大せいの半分 [mm]。
-/// 直交材がない端は 0.0。
 fn face_at(
     model: &Model,
     node: crate::ids::NodeId,
     target_axis: [f64; 3],
     target_elem_idx: usize,
     adjacency: &NodeAdjacency,
-) -> f64 {
-    let mut d_max = 0.0_f64;
-    for &ei in adjacency.indices_at(node) {
-        if ei == target_elem_idx {
+) -> Result<f64, String> {
+    let target = &model.elements[target_elem_idx];
+    let mut shifted_mm = 0.0_f64;
+    let mut exact_mm = 0.0_f64;
+    let mut has_eccentric_column = false;
+    for &i in adjacency.indices_at(node) {
+        let other = &model.elements[i];
+        if i == target_elem_idx
+            || vec3::dot(elem_axis(model, other), target_axis).abs() >= ORTHOGONAL_DOT_MAX
+        {
             continue;
         }
-        let e = &model.elements[ei];
-        if e.kind != ElementKind::Beam {
-            continue;
-        }
-        let axis = elem_axis(model, e);
-        if vec3::dot(axis, target_axis).abs() >= ORTHOGONAL_DOT_MAX {
-            continue;
-        }
-        if let Some(sec) = model.member_section_at_node(e, node) {
-            let end = usize::from(e.nodes[0] != node);
-            d_max = d_max.max(sec.depth / 2. + vec3::dot(e.end_offsets_mm[end], target_axis));
+        if let Some(distance_mm) = eccentric_column_face_distance(model, target, other, node)? {
+            exact_mm = exact_mm.max(distance_mm);
+            has_eccentric_column = true;
+        } else if let Some(sec) = model.member_section_at_node(other, node) {
+            // 偏心柱がある端では、他の直交材は端部偏心を加えず半せいで比較する。
+            let half_mm = sec.depth / 2.0;
+            let end = usize::from(other.nodes[0] != node);
+            exact_mm = exact_mm.max(half_mm);
+            shifted_mm =
+                shifted_mm.max(half_mm + vec3::dot(other.end_offsets_mm[end], target_axis));
         }
     }
-    d_max
+    Ok(if has_eccentric_column {
+        exact_mm
+    } else {
+        shifted_mm
+    })
 }
 
 /// 偏心柱を含む接合の実外形から、対象実部材端のフェース距離 `[mm]` を求める。
@@ -866,50 +892,32 @@ pub fn face_distances(model: &Model) -> Vec<[f64; 2]> {
 
 /// 全線材の実接合面距離 `[mm]`。偏心柱の実形状を解決できない接合は対象付きエラー。
 pub fn try_face_distances(model: &Model) -> Result<Vec<[f64; 2]>, String> {
+    try_face_distances_and_adjacency(model).map(|(faces, _)| faces)
+}
+
+/// 実接合面距離 [mm] と算定に使った線材の接続を返す。距離は要素順で、偏心柱の実形状が未解決ならエラー。
+pub fn try_face_distances_and_adjacency(
+    model: &Model,
+) -> Result<(Vec<[f64; 2]>, NodeAdjacency), String> {
     let adjacency = NodeAdjacency::build(model);
-    model
+    let faces = model
         .elements
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            if (!e.kind.is_primary_frame_support()
-                || (e.kind != ElementKind::Beam && e.end_offsets_mm == [[0.0; 3]; 2]))
-                || e.nodes.len() < 2
-            {
+            if e.kind != ElementKind::Beam || e.nodes.len() < 2 {
                 return Ok([0.0, 0.0]);
             }
             let axis = elem_axis(model, e);
             let ni = e.nodes[0];
             let nj = e.nodes[e.nodes.len() - 1];
-            let mut faces = [
-                face_at(model, ni, axis, i, &adjacency),
-                face_at(model, nj, axis.map(|v| -v), i, &adjacency),
-            ];
-            for (side, node) in [ni, nj].into_iter().enumerate() {
-                let mut exact = 0.0_f64;
-                let mut participated = false;
-                for &index in adjacency.indices_at(node) {
-                    let other = &model.elements[index];
-                    if index == i
-                        || !other.kind.is_primary_frame_support()
-                        || vec3::dot(axis, elem_axis(model, other)).abs() >= ORTHOGONAL_DOT_MAX
-                    {
-                        continue;
-                    }
-                    if let Some(distance) = eccentric_column_face_distance(model, e, other, node)? {
-                        exact = exact.max(distance);
-                        participated = true;
-                    } else if let Some(sec) = model.member_section_at_node(other, node) {
-                        exact = exact.max(sec.depth / 2.0);
-                    }
-                }
-                if participated {
-                    faces[side] = exact;
-                }
-            }
-            Ok(faces)
+            Ok([
+                face_at(model, ni, axis, i, &adjacency)?,
+                face_at(model, nj, axis.map(|v| -v), i, &adjacency)?,
+            ])
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    Ok((faces, adjacency))
 }
 
 /// 壁実領域に面する支持材の図心から外側フェースまで `[mm]`。断面方向・形状不足はエラー。
@@ -1064,8 +1072,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn 自重大梁は柱だけを控除し上下柱の小さい面距離を使う() {
+    fn 直交梁と両端の柱がある架構() -> Model {
         let mut model = Model {
             nodes: vec![
                 node(0, [0.0, 0.0, 0.0]),
@@ -1103,6 +1110,25 @@ mod tests {
         for e in &mut model.elements[1..3] {
             e.local_axis.ref_vector = [1.0, 0.0, 0.0];
         }
+        model
+    }
+
+    #[test]
+    fn 偏心柱がある端では直交梁の端部偏心を重ねず半せいと実柱面を比較する() {
+        let mut model = 直交梁と両端の柱がある架構();
+        model.elements[3].end_offsets_mm = [[50.0, 0.0, 0.0]; 2];
+        assert_eq!(try_face_distances(&model).unwrap()[0], [500.0, 300.0]);
+
+        model.elements[1].end_offsets_mm = [[20.0, 0.0, 0.0]; 2];
+        assert_eq!(try_face_distances(&model).unwrap()[0], [450.0, 300.0]);
+
+        model.elements[3].kind = ElementKind::Wall;
+        assert_eq!(try_face_distances(&model).unwrap()[0], [320.0, 300.0]);
+    }
+
+    #[test]
+    fn 自重大梁は柱だけを控除し上下柱の小さい面距離を使う() {
+        let mut model = 直交梁と両端の柱がある架構();
         assert_eq!(
             girder_self_weight_interval(&model, &model.elements[0]).unwrap(),
             [300.0, 5700.0]
@@ -1131,6 +1157,14 @@ mod tests {
             girder_self_weight_interval(&model, &model.elements[0]).unwrap(),
             [200.0, 5700.0]
         );
+        assert_eq!(
+            girder_self_weight_interval_with_adjacency(
+                &model,
+                &model.elements[0],
+                &NodeAdjacency::self_weight(&model)
+            ),
+            Ok([200.0, 5700.0])
+        );
         model.elements.remove(2);
         assert_eq!(
             girder_self_weight_interval(&model, &model.elements[0]).unwrap(),
@@ -1146,6 +1180,14 @@ mod tests {
             });
         }
         let error = girder_self_weight_interval(&model, &model.elements[0]).unwrap_err();
+        assert_eq!(
+            girder_self_weight_interval_with_adjacency(
+                &model,
+                &model.elements[0],
+                &NodeAdjacency::self_weight(&model)
+            ),
+            Err(error.clone())
+        );
         assert!(
             error.contains("大梁 0") && error.contains("7000") && error.contains("6000"),
             "{error}"
@@ -1476,29 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn 直交材のせいの半分をフェース距離とする() {
-        let model = Model {
-            nodes: vec![
-                node(0, [0.0, 0.0, 0.0]),
-                node(1, [0.0, 0.0, 3000.0]),
-                node(2, [4000.0, 0.0, 3000.0]),
-            ],
-            elements: vec![
-                elem(0, ElementKind::Beam, 0, 1, 0),
-                elem(1, ElementKind::Beam, 1, 2, 1),
-            ],
-            sections: vec![section(0, 600.0), section(1, 700.0)],
-            ..Default::default()
-        };
-        let f = face_distances(&model);
-        // 梁（要素 1）: i 端に柱が取り付くので 600/2、j 端は直交材なしで 0。
-        assert_eq!(f[1], [300.0, 0.0]);
-        // 柱（要素 0）: 上端に梁が取り付くので 700/2、下端は直交材なしで 0。
-        assert_eq!(f[0], [0.0, 350.0]);
-    }
-
-    #[test]
-    fn 壁はフェース距離に数えない() {
+    fn フェース距離は壁を除き直交材の半せいを両側の部材に反映する() {
         let mut model = Model {
             nodes: vec![
                 node(0, [0.0, 0.0, 0.0]),
@@ -1506,15 +1526,20 @@ mod tests {
                 node(2, [4000.0, 0.0, 3000.0]),
             ],
             elements: vec![elem(0, ElementKind::Beam, 1, 2, 0)],
-            sections: vec![section(0, 700.0), section(1, 9999.0)],
+            sections: vec![section(0, 700.0), section(1, 9999.0), section(2, 600.0)],
             ..Default::default()
         };
         assert_eq!(face_distances(&model)[0], [0.0, 0.0]);
 
         model.elements.push(elem(1, ElementKind::Wall, 0, 1, 1));
-        assert_eq!(face_distances(&model)[0], [0.0, 0.0]);
+        assert_eq!(face_distances(&model), [[0.0; 2]; 2]);
 
-        model.elements.push(elem(2, ElementKind::Beam, 0, 1, 1));
+        model.elements.push(elem(2, ElementKind::Beam, 0, 1, 2));
+        assert_eq!(
+            face_distances(&model),
+            [[300.0, 0.0], [0.0, 0.0], [0.0, 350.0]]
+        );
+        model.elements[2].section = Some(SectionId(1));
         assert_eq!(face_distances(&model)[0], [4999.5, 0.0]);
     }
 

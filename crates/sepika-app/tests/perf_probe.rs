@@ -1,5 +1,5 @@
 //! 大規模な規則架構の準備処理を公開 API で段階別に測る手動診断。
-//! `#[ignore]` のため通常のテスト実行では計測しない。
+//! 通常のテストでは小規模な入力で両経路の成否を確認し、大規模な計測は明示実行する。
 //!
 //! 1. 重力荷重ケース同期
 //! 2. 階生成
@@ -7,44 +7,38 @@
 //! 4. 自動剛域
 //! 5. 地震荷重ケース同期
 //!
-//! 現用 App の準備処理全体を再現する計測ではない。壁のない合成モデルで
-//! 公開の自動剛域 API を直接呼び、重力荷重ケースの選択も本診断で行う。
-//! 段階3にはコピーと生成記録の反映を含むため、過去の部分適用の計測値とは
-//! 同条件で比較できない。
+//! 壁のない合成モデルを使う。段階別計測では自動剛域を直接設定し、地震荷重の
+//! 同期時にも準備処理が走る。各段階の合計と別に、新しい App で一括実行を測る。
 //!
-//! Run (release, single-threaded so wall time is not muddied by test
-//! parallelism; timings are printed via --nocapture):
-//!
-//!   cargo test --release -p sepika-app --test perf_probe -- --ignored --nocapture --test-threads=1
-//!
-//! Tracked in the repository; tests/ is auto-discovered by Cargo, so no
-//! Cargo.toml entry is needed.
+//! `cargo test --locked --release -p sepika-app --test perf_probe -- --ignored --nocapture --test-threads=1`
 
 use std::time::Instant;
 
 use sepika_app::app::App;
 use sepika_core::dof::Dof6Mask;
-use sepika_core::ids::{ElemId, FloorRegionId, LoadCaseId, MaterialId, NodeId, SectionId};
+use sepika_core::ids::{ElemId, FloorRegionId, MaterialId, NodeId, SectionId, StoryId};
 use sepika_core::model::{
     AreaLoad, DistributionMethod, ElementData, ElementKind, EndCondition, FloorRegion, ForceRegime,
-    LoadCaseKind, LocalAxis, Material, MaterialCategory, Model, Node, Section, SlabPlate,
+    FrameSectionUse, LoadCaseKind, LocalAxis, Material, MaterialCategory, Model, Node,
+    PlateAssignment, SlabPlate, Story, DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME,
 };
-use sepika_core::model::{DL_CASE_NAME, LL_FRAME_CASE_NAME};
+use sepika_core::section_shape::{
+    BeamStirrup, RcBeamRebar, RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape,
+};
 use sepika_element::frame::beam::{apply_auto_rigid_zones, RigidZoneRule};
 
-/// 節点格子: nx * ny 本の通り芯 x n_stories 階 (+ 基部レベル)。
-/// 柱・梁は RC 概算断面。各階各スパンにスラブ (一様 DL) を配置する。
+/// 6 m 格子、階高 3.5 m の RC 造。基部は柱脚固定で、基礎梁・基部の床板は含めない。
 fn build_grid_model(nx: usize, ny: usize, n_stories: usize, with_slabs: bool) -> Model {
-    let bay = 6000.0_f64;
-    let story_h = 3500.0_f64;
+    let bay_mm = 6000.0;
+    let story_height_mm = 3500.0;
 
     let mut model = Model {
         stories: (0..=n_stories)
             .map(|level| {
-                sepika_core::model::Story::new(
-                    sepika_core::ids::StoryId(level as u32),
+                Story::new(
+                    StoryId(level as u32),
                     format!("{}F", level + 1),
-                    Some(level as f64 * story_h),
+                    Some(level as f64 * story_height_mm),
                     Some(0.0),
                 )
             })
@@ -60,7 +54,11 @@ fn build_grid_model(nx: usize, ny: usize, n_stories: usize, with_slabs: bool) ->
                 let id = node_id(level, i, j);
                 model.nodes.push(Node {
                     id: NodeId(id),
-                    coord: [i as f64 * bay, j as f64 * bay, level as f64 * story_h],
+                    coord: [
+                        i as f64 * bay_mm,
+                        j as f64 * bay_mm,
+                        level as f64 * story_height_mm,
+                    ],
                     restraint: if level == 0 {
                         Dof6Mask::FIXED
                     } else {
@@ -74,48 +72,48 @@ fn build_grid_model(nx: usize, ny: usize, n_stories: usize, with_slabs: bool) ->
         }
     }
 
-    model.sections.push(Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-        id: SectionId(0),
-        name: "COL 500x500".into(),
-        area: 500.0 * 500.0,
-        iy: 5.2e9,
-        iz: 5.2e9,
-        j: 8.8e9,
-        depth: 500.0,
-        width: 500.0,
-        as_y: 0.0,
-        as_z: 0.0,
-        floor: None,
-        panel_thickness: None,
-        thickness: None,
-        shape: None,
-        material: Some(MaterialId(0)),
-        rebar_material: None,
-        shear_rebar_material: None,
-        property_basis: Default::default(),
-    });
-    model.sections.push(Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
-        id: SectionId(1),
-        name: "BEAM 400x700".into(),
-        area: 400.0 * 700.0,
-        iy: 1.14e10,
-        iz: 3.73e9,
-        j: 5.0e9,
-        depth: 700.0,
-        width: 400.0,
-        as_y: 0.0,
-        as_z: 0.0,
-        floor: None,
-        panel_thickness: None,
-        thickness: None,
-        shape: None,
-        material: Some(MaterialId(0)),
-        rebar_material: None,
-        shear_rebar_material: None,
-        property_basis: Default::default(),
-    });
+    let column = SectionShape::RcColumnRect {
+        b: 500.0,
+        d: 500.0,
+        rebar: RcRectColumnRebar {
+            main_dia: RebarSize::DiameterMm(22.0),
+            x: vec![4],
+            y: vec![4],
+            cover: 40.0,
+            hoop: RectColumnHoop {
+                dia: RebarSize::DiameterMm(10.0),
+                pitch: 100.0,
+                legs_x: 2,
+                legs_y: 2,
+            },
+        },
+    };
+    let girder = SectionShape::RcBeamRect {
+        b: 400.0,
+        d: 700.0,
+        rebar: RcBeamRebar {
+            main_dia: RebarSize::DiameterMm(22.0),
+            top: vec![4],
+            bottom: vec![4],
+            cover: 40.0,
+            stirrup: BeamStirrup {
+                dia: RebarSize::DiameterMm(10.0),
+                pitch: 100.0,
+                legs: 2,
+            },
+        },
+    };
+    for (id, shape, usage, name) in [
+        (0, column, FrameSectionUse::Column, "柱 RC-500x500"),
+        (1, girder, FrameSectionUse::Girder, "大梁 RC-400x700"),
+    ] {
+        let mut section = shape.to_section(SectionId(id), name.into());
+        section.frame_use = Some(usage);
+        section.material = Some(MaterialId(0));
+        section.rebar_material = Some(MaterialId(1));
+        section.shear_rebar_material = Some(MaterialId(1));
+        model.sections.push(section);
+    }
     model.materials.push(Material {
         approved_rebar: Default::default(),
         strength_factor: None,
@@ -131,10 +129,24 @@ fn build_grid_model(nx: usize, ny: usize, n_stories: usize, with_slabs: bool) ->
         fy: None,
     });
 
-    let mut elem_id = 0u32;
-    let mut push_elem = |model: &mut Model, n0: u32, n1: u32, section: u32, ref_v: [f64; 3]| {
+    model.materials.push(Material {
+        approved_rebar: Default::default(),
+        strength_factor: None,
+        concrete_class: Default::default(),
+        id: MaterialId(1),
+        name: "SD345".into(),
+        category: MaterialCategory::Rebar,
+        young: 205000.0,
+        poisson: 0.3,
+        density: 7.85e-9,
+        shear: None,
+        fc: None,
+        fy: Some(345.0),
+    });
+
+    let push_elem = |model: &mut Model, n0: u32, n1: u32, section: u32, ref_v: [f64; 3]| {
         model.elements.push(ElementData {
-            id: ElemId(elem_id),
+            id: ElemId(model.elements.len() as u32),
             kind: ElementKind::Beam,
             nodes: [NodeId(n0), NodeId(n1)].into_iter().collect(),
             section: Some(SectionId(section)),
@@ -146,7 +158,6 @@ fn build_grid_model(nx: usize, ny: usize, n_stories: usize, with_slabs: bool) ->
             plastic_zone: None,
             spring: None,
         });
-        elem_id += 1;
     };
 
     for level in 1..=n_stories {
@@ -176,7 +187,12 @@ fn build_grid_model(nx: usize, ny: usize, n_stories: usize, with_slabs: bool) ->
     }
 
     if with_slabs {
-        let mut slab_id = 0u32;
+        let section_id = SectionId(2);
+        let mut section =
+            SectionShape::RcSlab { thickness: 150.0 }.to_section(section_id, "床板 RC-150".into());
+        section.frame_use = Some(FrameSectionUse::Slab);
+        section.material = Some(MaterialId(0));
+        model.sections.push(section);
         for level in 1..=n_stories {
             for j in 0..ny - 1 {
                 for i in 0..nx - 1 {
@@ -191,7 +207,7 @@ fn build_grid_model(nx: usize, ny: usize, n_stories: usize, with_slabs: bool) ->
                             datum: Default::default(),
                             fixed_reinforcement: None,
                             top_reinforcement: None,
-                            section: None,
+                            section: Some(section_id),
                             loads: vec![AreaLoad {
                                 kind: "DL".into(),
                                 value: 0.005,
@@ -201,12 +217,22 @@ fn build_grid_model(nx: usize, ny: usize, n_stories: usize, with_slabs: bool) ->
                             one_way: None,
                         },
                     );
-                    let mut region = FloorRegion::new(FloorRegionId(slab_id), boundary);
+                    let slab = &mut model.slabs[new_slab.index()];
+                    slab.reference_story = Some(StoryId(level as u32));
+                    slab.vertical_eccentricity_mm = Some(0.0);
+                    let mut region =
+                        FloorRegion::new(FloorRegionId(model.floor_regions.len() as u32), boundary);
                     region.slab_ids.push(new_slab);
                     model.floor_regions.push(region);
-                    slab_id += 1;
                 }
             }
+        }
+    } else {
+        let report = model.rebuild_floor_assignment_regions();
+        assert!(report.rejection.is_none(), "{report:?}");
+        assert_eq!(report.regions, (nx - 1) * (ny - 1) * n_stories);
+        for region in &mut model.floor_assignment_regions.regions {
+            region.assignment = PlateAssignment::NoPlate;
         }
     }
 
@@ -216,63 +242,17 @@ fn build_grid_model(nx: usize, ny: usize, n_stories: usize, with_slabs: bool) ->
     model
 }
 
-/// `App::generate_stories_action` の 5 ステージを、同じ公開 API 呼び出しで
-/// 再現しつつ個別に計測する（private 関数には一切触れない。詳細はファイル
-/// 冒頭のコメント参照）。
 fn timed_generate_stories(app: &mut App) -> [std::time::Duration; 5] {
-    app.core.scoped.last_error = None;
-
     let t0 = Instant::now();
     app.sync_gravity_load_cases_action();
     let d1 = t0.elapsed();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "重力荷重の同期失敗 {:?}",
+        app.core.scoped.last_error
+    );
 
-    let gravity_lcs: Vec<LoadCaseId> = {
-        let any_kind_set = app
-            .core
-            .model
-            .load_cases
-            .iter()
-            .any(|lc| lc.kind != LoadCaseKind::Other);
-        if !any_kind_set {
-            app.core
-                .model
-                .load_cases
-                .first()
-                .map(|c| c.id)
-                .into_iter()
-                .collect()
-        } else {
-            let mut result: Vec<LoadCaseId> = app
-                .core
-                .model
-                .load_cases
-                .iter()
-                .filter(|lc| lc.kind == LoadCaseKind::Dead)
-                .map(|lc| lc.id)
-                .collect();
-            let live_seismic: Vec<LoadCaseId> = app
-                .core
-                .model
-                .load_cases
-                .iter()
-                .filter(|lc| lc.kind == LoadCaseKind::LiveSeismic)
-                .map(|lc| lc.id)
-                .collect();
-            if !live_seismic.is_empty() {
-                result.extend(live_seismic);
-            } else {
-                result.extend(
-                    app.core
-                        .model
-                        .load_cases
-                        .iter()
-                        .filter(|lc| lc.kind == LoadCaseKind::Live && lc.name != LL_FRAME_CASE_NAME)
-                        .map(|lc| lc.id),
-                );
-            }
-            result
-        }
-    };
+    let gravity_lcs = sepika_job::gravity_case_ids_for_seismic_weight(&app.core.model);
     let include_density = !app
         .core
         .model
@@ -288,15 +268,19 @@ fn timed_generate_stories(app: &mut App) -> [std::time::Duration; 5] {
         include_density,
         mass_method,
     )
-    .expect("story generation should succeed on a well-formed grid model");
+    .expect("合成モデルの階を生成する");
     let d2 = t0.elapsed();
 
     let t0 = Instant::now();
     let mut prepared = app.core.model.clone();
     sepika_job::weight_preparation::apply_generated_weights(&mut prepared, gen, mass_method);
-    app.core.scoped.undo.run(
-        &mut app.core.model,
-        Box::new(sepika_edit::ApplyPreparedModel { prepared }),
+    assert!(
+        app.core.scoped.undo.run(
+            &mut app.core.model,
+            Box::new(sepika_edit::ApplyPreparedModel { prepared }),
+        ),
+        "生成結果の反映失敗 {:?}",
+        app.core.scoped.undo.last_error()
     );
     let d3 = t0.elapsed();
     app.core.scoped.staleness.mark_edited();
@@ -305,40 +289,14 @@ fn timed_generate_stories(app: &mut App) -> [std::time::Duration; 5] {
     apply_auto_rigid_zones(&mut app.core.model, &RigidZoneRule::default());
     let d4 = t0.elapsed();
 
-    {
-        use sepika_solver::statics::analysis::{Analysis, SeismicCfg, SeismicDir};
-        let t0 = Instant::now();
-        if let Ok(analysis) = Analysis::prepare(&app.core.model) {
-            let d_prepare = t0.elapsed();
-            let cfg_x = SeismicCfg {
-                dir: SeismicDir::X,
-                mode: app.core.analysis_cfg.ai_mode,
-                z: app.core.analysis_cfg.z,
-                soil: app.core.analysis_cfg.soil,
-                c0: app.core.analysis_cfg.c0,
-            };
-            let t0 = Instant::now();
-            let _ = analysis.build_seismic_load_case(cfg_x);
-            let d_x = t0.elapsed();
-            let cfg_y = SeismicCfg {
-                dir: SeismicDir::Y,
-                ..cfg_x
-            };
-            let t0 = Instant::now();
-            let _ = analysis.build_seismic_load_case(cfg_y);
-            let d_y = t0.elapsed();
-            println!(
-                "      (stage5 breakdown: prepare={} build_X={} build_Y={})",
-                fmt_ms(d_prepare),
-                fmt_ms(d_x),
-                fmt_ms(d_y)
-            );
-        }
-    }
-
     let t0 = Instant::now();
     app.sync_seismic_load_cases_action();
     let d5 = t0.elapsed();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "地震荷重の同期失敗 {:?}",
+        app.core.scoped.last_error
+    );
 
     [d1, d2, d3, d4, d5]
 }
@@ -347,35 +305,65 @@ fn fmt_ms(d: std::time::Duration) -> String {
     format!("{:>9.3} ms", d.as_secs_f64() * 1000.0)
 }
 
-fn run_case(label: &str, nx: usize, ny: usize, n_stories: usize, with_slabs: bool) {
-    {
-        use std::io::Write;
-        println!(">>> starting {label} grid {nx}x{ny} x {n_stories} (slabs={with_slabs}) ...");
-        std::io::stdout().flush().ok();
+fn assert_generated_loads(model: &Model) {
+    for (name, kind) in [
+        (DL_CASE_NAME, LoadCaseKind::Dead),
+        (EX_CASE_NAME, LoadCaseKind::Seismic),
+        (EY_CASE_NAME, LoadCaseKind::Seismic),
+    ] {
+        assert!(
+            model.load_cases.iter().any(|case| case.name == name
+                && case.kind == kind
+                && (!case.nodal.is_empty() || !case.member.is_empty())),
+            "{name} の荷重がありません"
+        );
     }
+    assert_eq!(
+        model
+            .load_cases
+            .iter()
+            .filter(|case| case.kind == LoadCaseKind::Seismic)
+            .count(),
+        2
+    );
+}
+
+fn run_case(label: &str, nx: usize, ny: usize, n_stories: usize, with_slabs: bool) {
+    println!(">>> {label} grid {nx}x{ny} x {n_stories} (slabs={with_slabs})");
     let model = build_grid_model(nx, ny, n_stories, with_slabs);
+    let model2 = model.clone();
     let n_nodes = model.nodes.len();
     let n_elems = model.elements.len();
-    let n_slabs = model.floor_regions.len();
+    let n_slabs = model.slabs.len();
 
     let mut app = App::default();
     let t_load0 = Instant::now();
-    app.load_model(model);
+    assert!(
+        app.load_model(model),
+        "読込失敗 {:?}",
+        app.core.scoped.last_error
+    );
     let t_load = t_load0.elapsed();
 
     let stages = timed_generate_stories(&mut app);
+    assert_generated_loads(&app.core.model);
+    drop(app);
 
-    let model2 = build_grid_model(nx, ny, n_stories, with_slabs);
     let mut app2 = App::default();
-    app2.load_model(model2);
+    assert!(
+        app2.load_model(model2),
+        "読込失敗 {:?}",
+        app2.core.scoped.last_error
+    );
     let t_whole0 = Instant::now();
     app2.generate_stories_action();
     let t_whole = t_whole0.elapsed();
     assert!(
         app2.core.scoped.last_error.is_none(),
-        "generate_stories_action failed: {:?}",
+        "階生成の一括実行失敗 {:?}",
         app2.core.scoped.last_error
     );
+    assert_generated_loads(&app2.core.model);
 
     let sum: std::time::Duration = stages.iter().sum();
 
@@ -399,7 +387,7 @@ fn run_case(label: &str, nx: usize, ny: usize, n_stories: usize, with_slabs: boo
         fmt_ms(stages[2])
     );
     println!(
-        "  [4] apply_rigid_zones_for_analysis        : {}",
+        "  [4] apply_auto_rigid_zones                : {}",
         fmt_ms(stages[3])
     );
     println!(
@@ -415,12 +403,16 @@ fn run_case(label: &str, nx: usize, ny: usize, n_stories: usize, with_slabs: boo
         "  generate_stories_action (whole, fresh app): {}",
         fmt_ms(t_whole)
     );
-    use std::io::Write;
-    std::io::stdout().flush().ok();
 }
 
 #[test]
-#[ignore = "perf probe, not a correctness test -- run explicitly with --release --ignored"]
+fn 計測用架構は床板の有無によらず段階別と一括の両方で荷重を生成する() {
+    run_case("床板あり", 2, 2, 2, true);
+    run_case("床板なし", 2, 2, 2, false);
+}
+
+#[test]
+#[ignore = "規則架構の準備処理を release で手動計測する"]
 fn perf_probe_generate_stories_action() {
     run_case("A small     ", 5, 5, 5, true);
     run_case("B medium-w  ", 10, 10, 5, true);

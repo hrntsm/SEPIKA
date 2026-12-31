@@ -6,7 +6,7 @@ use crate::ids::{
     ElemId, FloorPlateAssignmentRegionId, NodeId, SecondaryMemberId, SlabId,
     WallPlateAssignmentRegionId, WallPlateId,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// 割当領域へ割り当てる版の状態。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -190,20 +190,58 @@ impl PlateAssignmentLoss {
     }
 }
 
-fn validate_identity<'a, Id: Eq + std::hash::Hash + std::fmt::Debug + 'a>(
+fn orphan_plates<Plate: Clone, Id: Eq + std::hash::Hash>(
+    plates: &[Plate],
+    id: impl Fn(&Plate) -> Id,
+    assigned: impl Iterator<Item = Id>,
+) -> Vec<Plate> {
+    if plates.is_empty() {
+        return Vec::new();
+    }
+    let assigned: HashSet<_> = assigned.collect();
+    plates
+        .iter()
+        .filter(|plate| !assigned.contains(&id(plate)))
+        .cloned()
+        .collect()
+}
+
+fn plates_lost_by_region<Plate: Clone, RegionId: Eq + std::hash::Hash>(
+    plates: &[Plate],
+    previous: impl Iterator<Item = (RegionId, usize)>,
+    candidate: impl Iterator<Item = (RegionId, bool)>,
+) -> Vec<Plate> {
+    if plates.is_empty() {
+        return Vec::new();
+    }
+    let mut occupied = HashMap::with_capacity(candidate.size_hint().0);
+    for (region, has_plate) in candidate {
+        // 検証前の候補で ID が重複しても、領域の get と同じく最初の割当を使う。
+        occupied.entry(region).or_insert(has_plate);
+    }
+    previous
+        .filter(|(region, _)| occupied.get(region) != Some(&true))
+        .filter_map(|(_, index)| plates.get(index))
+        .cloned()
+        .collect()
+}
+
+type BoundaryKey = Vec<(SupportMemberId, u64, u64)>;
+
+fn index_by_boundary<'a, Id: Eq + std::hash::Hash>(
     entries: impl Iterator<Item = (u32, &'a [SupportBoundary], Option<Id>)>,
-) -> Result<(), String> {
+) -> Result<HashMap<BoundaryKey, usize>, String> {
     let mut ids = HashSet::new();
-    let mut keys = HashSet::new();
+    let mut index = HashMap::with_capacity(entries.size_hint().0);
     let mut plates = HashSet::new();
-    for (id, boundary, plate) in entries {
+    for (pos, (id, boundary, plate)) in entries.enumerate() {
         if !ids.insert(id) {
             return Err(format!("割当領域 R{id} の ID が重複しています"));
         }
         if boundary.len() < 3 || boundary.iter().any(|edge| !valid_span(edge.span)) {
             return Err(format!("割当領域 R{id} の支持境界が不正です"));
         }
-        if !keys.insert(boundary_key(boundary)) {
+        if index.insert(boundary_key(boundary), pos).is_some() {
             return Err(format!("割当領域 R{id} の境界キーが衝突しています"));
         }
         if let Some(plate) = plate {
@@ -212,7 +250,79 @@ fn validate_identity<'a, Id: Eq + std::hash::Hash + std::fmt::Debug + 'a>(
             }
         }
     }
-    Ok(())
+    Ok(index)
+}
+
+fn matching_regions<'a, Id: Eq + std::hash::Hash>(
+    existing: impl Iterator<Item = (u32, &'a [SupportBoundary], Option<Id>)>,
+    boundaries: &[Vec<SupportBoundary>],
+) -> Result<Vec<Option<usize>>, String> {
+    let old = index_by_boundary(existing)?;
+    let candidates = index_by_boundary(
+        boundaries
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (i as u32, b.as_slice(), None::<Id>)),
+    )?;
+    // 新しい ID はハッシュ表の走査順によらず、候補の順に払い出す。
+    let mut previous = vec![None; boundaries.len()];
+    for (key, pos) in candidates {
+        previous[pos] = old.get(&key).copied();
+    }
+    Ok(previous)
+}
+
+fn replace_boundaries<R, Id: Copy + Eq + std::hash::Hash>(
+    regions: &mut Vec<R>,
+    next_id: &mut u32,
+    boundaries: Vec<Vec<SupportBoundary>>,
+    unclosed: usize,
+    fields: impl Fn(&R) -> (u32, &[SupportBoundary], PlateAssignment<Id>),
+    make: impl Fn(u32, Vec<SupportBoundary>, PlateAssignment<Id>) -> R,
+) -> PlateAssignmentRegionRebuildReport {
+    let old_len = regions.len();
+    let mut next = *next_id;
+    let existing = regions.iter().map(|region| {
+        let (id, boundary, assignment) = fields(region);
+        next = next.max(id.saturating_add(1));
+        (id, boundary, assignment.plate())
+    });
+    let previous = match matching_regions(existing, &boundaries) {
+        Ok(previous) => previous,
+        Err(reason) => {
+            return PlateAssignmentRegionRebuildReport {
+                regions: old_len,
+                unclosed,
+                rejection: Some(format!("割当領域は未更新: {reason}")),
+                ..Default::default()
+            }
+        }
+    };
+    let mut preserved = 0;
+    *regions = boundaries
+        .into_iter()
+        .zip(previous)
+        .map(|(boundary, pos)| {
+            if let Some(pos) = pos {
+                preserved += 1;
+                let (id, _, assignment) = fields(&regions[pos]);
+                make(id, boundary, assignment)
+            } else {
+                let id = next;
+                next += 1;
+                make(id, boundary, PlateAssignment::Unset)
+            }
+        })
+        .collect();
+    *next_id = next;
+    PlateAssignmentRegionRebuildReport {
+        regions: regions.len(),
+        preserved,
+        created_unset: regions.len() - preserved,
+        removed: old_len - preserved,
+        unclosed,
+        rejection: None,
+    }
 }
 
 impl FloorPlateAssignmentRegions {
@@ -274,66 +384,18 @@ impl FloorPlateAssignmentRegions {
         boundaries: Vec<Vec<SupportBoundary>>,
         unclosed: usize,
     ) -> PlateAssignmentRegionRebuildReport {
-        let rejection = validate_identity(
-            self.regions
-                .iter()
-                .map(|r| (r.id.0, r.boundary.as_slice(), r.assignment.plate())),
-        )
-        .and_then(|()| {
-            validate_identity(
-                boundaries
-                    .iter()
-                    .enumerate()
-                    .map(|(i, b)| (i as u32, b.as_slice(), None::<SlabId>)),
-            )
-        });
-        if let Err(reason) = rejection {
-            return PlateAssignmentRegionRebuildReport {
-                regions: self.regions.len(),
-                unclosed,
-                rejection: Some(format!("割当領域は未更新: {reason}")),
-                ..Default::default()
-            };
-        }
-        let old = std::mem::take(&mut self.regions);
-        self.next_id = self.next_id.max(
-            old.iter()
-                .map(|region| region.id.0.saturating_add(1))
-                .max()
-                .unwrap_or(0),
-        );
-        let mut used = vec![false; old.len()];
-        for boundary in boundaries {
-            if let Some((index, region)) = old
-                .iter()
-                .enumerate()
-                .find(|(i, region)| !used[*i] && same_boundary(&region.boundary, &boundary))
-            {
-                used[index] = true;
-                self.regions.push(FloorPlateAssignmentRegion {
-                    id: region.id,
-                    boundary,
-                    assignment: region.assignment,
-                });
-            } else {
-                let id = FloorPlateAssignmentRegionId(self.next_id);
-                self.next_id += 1;
-                self.regions.push(FloorPlateAssignmentRegion {
-                    id,
-                    boundary,
-                    assignment: PlateAssignment::Unset,
-                });
-            }
-        }
-        let preserved = used.iter().filter(|v| **v).count();
-        PlateAssignmentRegionRebuildReport {
-            regions: self.regions.len(),
-            preserved,
-            created_unset: self.regions.len() - preserved,
-            removed: old.len() - preserved,
+        replace_boundaries(
+            &mut self.regions,
+            &mut self.next_id,
+            boundaries,
             unclosed,
-            rejection: None,
-        }
+            |r| (r.id.0, &r.boundary, r.assignment),
+            |id, boundary, assignment| FloorPlateAssignmentRegion {
+                id: FloorPlateAssignmentRegionId(id),
+                boundary,
+                assignment,
+            },
+        )
     }
 
     /// 境界が参照する主架構 `ElemId` へ `f` を適用する（要素 ID 繰上げ・繰下げ用）。
@@ -408,66 +470,18 @@ impl WallPlateAssignmentRegions {
         boundaries: Vec<Vec<SupportBoundary>>,
         unclosed: usize,
     ) -> PlateAssignmentRegionRebuildReport {
-        let rejection = validate_identity(
-            self.regions
-                .iter()
-                .map(|r| (r.id.0, r.boundary.as_slice(), r.assignment.plate())),
-        )
-        .and_then(|()| {
-            validate_identity(
-                boundaries
-                    .iter()
-                    .enumerate()
-                    .map(|(i, b)| (i as u32, b.as_slice(), None::<WallPlateId>)),
-            )
-        });
-        if let Err(reason) = rejection {
-            return PlateAssignmentRegionRebuildReport {
-                regions: self.regions.len(),
-                unclosed,
-                rejection: Some(format!("割当領域は未更新: {reason}")),
-                ..Default::default()
-            };
-        }
-        let old = std::mem::take(&mut self.regions);
-        self.next_id = self.next_id.max(
-            old.iter()
-                .map(|region| region.id.0.saturating_add(1))
-                .max()
-                .unwrap_or(0),
-        );
-        let mut used = vec![false; old.len()];
-        for boundary in boundaries {
-            if let Some((index, region)) = old
-                .iter()
-                .enumerate()
-                .find(|(i, region)| !used[*i] && same_boundary(&region.boundary, &boundary))
-            {
-                used[index] = true;
-                self.regions.push(WallPlateAssignmentRegion {
-                    id: region.id,
-                    boundary,
-                    assignment: region.assignment,
-                });
-            } else {
-                let id = WallPlateAssignmentRegionId(self.next_id);
-                self.next_id += 1;
-                self.regions.push(WallPlateAssignmentRegion {
-                    id,
-                    boundary,
-                    assignment: PlateAssignment::Unset,
-                });
-            }
-        }
-        let preserved = used.iter().filter(|v| **v).count();
-        PlateAssignmentRegionRebuildReport {
-            regions: self.regions.len(),
-            preserved,
-            created_unset: self.regions.len() - preserved,
-            removed: old.len() - preserved,
+        replace_boundaries(
+            &mut self.regions,
+            &mut self.next_id,
+            boundaries,
             unclosed,
-            rejection: None,
-        }
+            |r| (r.id.0, &r.boundary, r.assignment),
+            |id, boundary, assignment| WallPlateAssignmentRegion {
+                id: WallPlateAssignmentRegionId(id),
+                boundary,
+                assignment,
+            },
+        )
     }
 
     /// 境界が参照する主架構 `ElemId` へ `f` を適用する（要素 ID 繰上げ・繰下げ用）。
@@ -664,10 +678,10 @@ fn dedup_boundaries(boundaries: &mut Vec<Vec<SupportBoundary>>) {
     boundaries.retain(|boundary| seen.insert(boundary_key(boundary)));
 }
 
-#[derive(Clone, Copy)]
 struct HalfEdge {
     to: usize,
-    edge: SupportBoundary,
+    // 使用済みの半辺も逆向きの辺から見た接続順には必要になる。
+    edge: Option<SupportBoundary>,
 }
 
 /// 支持部材の線分から閉領域の境界を面走査で求める。
@@ -685,102 +699,109 @@ fn scan_bounded_regions<'a>(
         SupportMemberId::Primary(_) => 0,
         SupportMemberId::Secondary(_) => 1,
     });
-    let endpoints: Vec<_> = segments
+    let mut endpoints: Vec<_> = segments
         .iter()
         .flat_map(|segment| [segment.start, segment.end])
         .collect();
-    let mut points: Vec<[f64; 2]> = Vec::new();
-    let mut around: HashMap<usize, Vec<HalfEdge>> = HashMap::new();
+    // 許容差内でも別の位置で材軸を分割しうるので、完全に一致する端点だけをまとめる。
+    endpoints.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    endpoints.dedup();
+    // 小さな構面では索引の構築よりも全点の照合が速い。
+    let indexed = endpoints.len() >= 96;
+    let mut by_x_mm = indexed.then(BTreeMap::new);
+    let mut points = Vec::new();
+    let mut around: Vec<Vec<HalfEdge>> = Vec::new();
+    let mut cuts = Vec::new();
     for segment in &segments {
-        let mut cuts = vec![0.0, 1.0];
+        cuts.clear();
+        cuts.extend([0.0, 1.0]);
+        let candidates = if indexed {
+            projection_candidates(&endpoints, segment)
+        } else {
+            &endpoints
+        };
         cuts.extend(
-            endpoints
+            candidates
                 .iter()
-                .filter_map(|point| point_on_segment_fraction(*point, segment))
-                .filter(|t| *t > 1e-9 && *t < 1.0 - 1e-9),
+                .filter_map(|&point| interior_fraction(point, segment)),
         );
         cuts.sort_by(f64::total_cmp);
         cuts.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
         for interval in cuts.windows(2) {
             let start = interpolate(segment.start, segment.end, interval[0]);
             let end = interpolate(segment.start, segment.end, interval[1]);
-            let a = point_index(&mut points, start);
-            let b = point_index(&mut points, end);
+            let a = point_index(&mut points, &mut by_x_mm, start);
+            let b = point_index(&mut points, &mut by_x_mm, end);
             let span = [
                 interpolate_scalar(segment.axis_span, interval[0]),
                 interpolate_scalar(segment.axis_span, interval[1]),
             ];
-            around.entry(a).or_default().push(HalfEdge {
+            around.resize_with(points.len(), Vec::new);
+            around[a].push(HalfEdge {
                 to: b,
-                edge: SupportBoundary {
+                edge: Some(SupportBoundary {
                     support: segment.support,
                     span,
-                },
+                }),
             });
-            around.entry(b).or_default().push(HalfEdge {
+            around[b].push(HalfEdge {
                 to: a,
-                edge: SupportBoundary {
+                edge: Some(SupportBoundary {
                     support: segment.support,
                     span: [span[1], span[0]],
-                },
+                }),
             });
         }
     }
-    for (&from, edges) in &mut around {
+    let mut starts = Vec::new();
+    for (from, edges) in around.iter_mut().enumerate() {
         let origin = points[from];
         edges.sort_by(|a, b| angle(origin, points[a.to]).total_cmp(&angle(origin, points[b.to])));
+        starts.extend(edges.iter().map(|edge| (from, edge.to)));
     }
-    let edge_count = around.values().map(Vec::len).sum::<usize>();
-    let mut starts: Vec<(usize, usize)> = around
-        .iter()
-        .flat_map(|(&from, edges)| edges.iter().map(move |edge| (from, edge.to)))
-        .collect();
     starts.sort_unstable();
-    let mut visited = HashSet::new();
     let mut regions = Vec::new();
     let mut unclosed = 0;
     for start in starts {
-        if visited.contains(&start) {
-            continue;
-        }
         let mut current = start;
         let mut boundary = Vec::new();
         let mut vertices = Vec::new();
-        let mut closed = false;
-        for _ in 0..=edge_count {
-            if !visited.insert(current) {
-                break;
-            }
-            vertices.push(points[current.0]);
-            let Some(edges) = around.get(&current.0) else {
-                break;
+        let closed = loop {
+            let (from, to) = current;
+            let Some(edge) = around[from]
+                .iter_mut()
+                .find(|e| e.to == to)
+                .and_then(|e| e.edge.take())
+            else {
+                break false;
             };
-            let Some(edge) = edges.iter().find(|edge| edge.to == current.1) else {
-                break;
+            vertices.push(points[from]);
+            boundary.push(edge);
+            let next = &around[to];
+            let Some(reverse) = next.iter().position(|edge| edge.to == from) else {
+                break false;
             };
-            boundary.push(edge.edge);
-            let Some(next_edges) = around.get(&current.1) else {
-                break;
-            };
-            let Some(reverse) = next_edges.iter().position(|edge| edge.to == current.0) else {
-                break;
-            };
-            let next = next_edges[(reverse + next_edges.len() - 1) % next_edges.len()].to;
-            current = (current.1, next);
+            current = (to, next[(reverse + next.len() - 1) % next.len()].to);
             if current == start {
-                closed = true;
-                break;
+                break true;
             }
+        };
+        if boundary.is_empty() {
+            continue;
         }
         if !closed {
             unclosed += 1;
-        } else if boundary.len() >= 3 && signed_area(&vertices) > 0.0 {
-            regions.push(normalize_boundary(boundary));
+        } else if boundary.len() >= 3 && crate::geom::polygon::signed_area(&vertices) > 0.0 {
+            let boundary = normalize_boundary(boundary);
+            regions.push((boundary_key(&boundary), boundary));
         }
     }
-    regions.sort_by_key(|a| boundary_key(a));
-    regions.dedup_by(|a, b| boundary_key(a) == boundary_key(b));
-    (regions, unclosed)
+    regions.sort_by(|a, b| a.0.cmp(&b.0));
+    regions.dedup_by(|a, b| a.0 == b.0);
+    (
+        regions.into_iter().map(|(_, boundary)| boundary).collect(),
+        unclosed,
+    )
 }
 
 fn segment_is_valid(segment: &SupportMemberSegment) -> bool {
@@ -792,7 +813,23 @@ fn segment_is_valid(segment: &SupportMemberSegment) -> bool {
         && valid_span(segment.axis_span)
 }
 
-fn point_on_segment_fraction(point: [f64; 2], segment: &SupportMemberSegment) -> Option<f64> {
+const POINT_TOL_MM: f64 = 1e-6;
+
+fn projection_candidates<'a>(
+    endpoints: &'a [[f64; 2]],
+    segment: &SupportMemberSegment,
+) -> &'a [[f64; 2]] {
+    let start_mm = segment.start[0];
+    // 丸めで終点の座標と補間値が異なるため、射影と同じ式で範囲を取る。
+    let end_mm = interpolate(segment.start, segment.end, 1.0)[0];
+    let lo_mm = start_mm.min(end_mm);
+    let hi_mm = start_mm.max(end_mm);
+    let first = endpoints.partition_point(|p| lo_mm - p[0] > POINT_TOL_MM);
+    let end = endpoints.partition_point(|p| hi_mm - p[0] >= -POINT_TOL_MM);
+    &endpoints[first..end]
+}
+
+fn interior_fraction(point: [f64; 2], segment: &SupportMemberSegment) -> Option<f64> {
     let delta = [
         segment.end[0] - segment.start[0],
         segment.end[1] - segment.start[1],
@@ -803,11 +840,15 @@ fn point_on_segment_fraction(point: [f64; 2], segment: &SupportMemberSegment) ->
     }
     let offset = [point[0] - segment.start[0], point[1] - segment.start[1]];
     let t = (offset[0] * delta[0] + offset[1] * delta[1]) / length_squared;
+    if !(t > 1e-9 && t < 1.0 - 1e-9) {
+        return None;
+    }
     let projected = interpolate(segment.start, segment.end, t);
-    ((projected[0] - point[0]).abs() <= 1e-6
-        && (projected[1] - point[1]).abs() <= 1e-6
-        && (-1e-9..=1.0 + 1e-9).contains(&t))
-    .then_some(t.clamp(0.0, 1.0))
+    same_point(projected, point).then_some(t)
+}
+
+fn same_point(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() <= POINT_TOL_MM && (a[1] - b[1]).abs() <= POINT_TOL_MM
 }
 
 fn interpolate(start: [f64; 2], end: [f64; 2], t: f64) -> [f64; 2] {
@@ -821,33 +862,37 @@ fn interpolate_scalar(span: [f64; 2], t: f64) -> f64 {
     span[0] + (span[1] - span[0]) * t
 }
 
-fn point_index(points: &mut Vec<[f64; 2]>, point: [f64; 2]) -> usize {
-    if let Some(index) = points
-        .iter()
-        .position(|p| (p[0] - point[0]).abs() <= 1e-6 && (p[1] - point[1]).abs() <= 1e-6)
-    {
-        index
-    } else {
+fn point_index(
+    points: &mut Vec<[f64; 2]>,
+    by_x_mm: &mut Option<BTreeMap<i64, Vec<usize>>>,
+    point: [f64; 2],
+) -> usize {
+    let x_mm = point[0].floor() as i64;
+    let prior = match by_x_mm {
+        // 許容差内の点が隣の区間にもある場合は、最初に登録した頂点に接続する。
+        Some(index) => index
+            .range(x_mm.saturating_sub(1)..=x_mm.saturating_add(1))
+            .filter_map(|(_, group)| {
+                group
+                    .iter()
+                    .copied()
+                    .find(|&i| same_point(points[i], point))
+            })
+            .min(),
+        None => points.iter().position(|&p| same_point(p, point)),
+    };
+    prior.unwrap_or_else(|| {
+        let i = points.len();
         points.push(point);
-        points.len() - 1
-    }
+        if let Some(index) = by_x_mm {
+            index.entry(x_mm).or_default().push(i);
+        }
+        i
+    })
 }
 
 fn angle(origin: [f64; 2], point: [f64; 2]) -> f64 {
     (point[1] - origin[1]).atan2(point[0] - origin[0])
-}
-
-fn signed_area(points: &[[f64; 2]]) -> f64 {
-    points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
-        .sum::<f64>()
-        * 0.5
-}
-
-fn same_boundary(a: &[SupportBoundary], b: &[SupportBoundary]) -> bool {
-    boundary_key(a) == boundary_key(b)
 }
 
 fn normalize_boundary(boundary: Vec<SupportBoundary>) -> Vec<SupportBoundary> {
@@ -878,46 +923,23 @@ fn normalize_boundary(boundary: Vec<SupportBoundary>) -> Vec<SupportBoundary> {
     normalized
 }
 
-fn boundary_key(boundary: &[SupportBoundary]) -> Vec<(SupportMemberId, u64, u64)> {
-    let direct: Vec<_> = boundary
+fn boundary_key(boundary: &[SupportBoundary]) -> BoundaryKey {
+    let mut direct: BoundaryKey = boundary
         .iter()
         .map(|edge| {
-            (
-                edge.support,
-                normalized_bits(edge.span[0]),
-                normalized_bits(edge.span[1]),
-            )
+            let [a, b] = edge.span.map(normalized_bits);
+            (edge.support, a, b)
         })
         .collect();
-    let reverse: Vec<_> = boundary
-        .iter()
-        .rev()
-        .map(|edge| {
-            (
-                edge.support,
-                normalized_bits(edge.span[1]),
-                normalized_bits(edge.span[0]),
-            )
-        })
-        .collect();
-    rotations(&direct)
-        .chain(rotations(&reverse))
-        .min()
-        .unwrap_or_default()
-}
-
-fn rotations(
-    items: &[(SupportMemberId, u64, u64)],
-) -> impl Iterator<Item = Vec<(SupportMemberId, u64, u64)>> + '_ {
-    (0..items.len()).map(|offset| {
-        items
-            .iter()
-            .cycle()
-            .skip(offset)
-            .take(items.len())
-            .copied()
-            .collect()
-    })
+    let mut reverse: BoundaryKey = direct.iter().rev().map(|&(id, a, b)| (id, b, a)).collect();
+    for edges in [&mut direct, &mut reverse] {
+        let rotation = |i| edges[i..].iter().chain(&edges[..i]);
+        let first = (0..edges.len())
+            .min_by(|&a, &b| rotation(a).cmp(rotation(b)))
+            .unwrap_or(0);
+        edges.rotate_left(first);
+    }
+    direct.min(reverse)
 }
 
 fn normalized_bits(value: f64) -> u64 {
@@ -989,61 +1011,42 @@ fn floor_support_segments_at_level(
     (girders, beams)
 }
 
-/// 壁構面 `(origin, direction)` の面走査へ入れる主架構（梁・柱）と間柱（両端支持）の線分。
-fn wall_support_segments_on_plane(
+fn wall_support_segments_by_plane(
     model: &Model,
-    origin: [f64; 2],
-    direction: [f64; 2],
-) -> (Vec<SupportMemberSegment>, Vec<SupportMemberSegment>) {
-    let project = |coord: [f64; 3]| {
-        let v = [coord[0] - origin[0], coord[1] - origin[1]];
-        [v[0] * direction[0] + v[1] * direction[1], coord[2]]
-    };
-    let on_plane = |coord: [f64; 3]| {
-        let v = [coord[0] - origin[0], coord[1] - origin[1]];
-        (v[0] * direction[1] - v[1] * direction[0]).abs() <= crate::geom::MEMBER_AXIS_TOL_MM
-    };
-    let mut primaries = Vec::new();
-    for e in &model.elements {
+) -> impl Iterator<Item = (Vec<SupportMemberSegment>, Vec<SupportMemberSegment>)> {
+    use crate::region_gen::wall::{is_on_line, project, wall_planes, WallMembers};
+    let primary = WallMembers::new(model.elements.iter().filter_map(|e| {
         if !e.kind.is_primary_frame_support() || e.nodes.len() != 2 {
-            continue;
+            return None;
         }
-        let (Some(a), Some(b)) = (
-            model.node(e.nodes[0]).map(|n| n.coord),
-            model.node(e.nodes[1]).map(|n| n.coord),
-        ) else {
-            continue;
-        };
-        if !on_plane(a) || !on_plane(b) {
-            continue;
+        let a = model.node(e.nodes[0])?.coord;
+        let b = model.node(e.nodes[1])?.coord;
+        Some((SupportMemberId::Primary(e.id), a, b))
+    }));
+    let secondary = WallMembers::new(model.posts().chain(model.beams()).filter_map(|member| {
+        if !matches!(member.ends, SecondaryMemberEnds::Supported(_)) {
+            return None;
         }
-        primaries.push(SupportMemberSegment {
-            support: SupportMemberId::Primary(e.id),
-            axis_span: [0.0, 1.0],
-            start: project(a),
-            end: project(b),
-        });
-    }
-    let mut secondaries = Vec::new();
-    for sm in model.posts().chain(model.beams()) {
-        let id = sm.id;
-        if !matches!(sm.ends, SecondaryMemberEnds::Supported(_)) {
-            continue;
-        }
-        let Some((a, b)) = model.support_member_axis(SupportMemberId::Secondary(id)) else {
-            continue;
-        };
-        if !on_plane(a) || !on_plane(b) {
-            continue;
-        }
-        secondaries.push(SupportMemberSegment {
-            support: SupportMemberId::Secondary(id),
-            axis_span: [0.0, 1.0],
-            start: project(a),
-            end: project(b),
-        });
-    }
-    (primaries, secondaries)
+        let support = SupportMemberId::Secondary(member.id);
+        let (a, b) = model.support_member_axis(support)?;
+        Some((support, a, b))
+    }));
+    wall_planes(model)
+        .into_iter()
+        .map(move |(origin, direction)| {
+            let segments = |members: &WallMembers<SupportMemberId>| {
+                members
+                    .on_plane(|p| !is_on_line(origin, direction, p))
+                    .map(|&(support, a, b)| SupportMemberSegment {
+                        support,
+                        axis_span: [0.0, 1.0],
+                        start: project(origin, direction, a),
+                        end: project(origin, direction, b),
+                    })
+                    .collect()
+            };
+            (segments(&primary), segments(&secondary))
+        })
 }
 
 /// 同種の支持部材のうち、同一材軸上で重なる組を `out` へ積む。
@@ -1052,18 +1055,22 @@ fn push_same_kind_overlaps(
     segments: &[SupportMemberSegment],
     out: &mut Vec<SameKindSupportOverlap>,
 ) {
-    for (i, si) in segments.iter().enumerate() {
-        let Some((a0, a1)) = model.support_member_axis(si.support) else {
-            continue;
-        };
-        for sj in &segments[i + 1..] {
-            let Some((b0, b1)) = model.support_member_axis(sj.support) else {
-                continue;
-            };
+    if segments.len() < 2 {
+        return;
+    }
+    let axes: Vec<_> = segments
+        .iter()
+        .filter_map(|s| {
+            let (a, b) = model.support_member_axis(s.support)?;
+            Some((s.support, a, b))
+        })
+        .collect();
+    for (i, &(first, a0, a1)) in axes.iter().enumerate() {
+        for &(second, b0, b1) in &axes[i + 1..] {
             if let Some(midpoint) = collinear_overlap_midpoint(a0, a1, b0, b1) {
                 out.push(SameKindSupportOverlap {
-                    first: si.support,
-                    second: sj.support,
+                    first,
+                    second,
                     midpoint,
                 });
             }
@@ -1113,8 +1120,7 @@ impl Model {
             push_same_kind_overlaps(self, &girders, &mut overlaps);
             push_same_kind_overlaps(self, &beams, &mut overlaps);
         }
-        for (origin, direction) in crate::region_gen::wall::wall_planes(self) {
-            let (primaries, secondaries) = wall_support_segments_on_plane(self, origin, direction);
+        for (primaries, secondaries) in wall_support_segments_by_plane(self) {
             push_same_kind_overlaps(self, &primaries, &mut overlaps);
             push_same_kind_overlaps(self, &secondaries, &mut overlaps);
         }
@@ -1292,8 +1298,7 @@ impl Model {
     fn wall_assignment_candidates(&self) -> (Vec<Vec<SupportBoundary>>, usize) {
         let mut boundaries: Vec<Vec<SupportBoundary>> = Vec::new();
         let mut unclosed = 0usize;
-        for (origin, direction) in crate::region_gen::wall::wall_planes(self) {
-            let (primaries, secondaries) = wall_support_segments_on_plane(self, origin, direction);
+        for (primaries, secondaries) in wall_support_segments_by_plane(self) {
             let (mut plane_boundaries, plane_unclosed) =
                 scan_bounded_regions(primaries.iter().chain(secondaries.iter()));
             boundaries.append(&mut plane_boundaries);
@@ -1352,18 +1357,19 @@ impl Model {
 
     /// 支持境界・領域 ID・版割当の重複を検査する。幾何・親名は同一性判定に使わない。
     pub fn validate_assignment_region_identity(&self) -> Result<(), String> {
-        validate_identity(
+        index_by_boundary(
             self.floor_assignment_regions
                 .regions
                 .iter()
                 .map(|r| (r.id.0, r.boundary.as_slice(), r.assignment.plate())),
         )?;
-        validate_identity(
+        index_by_boundary(
             self.wall_assignment_regions
                 .regions
                 .iter()
                 .map(|r| (r.id.0, r.boundary.as_slice(), r.assignment.plate())),
-        )
+        )?;
+        Ok(())
     }
 
     /// 一般の再構築。衝突または孤立版が生じる場合は床・壁とも未更新にする。
@@ -1371,12 +1377,11 @@ impl Model {
         self.validate_assignment_region_identity()
             .map_err(|reason| format!("割当領域は未更新: {reason}"))?;
         let floors = self.floor_assignment_regions.clone();
-        let walls = self.wall_assignment_regions.clone();
-        let floor = self.rebuild_floor_assignment_regions();
-        let wall = self.rebuild_wall_assignment_regions();
-        if let Some(reason) = floor.rejection.or(wall.rejection) {
+        if let Some(reason) = self.rebuild_floor_assignment_regions().rejection {
+            return Err(reason);
+        }
+        if let Some(reason) = self.rebuild_wall_assignment_regions().rejection {
             self.floor_assignment_regions = floors;
-            self.wall_assignment_regions = walls;
             return Err(reason);
         }
         Ok(())
@@ -1385,60 +1390,52 @@ impl Model {
     /// 現在の割当から参照先を失った囲まれた版の入力を返す。版を変更しない。
     pub fn orphan_plate_loss(&self) -> PlateAssignmentLoss {
         PlateAssignmentLoss {
-            slabs: self
-                .slabs
-                .iter()
-                .filter(|s| self.slab_assignment_region(s.id).is_none())
-                .cloned()
-                .collect(),
-            wall_plates: self
-                .wall_plates
-                .iter()
-                .filter(|p| self.wall_plate_assignment_region(p.id).is_none())
-                .cloned()
-                .collect(),
+            slabs: orphan_plates(
+                &self.slabs,
+                |s| s.id,
+                self.floor_assignment_regions
+                    .regions
+                    .iter()
+                    .filter_map(|r| r.assignment.plate()),
+            ),
+            wall_plates: orphan_plates(
+                &self.wall_plates,
+                |p| p.id,
+                self.wall_assignment_regions
+                    .regions
+                    .iter()
+                    .filter_map(|r| r.assignment.plate()),
+            ),
         }
     }
 
     /// 編集候補で失う版の入力。消える割当領域と、除去する既存孤立版を含む。
     pub fn assignment_plate_loss(&self, candidate: &Model) -> PlateAssignmentLoss {
         let mut loss = PlateAssignmentLoss {
-            slabs: self
-                .floor_assignment_regions
-                .regions
-                .iter()
-                .filter(|r| {
-                    candidate
-                        .floor_assignment_regions
-                        .get(r.id)
-                        .and_then(|r| r.assignment.plate())
-                        .is_none()
-                })
-                .filter_map(|r| {
-                    r.assignment
-                        .plate()
-                        .and_then(|id| self.slabs.get(id.index()))
-                })
-                .cloned()
-                .collect(),
-            wall_plates: self
-                .wall_assignment_regions
-                .regions
-                .iter()
-                .filter(|r| {
-                    candidate
-                        .wall_assignment_regions
-                        .get(r.id)
-                        .and_then(|r| r.assignment.plate())
-                        .is_none()
-                })
-                .filter_map(|r| {
-                    r.assignment
-                        .plate()
-                        .and_then(|id| self.wall_plates.get(id.index()))
-                })
-                .cloned()
-                .collect(),
+            slabs: plates_lost_by_region(
+                &self.slabs,
+                self.floor_assignment_regions
+                    .regions
+                    .iter()
+                    .filter_map(|r| Some((r.id, r.assignment.plate()?.index()))),
+                candidate
+                    .floor_assignment_regions
+                    .regions
+                    .iter()
+                    .map(|r| (r.id, r.assignment.plate().is_some())),
+            ),
+            wall_plates: plates_lost_by_region(
+                &self.wall_plates,
+                self.wall_assignment_regions
+                    .regions
+                    .iter()
+                    .filter_map(|r| Some((r.id, r.assignment.plate()?.index()))),
+                candidate
+                    .wall_assignment_regions
+                    .regions
+                    .iter()
+                    .map(|r| (r.id, r.assignment.plate().is_some())),
+            ),
         };
         let existing_orphans = self.orphan_plate_loss();
         loss.slabs.extend(
@@ -1482,31 +1479,20 @@ impl Model {
         }
         let loss = self.orphan_plate_loss();
 
-        let floor_assigned: HashSet<SlabId> = self
-            .floor_assignment_regions
-            .regions
-            .iter()
-            .filter_map(|region| region.assignment.plate())
-            .collect();
-        let before_slabs = self.slabs.len();
-        self.retain_slabs(|slab| floor_assigned.contains(&slab.id));
-        let removed_slabs = before_slabs - self.slabs.len();
-
-        let wall_assigned: HashSet<WallPlateId> = self
-            .wall_assignment_regions
-            .regions
-            .iter()
-            .filter_map(|region| region.assignment.plate())
-            .collect();
-        let before_plates = self.wall_plates.len();
-        self.retain_wall_plates(|plate| wall_assigned.contains(&plate.id));
-        let removed_wall_plates = before_plates - self.wall_plates.len();
+        if !loss.slabs.is_empty() {
+            let removed: HashSet<_> = loss.slabs.iter().map(|slab| slab.id).collect();
+            self.retain_slabs(|slab| !removed.contains(&slab.id));
+        }
+        if !loss.wall_plates.is_empty() {
+            let removed: HashSet<_> = loss.wall_plates.iter().map(|plate| plate.id).collect();
+            self.retain_wall_plates(|plate| !removed.contains(&plate.id));
+        }
 
         PlateOrphanRebuildReport {
             floor,
             wall,
-            removed_slabs,
-            removed_wall_plates,
+            removed_slabs: loss.slabs.len(),
+            removed_wall_plates: loss.wall_plates.len(),
             loss,
         }
     }
@@ -1698,17 +1684,77 @@ mod tests {
     }
 
     #[test]
-    fn 床板割当領域は同じ境界のidと状態を維持する() {
-        let mut regions = FloorPlateAssignmentRegions::default();
-        let first = regions.rebuild(&square(), &[]);
-        assert_eq!(first.created_unset, 1);
-        regions.regions[0].assignment = PlateAssignment::NoPlate;
-        let id = regions.regions[0].id;
+    fn 床板割当領域が連続しても小梁の取付きは大梁の両側で距離の許容差を含む() {
+        let mut girders = vec![
+            segment(0, [0.0, 4096.0], [0.0, 0.0]),
+            segment(1, [2048.0, 0.0], [2048.0, 4096.0]),
+        ];
+        for i in 0..=64 {
+            let y_mm = f64::from(i) * 64.0;
+            girders.push(segment(i + 2, [0.0, y_mm], [2048.0, y_mm]));
+        }
+        for (gap_mm, expected) in [
+            (-1e-6_f64.next_up(), 64),
+            (-1e-6, 65),
+            (1e-6, 65),
+            (1e-6_f64.next_up(), 64),
+        ] {
+            let beam = SupportMemberSegment {
+                support: SupportMemberId::Secondary(SecondaryMemberId(0)),
+                axis_span: [0.0, 1.0],
+                start: [gap_mm, 32.0],
+                end: [2048.0, 32.0],
+            };
+            let mut regions = FloorPlateAssignmentRegions::default();
+            let report = regions.rebuild(&girders, &[beam]);
+            assert_eq!(
+                (report.created_unset, report.unclosed),
+                (expected, 0),
+                "{gap_mm}"
+            );
+        }
+    }
 
-        let second = regions.rebuild(&square(), &[]);
-        assert_eq!(second.preserved, 1);
-        assert_eq!(regions.regions[0].id, id);
-        assert_eq!(regions.regions[0].assignment, PlateAssignment::NoPlate);
+    #[test]
+    fn 壁版割当領域を分ける部材は両端とも構面から10mm以内に限る() {
+        for (start_mm, end_mm, expected) in [(10.0, 10.0, 2), (10.0, 10.01, 1), (10.01, 10.0, 1)] {
+            let mut model = wall_model();
+            for (id, y_mm, z_mm) in [(4, start_mm, 0.0), (5, end_mm, 3000.0)] {
+                model.nodes.push(crate::model::Node {
+                    id: NodeId(id),
+                    coord: [2000.0, y_mm, z_mm],
+                    ..model.nodes[0].clone()
+                });
+            }
+            model.elements.push(beam_element(4, 4, 5));
+            let report = model.rebuild_wall_assignment_regions();
+            assert_eq!(
+                report.created_unset, expected,
+                "{start_mm}, {end_mm}: {report:?}"
+            );
+            assert_eq!(report.unclosed, 0);
+        }
+    }
+
+    #[test]
+    fn 逆向きの柱が複数の構面に重なっても同じ組は一件だけ返す() {
+        let mut model = wall_model();
+        for (id, z_mm) in [(4, 0.0), (5, 3000.0)] {
+            let mut node = model.nodes[0].clone();
+            node.id = NodeId(id);
+            node.coord = [0.0, 4000.0, z_mm];
+            model.nodes.push(node);
+        }
+        model.elements.push(beam_element(4, 4, 5));
+        model.elements.push(beam_element(5, 3, 0));
+        assert_eq!(
+            model.same_kind_support_overlaps(),
+            [SameKindSupportOverlap {
+                first: SupportMemberId::Primary(ElemId(0)),
+                second: SupportMemberId::Primary(ElemId(5)),
+                midpoint: [0.0, 0.0, 1500.0],
+            }]
+        );
     }
 
     #[test]
@@ -1731,6 +1777,37 @@ mod tests {
             .regions
             .iter()
             .all(|region| { region.id != old_id && region.assignment == PlateAssignment::Unset }));
+    }
+
+    #[test]
+    fn 小梁の取付きは距離の許容差を含み材軸端の除外範囲を含まない() {
+        let girders = [
+            segment(0, [0.0, 0.0], [4096.0, 0.0]),
+            segment(1, [4096.0, 0.0], [4096.0, 2048.0]),
+            segment(2, [0.0, 2048.0], [4096.0, 2048.0]),
+            segment(3, [0.0, 0.0], [0.0, 2048.0]),
+        ];
+        // 4096 mm の大梁で材軸位置 1e-9 に当たるのは始端から 4.096e-6 mm。
+        for (x_mm, gap_mm, expected) in [
+            (2048.0, 1e-6, 2),
+            (2048.0, 1e-6_f64.next_up(), 1),
+            (4.096e-6, 0.0, 1),
+            (4.096e-6_f64.next_up(), 0.0, 2),
+        ] {
+            let beam = SupportMemberSegment {
+                support: SupportMemberId::Secondary(SecondaryMemberId(0)),
+                axis_span: [0.0, 1.0],
+                start: [x_mm, gap_mm],
+                end: [x_mm, 2048.0],
+            };
+            let mut regions = FloorPlateAssignmentRegions::default();
+            let report = regions.rebuild(&girders, &[beam]);
+            assert_eq!(
+                (report.created_unset, report.unclosed),
+                (expected, 0),
+                "{x_mm}, {gap_mm}"
+            );
+        }
     }
 
     #[test]
@@ -1795,7 +1872,7 @@ mod tests {
 
     #[test]
     fn 割当領域は存在しない版と版の重複割当を拒否する() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         let mut regions = FloorPlateAssignmentRegions::default();
         let beam = SupportMemberSegment {
             support: SupportMemberId::Secondary(SecondaryMemberId(0)),
@@ -1825,7 +1902,7 @@ mod tests {
 
     #[test]
     fn 自動生成した割当領域は支持部材の検証を通る() {
-        let mut floor = square_model_with_beam();
+        let mut floor = square_model_with_beam(4.0);
         floor.rebuild_floor_assignment_regions();
         assert_eq!(floor.validate(), Ok(()));
 
@@ -1836,7 +1913,7 @@ mod tests {
 
     #[test]
     fn 割当領域は3節点以上の支持部材を拒否する() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         model.rebuild_floor_assignment_regions();
         assert_eq!(model.validate(), Ok(()));
 
@@ -1868,7 +1945,7 @@ mod tests {
 
     #[test]
     fn 割当領域は存在しない支持部材を拒否する() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         model.rebuild_floor_assignment_regions();
         assert_eq!(model.floor_assignment_regions.validate(&model), Ok(()));
 
@@ -1885,7 +1962,7 @@ mod tests {
 
     #[test]
     fn 割当領域は種別の合わない支持部材を拒否する() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         model.rebuild_floor_assignment_regions();
         model.unassigned_posts.push(SecondaryMember {
             id: SecondaryMemberId(7),
@@ -1915,7 +1992,7 @@ mod tests {
 
     #[test]
     fn 割当領域は荷重伝達の無いdetached二次部材を支持部材にしない() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         model.unassigned_beams[0].ends =
             SecondaryMemberEnds::Detached([[2.0, 0.0, 0.0], [2.0, 4.0, 0.0]]);
         let mut regions = FloorPlateAssignmentRegions::default();
@@ -1935,46 +2012,9 @@ mod tests {
     /// `square_model_with_beam` と同じ構成を実寸の mm スケール（4000 mm 角）で作る。
     /// 重なりの許容差 [`crate::geom::MEMBER_AXIS_TOL_MM`]（10 mm）が効く座標系で
     /// 検出を確かめるため、テスト用の小さい座標系とは分ける。
-    fn mm_square_model_with_beam() -> Model {
-        let mut model = Model::default();
-        for (i, (x, y)) in [(0.0, 0.0), (4000.0, 0.0), (4000.0, 4000.0), (0.0, 4000.0)]
-            .into_iter()
-            .enumerate()
-        {
-            model.nodes.push(crate::model::Node {
-                id: NodeId(i as u32),
-                coord: [x, y, 0.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            });
-        }
-        for (i, (a, b)) in [(0u32, 1u32), (1, 2), (2, 3), (3, 0)]
-            .into_iter()
-            .enumerate()
-        {
-            model.elements.push(beam_element(i as u32, a, b));
-        }
-        model.unassigned_beams.push(member(
-            0,
-            SecondaryMemberEnds::Supported([
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(0)),
-                    position: 0.5,
-                },
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(2)),
-                    position: 0.5,
-                },
-            ]),
-        ));
-        model
-    }
-
     #[test]
     fn 同じ材軸に重なった同種の支持部材を検出する() {
-        let mut model = mm_square_model_with_beam();
+        let mut model = square_model_with_beam(4000.0);
         model.elements.push(beam_element(4, 0, 1));
         let overlaps = model.same_kind_support_overlaps();
         assert_eq!(overlaps.len(), 1, "{overlaps:?}");
@@ -2008,7 +2048,7 @@ mod tests {
 
     #[test]
     fn 同じ材軸に重なった同種の小梁を検出する() {
-        let mut model = mm_square_model_with_beam();
+        let mut model = square_model_with_beam(4000.0);
         model.unassigned_beams.push(member(
             1,
             SecondaryMemberEnds::Supported([
@@ -2036,7 +2076,7 @@ mod tests {
 
     #[test]
     fn 主架構と小梁が重なるときは主架構を支持部材に選ぶ() {
-        let mut model = mm_square_model_with_beam();
+        let mut model = square_model_with_beam(4000.0);
         model.unassigned_beams.push(member(
             1,
             SecondaryMemberEnds::Supported([
@@ -2105,24 +2145,9 @@ mod tests {
         }
     }
 
-    fn square_model_with_beam() -> Model {
+    fn square_model_with_beam(side_mm: f64) -> Model {
         let mut model = Model::default();
-        for (i, (x, y)) in [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]
-            .into_iter()
-            .enumerate()
-        {
-            model.nodes.push(crate::model::Node {
-                id: NodeId(i as u32),
-                coord: [x, y, 0.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            });
-        }
-        for (i, (a, b)) in [(0, 1), (1, 2), (2, 3), (3, 0)].into_iter().enumerate() {
-            model.elements.push(beam_element(i as u32, a, b));
-        }
+        add_rectangular_grid(&mut model, 0.0, 0.0, side_mm, 0.0, side_mm, 0);
         model.unassigned_beams.push(member(
             0,
             SecondaryMemberEnds::Supported([
@@ -2141,7 +2166,7 @@ mod tests {
 
     #[test]
     fn モデルは大梁と小梁から床板割当領域を作り直す() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         let first = model.rebuild_floor_assignment_regions();
         assert_eq!(first.created_unset, 2, "中央小梁で 2 面");
         let ids: Vec<_> = model
@@ -2173,25 +2198,7 @@ mod tests {
     #[test]
     fn 境界節点から囲まれた床板を割当領域へ追加する() {
         let mut model = Model::default();
-        for (i, (x, y)) in [(0.0, 0.0), (4000.0, 0.0), (4000.0, 4000.0), (0.0, 4000.0)]
-            .into_iter()
-            .enumerate()
-        {
-            model.nodes.push(crate::model::Node {
-                id: NodeId(i as u32),
-                coord: [x, y, 0.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            });
-        }
-        for (i, (a, b)) in [(0u32, 1u32), (1, 2), (2, 3), (3, 0)]
-            .into_iter()
-            .enumerate()
-        {
-            model.elements.push(beam_element(i as u32, a, b));
-        }
+        add_rectangular_grid(&mut model, 0.0, 0.0, 4000.0, 0.0, 4000.0, 0);
         let slab_id = model.add_enclosed_slab_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
             crate::model::SlabPlate::default(),
@@ -2209,7 +2216,7 @@ mod tests {
 
     #[test]
     fn 支持部材境界を座標へ解決する() {
-        let model = square_model_with_beam();
+        let model = square_model_with_beam(4.0);
         let axis = model
             .support_member_axis(SupportMemberId::Secondary(SecondaryMemberId(0)))
             .expect("小梁の材軸");
@@ -2228,7 +2235,7 @@ mod tests {
 
     #[test]
     fn 床板から割当領域を逆引きし境界座標を解決する() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         model.rebuild_floor_assignment_regions();
         let region_id = model.floor_assignment_regions.regions[0].id;
         model.floor_assignment_regions.regions[0].assignment = PlateAssignment::Plate(SlabId(0));
@@ -2253,7 +2260,7 @@ mod tests {
 
     #[test]
     fn 未設定の割当領域だけを警告する() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         model.rebuild_floor_assignment_regions();
         model.rebuild_wall_assignment_regions();
         let (floors, walls) = model.unset_plate_assignment_regions();
@@ -2275,7 +2282,7 @@ mod tests {
 
     #[test]
     fn 二次部材idは既存idと衝突しないよう払い出す() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         assert_eq!(model.alloc_secondary_member_id(), SecondaryMemberId(1));
         assert_eq!(model.alloc_secondary_member_id(), SecondaryMemberId(2));
         model.next_secondary_member_id = 10;
@@ -2285,7 +2292,7 @@ mod tests {
 
     #[test]
     fn 取付き位置表現の二次部材を検証する() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         let sm = SecondaryMember {
             id: SecondaryMemberId(100),
             kind: SecondaryMemberKind::Beam,
@@ -2319,7 +2326,7 @@ mod tests {
 
     #[test]
     fn 取付き位置表現から材軸と材軸長を解決する() {
-        let mut model = square_model_with_beam();
+        let mut model = square_model_with_beam(4.0);
         let sm = SecondaryMember {
             id: SecondaryMemberId(100),
             kind: SecondaryMemberKind::Beam,
@@ -2495,16 +2502,24 @@ mod tests {
     #[test]
     fn 除去した領域のidを再利用しない() {
         let mut regions = FloorPlateAssignmentRegions::default();
-        let first = regions.rebuild(&square(), &[]);
+        let boundary = square();
+        let first = regions.rebuild(&boundary, &[]);
         assert_eq!(first.created_unset, 1);
         let old_id = regions.regions[0].id;
+        regions.regions[0].assignment = PlateAssignment::NoPlate;
+
+        let unchanged = regions.rebuild(&boundary, &[]);
+        assert_eq!(unchanged.preserved, 1);
+        assert_eq!(regions.regions[0].id, old_id);
+        assert_eq!(regions.regions[0].assignment, PlateAssignment::NoPlate);
 
         let removed = regions.rebuild(&[], &[]);
         assert_eq!(removed.regions, 0);
         assert_eq!(removed.removed, 1);
 
-        let recreated = regions.rebuild(&square(), &[]);
+        let recreated = regions.rebuild(&boundary, &[]);
         assert_eq!(recreated.created_unset, 1);
+        assert!(regions.regions[0].assignment.is_unset());
         assert_ne!(
             regions.regions[0].id, old_id,
             "除去後に旧 ID を再利用しない"

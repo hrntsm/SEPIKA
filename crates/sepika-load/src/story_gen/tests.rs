@@ -250,22 +250,6 @@ fn 剛床の分割で所属節点ごとに重量を集計し指定値の過不�
 }
 
 #[test]
-fn test_regeneration_preserves_default_and_renamed_story_names() {
-    let model = two_story_model();
-    assert_eq!(model.stories.len(), 3);
-    let gen = generate_stories(&model, Some(LoadCaseId(0))).unwrap();
-    let names: Vec<&str> = gen.stories.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, vec!["1F", "2F", "3F"]);
-
-    let mut named = model.clone();
-    named.stories = gen.stories.clone();
-    named.stories[1].name = "2FL".into();
-    let regen = generate_stories(&named, Some(LoadCaseId(0))).unwrap();
-    let names: Vec<&str> = regen.stories.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, vec!["1F", "2FL", "3F"]);
-}
-
-#[test]
 fn test_two_story_frame_includes_base_and_both_floor_levels() {
     let model = two_story_model();
     let gen = generate_stories(&model, Some(LoadCaseId(0))).unwrap();
@@ -4506,6 +4490,8 @@ fn test_regeneration_keeps_user_defined_story_fields() {
     use sepika_core::model::{StandardFloorLoad, StoryLevelKind};
     let mut model = two_story_model();
     let gen = generate_stories(&model, Some(LoadCaseId(0))).unwrap();
+    let names: Vec<_> = gen.stories.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["1F", "2F", "3F"]);
     model.stories = gen.stories;
     model.stories[0].name = "1FL".into();
     model.stories[0].weight_override = Some(12345.0);
@@ -4526,14 +4512,14 @@ fn test_regeneration_keeps_user_defined_story_fields() {
     let fresh = generate_stories(&model, Some(LoadCaseId(0)))
         .unwrap()
         .stories;
-    assert_eq!(fresh[0].name, "1FL", "階名を引き継ぐ");
+    let names: Vec<_> = fresh.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["1FL", "PH", "3F"]);
     assert_eq!(fresh[0].weight_override, Some(12345.0));
     assert_eq!(
         fresh[0].seismic_weight,
         Some(12345.0),
         "手入力の重量が算定値へ優先する"
     );
-    assert_eq!(fresh[1].name, "PH");
     assert_eq!(
         fresh[1].level_kind,
         StoryLevelKind::Penthouse { k: 0.7 },
@@ -4854,6 +4840,11 @@ fn sl_assignment_and_diaphragms_preserve_explicit_input_and_exclude_off_plane_no
     let generated = generate_stories_with_opts(&model, &[], false, MassMethod::LumpedOnly).unwrap();
     assert_eq!(generated.stories.len(), 2);
     assert_eq!(generated.stories[0].fl_mm(), Some(3500.0));
+    assert_eq!(
+        generated.stories[0].node_ids,
+        [NodeId(0), NodeId(1), NodeId(4)]
+    );
+    assert_eq!(generated.stories[1].node_ids, [NodeId(2), NodeId(3)]);
     assert_eq!(generated.node_story[4], Some(StoryId(0)));
     assert!(generated.constraints.contains(&manual));
     assert!(generated.constraints.iter().all(|c| match c {

@@ -22,7 +22,6 @@
 //! `proj` が `None` を返す節点を含む閉路は捨てる。
 
 use crate::ids::{ElemId, NodeId};
-use std::collections::{HashMap, HashSet};
 
 pub mod floor;
 pub mod wall;
@@ -61,49 +60,33 @@ pub(crate) fn scan_faces<P, T: Copy>(edges: &[Edge<T>], proj: P) -> (Vec<Face<T>
 where
     P: Fn(NodeId) -> Option<[f64; 2]>,
 {
-    let mut half: HashMap<(NodeId, NodeId), T> = HashMap::new();
-    for e in edges {
-        if e.a == e.b {
-            continue;
+    let mut half = Vec::with_capacity(edges.len() * 2);
+    for &Edge { a, b, elem } in edges {
+        if a != b {
+            half.push(Edge { a, b, elem });
+            half.push(Edge { a: b, b: a, elem });
         }
-        half.entry((e.a, e.b)).or_insert(e.elem);
-        half.entry((e.b, e.a)).or_insert(e.elem);
     }
+    let key = |i: usize| (half[i].a, half[i].b);
+    let mut starts: Vec<_> = (0..half.len()).collect();
+    // 同じ節点対の往復には、重複除去後も入力の先頭にある同一の部材が必要。
+    starts.sort_by_key(|&i| key(i));
+    starts.dedup_by_key(|i| key(*i));
+    let mut successor = half_edge_successors(&half, &starts, &proj);
 
-    let mut around: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
-    for &(from, to) in half.keys() {
-        around.entry(from).or_default().push(to);
-    }
-    for (from, list) in around.iter_mut() {
-        let Some(origin) = proj(*from) else {
-            continue;
-        };
-        list.sort_by(|x, y| angle_at(&proj, origin, *x).total_cmp(&angle_at(&proj, origin, *y)));
-    }
-
-    let mut visited: HashSet<(NodeId, NodeId)> = HashSet::new();
     let mut faces = Vec::new();
     let mut unclosed = 0;
-    let mut starts: Vec<(NodeId, NodeId)> = half.keys().copied().collect();
-    starts.sort_by_key(|(a, b)| (a.0, b.0));
-
     for start in starts {
-        if visited.contains(&start) {
+        if successor[start].is_none() {
             continue;
         }
         let mut boundary = Vec::new();
         let mut face_edges = Vec::new();
         let mut cur = start;
         let mut closed = false;
-        for _ in 0..=half.len() {
-            if !visited.insert(cur) {
-                break;
-            }
-            boundary.push(cur.0);
-            face_edges.push(half[&cur]);
-            let Some(next) = next_half_edge(&around, cur) else {
-                break;
-            };
+        while let Some(next) = successor[cur].take() {
+            boundary.push(half[cur].a);
+            face_edges.push(half[cur].elem);
             cur = next;
             if cur == start {
                 closed = true;
@@ -142,14 +125,28 @@ where
     }
 }
 
-/// 半辺 `u→v` の次の半辺。`v` のまわりで `v→u` の 1 つ手前（時計回りに次）を選ぶと、
-/// 内部を左に見て一周する閉路になる。
-fn next_half_edge(
-    around: &HashMap<NodeId, Vec<NodeId>>,
-    (u, v): (NodeId, NodeId),
-) -> Option<(NodeId, NodeId)> {
-    let list = around.get(&v)?;
-    let pos = list.iter().position(|&w| w == u)?;
-    let prev = if pos == 0 { list.len() - 1 } else { pos - 1 };
-    Some((v, list[prev]))
+/// 節点対の辞書順に並ぶ半辺を始点ごとにまとめ、各入辺から時計回りで次に進む出辺を返す。
+fn half_edge_successors<T>(
+    half: &[Edge<T>],
+    starts: &[usize],
+    proj: &impl Fn(NodeId) -> Option<[f64; 2]>,
+) -> Vec<Option<usize>> {
+    let mut successor = vec![None; half.len()];
+    let mut by_angle = Vec::new();
+    for outgoing in starts.chunk_by(|&i, &j| half[i].a == half[j].a) {
+        by_angle.clear();
+        by_angle.extend_from_slice(outgoing);
+        if let Some(origin) = proj(half[outgoing[0]].a) {
+            let angle = |i: usize| angle_at(proj, origin, half[i].b);
+            by_angle.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)));
+        }
+        let mut previous = *by_angle.last().expect("出辺が一つ以上ある節点");
+        for &i in &by_angle {
+            // 元の配列では部材ごとに往復を続けて格納するため、最下位ビットだけが異なる。
+            let reverse = i ^ 1;
+            successor[reverse] = Some(previous);
+            previous = i;
+        }
+    }
+    successor
 }

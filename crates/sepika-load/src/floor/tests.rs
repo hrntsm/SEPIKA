@@ -393,36 +393,45 @@ fn floor_boundary_with_unknown_or_column_use_keeps_plate_but_cannot_distribute()
 
 #[test]
 fn test_slab_conservation_square_triangle() {
-    // 1辺 a=4000, w=0.005 → 総和 = w·a² = 80000 N（厳密）
-    let w = 0.005_f64;
-    let a = 4000.0_f64;
-    let (model, slab) = make_square_slab_model(a, DistributionMethod::TriTrapezoid, w);
+    let (model, slab) = make_square_slab_model(4000., DistributionMethod::TriTrapezoid, 0.005);
     let loads = distribute_slab_w(&model, &slab, slab.plate.finish_intensity()).unwrap();
-    let expected = w * a * a;
-    assert!(
-        (total_load(&loads) - expected).abs() < 1e-6,
-        "総和={} expected={}",
-        total_load(&loads),
-        expected
-    );
-    // 各大梁ピーク強度 w0 = w·a/2 = 10, FEM = 5·w0·a²/96
-    for l in &loads {
-        if let LoadShape::Triangle { w0 } = l.shape {
-            assert!((w0 - 10.0).abs() < 1e-9, "w0={}", w0);
-            let fem = 5.0 * w0 * a * a / 96.0;
-            assert!((l.cmq.c_i - fem).abs() < 1e-3, "FEM={}", l.cmq.c_i);
-        }
+    assert_eq!(loads.len(), 4);
+    assert!((total_load(&loads) - 80_000.).abs() < 1e-6);
+    for load in loads {
+        let LoadShape::Triangle { w0 } = load.shape else {
+            panic!("正方形の各辺は三角形分布");
+        };
+        assert!((w0 - 10.).abs() < 1e-9);
+        // 固定端モーメントは対称三角形荷重の 5w₀L²/96 [N mm]。
+        assert!((load.cmq.c_i - 8_333_333.333_333_333).abs() < 1e-3);
     }
 }
 
 #[test]
-fn 一方向正方形で方向未指定なら四辺への二重載荷を防ぐ() {
-    let (m, s) = make_square_slab_model(4000., DistributionMethod::OneWay, 0.005);
-    assert!(matches!(
-        distribute_slab_w(&m, &s, 0.005),
-        Err(FloorDistributionError::ShortDirectionOnSquare { .. })
-    ));
-    assert!(validate_one_way_directions(&m).is_err());
+fn 一方向正方形は方向未指定と短辺指定を荷重ゼロでも拒否する() {
+    for (direction, intensity) in [
+        (None, 0.005),
+        (None, 0.0),
+        (Some(OneWayDir::Short), 0.004),
+        (Some(OneWayDir::Short), 0.0),
+    ] {
+        let (mut model, mut slab) =
+            make_square_slab_model(4000., DistributionMethod::OneWay, intensity);
+        slab.plate.one_way = direction;
+        model.slabs[slab.id.index()].plate.one_way = direction;
+        let expected = FloorDistributionError::ShortDirectionOnSquare { slab_id: slab.id };
+        let err = validate_one_way_directions(&model).unwrap_err();
+        assert_eq!(err, expected);
+        assert!(err.to_string().contains("X または Y"));
+        assert_eq!(
+            distribute_slab_w(&model, &slab, intensity).unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            distribute_slab(&model, &model.slabs[0]).unwrap_err(),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -536,24 +545,6 @@ fn test_one_way_short_direction_rejects_skewed_parallelogram() {
         assert_eq!(
             super::distribute_slab_w(&model, &slab, load).unwrap_err(),
             FloorDistributionError::ShortDirectionRequiresRectangle { slab_id: slab.id }
-        );
-    }
-}
-
-#[test]
-fn test_one_way_short_direction_rejects_square() {
-    use sepika_core::model::OneWayDir;
-    for intensity in [0.0, 0.004] {
-        let (mut model, slab) =
-            make_square_slab_model(4000.0, DistributionMethod::OneWay, intensity);
-        model.slabs[slab.id.index()].plate.one_way = Some(OneWayDir::Short);
-        let err = super::validate_one_way_directions(&model).unwrap_err();
-        assert!(err.to_string().contains("X または Y"));
-        let slab = &model.slabs[slab.id.index()];
-        assert!(super::distribute_slab(&model, slab).is_err());
-        assert_eq!(
-            super::distribute_slab_w(&model, slab, intensity).unwrap_err(),
-            FloorDistributionError::ShortDirectionOnSquare { slab_id: slab.id }
         );
     }
 }
@@ -737,12 +728,31 @@ fn test_distribute_region_conserves_total_over_multiple_slabs() {
     region.slab_ids = vec![first, second];
 
     let loads = super::distribute_region(&model, &region, |_| 1.0e-3).unwrap();
-    let total: f64 = loads.iter().map(|bl| bl.cmq.q_i + bl.cmq.q_j).sum();
-    let expected = 1.0e-3 * 6000.0 * 5000.0;
-    assert!(
-        (total - expected).abs() / expected < 1e-9,
-        "total={total} expected={expected}"
-    );
+    assert!((total_load(&loads) - 30_000.).abs() < 3e-5);
+
+    model.floor_assignment_regions.regions.reverse();
+    let (secondary, primary) =
+        secondary_beam_distribution_split(&model, |s| if s.id == first { 0.001 } else { 0.002 })
+            .unwrap();
+    assert!(secondary.is_empty());
+    assert!((total_load(&primary) - 45_000.).abs() < 1e-6);
+    let reaction_n = |id| {
+        primary
+            .iter()
+            .filter(|load| load.elem.0 == id)
+            .map(|load| load.cmq.q_i + load.cmq.q_j)
+            .sum::<f64>()
+    };
+    // 外周長辺の負担面積はそれぞれ 5.9375 m²。
+    assert!((reaction_n(0) - 5937.5).abs() < 1e-6);
+    assert!((reaction_n(3) - 11875.).abs() < 1e-6);
+
+    model.floor_assignment_regions.regions[0].assignment =
+        sepika_core::model::PlateAssignment::Plate(first);
+    assert!(matches!(
+        secondary_beam_distribution_split(&model, |_| 0.),
+        Err(FloorDistributionError::InvalidBoundary(reason)) if reason.contains("重複")
+    ));
 }
 
 fn push_test_girder(model: &mut Model, section: sepika_core::ids::SectionId, ends: [u32; 2]) {

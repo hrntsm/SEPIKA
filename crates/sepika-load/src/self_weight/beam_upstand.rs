@@ -4,6 +4,8 @@ use sepika_core::model::{
 };
 use sepika_core::units::to_internal::mass_to_weight_n;
 
+use super::BeamWeightIndex;
+
 /// 梁の嵩上げ一区間。位置・幅は mm、体積は mm³、重量は N、物理質量は t。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BeamUpstandSegment {
@@ -37,19 +39,26 @@ struct Candidate {
 
 /// 主架構と小梁の嵩上げ区間を列挙する。
 pub fn all_beam_upstand_segments(model: &Model) -> Result<Vec<BeamUpstandSegment>, String> {
+    all_indexed_upstands(&BeamWeightIndex::new(model))
+}
+
+pub(super) fn all_indexed_upstands(
+    weights: &BeamWeightIndex<'_>,
+) -> Result<Vec<BeamUpstandSegment>, String> {
+    let model = weights.model;
     let mut segments = Vec::new();
     for element in model
         .elements
         .iter()
         .filter(|e| e.kind.is_weight_frame() && !model.uses_damper_total_weight(e))
     {
-        segments.extend(beam_upstand_segments(
-            model,
+        segments.extend(indexed_upstand_segments(
+            weights,
             SupportMemberId::Primary(element.id),
         )?);
     }
     for sm in model.beams() {
-        let upstand = beam_upstand_segments(model, SupportMemberId::Secondary(sm.id))?;
+        let upstand = indexed_upstand_segments(weights, SupportMemberId::Secondary(sm.id))?;
         if upstand.iter().any(|segment| segment.volume_mm3 > 0.0) {
             model.validate_secondary_primary_overlap(sm)?;
         }
@@ -63,6 +72,14 @@ pub fn beam_upstand_segments(
     model: &Model,
     member: SupportMemberId,
 ) -> Result<Vec<BeamUpstandSegment>, String> {
+    indexed_upstand_segments(&BeamWeightIndex::new(model), member)
+}
+
+pub(crate) fn indexed_upstand_segments(
+    weights: &BeamWeightIndex<'_>,
+    member: SupportMemberId,
+) -> Result<Vec<BeamUpstandSegment>, String> {
+    let model = weights.model;
     let fail = |reason: &str| format!("梁 {member:?} の床板嵩上げ: {reason}");
     let interval = match member {
         SupportMemberId::Primary(id) => {
@@ -77,7 +94,7 @@ pub fn beam_upstand_segments(
                 .element_material(e)
                 .ok_or_else(|| fail("梁材料がありません"))?;
             if mat.category == sepika_core::model::MaterialCategory::Concrete && mat.fc.is_some() {
-                sepika_core::face_distance::girder_self_weight_interval(model, e)?
+                weights.girder_interval_mm(e)?
             } else {
                 [0.0, model.member_length(e)]
             }
@@ -92,14 +109,7 @@ pub fn beam_upstand_segments(
             sepika_core::face_distance::secondary_self_weight_interval(model, sm)?
         }
     };
-    let mut relevant = Vec::new();
-    for region in &model.floor_assignment_regions.regions {
-        for edge in &region.boundary {
-            if edge.support == member {
-                relevant.push((region, *edge));
-            }
-        }
-    }
+    let relevant = weights.contacts(member);
     if relevant
         .iter()
         .all(|(r, _)| r.assignment == PlateAssignment::NoPlate)
@@ -126,7 +136,7 @@ pub fn beam_upstand_segments(
             .map(|s| s / scale)
             .filter(|s| *s > interval[0] && *s < interval[1]),
     );
-    for (region, edge) in relevant {
+    for &(region, edge) in relevant {
         if !edge
             .span
             .iter()
@@ -156,7 +166,7 @@ pub fn beam_upstand_segments(
         let slab = model
             .slab(id)
             .ok_or_else(|| fail(&format!("床板 {} の参照先がありません", id.0)))?;
-        let placement = model.resolved_slab_placement(id).map_err(|e| fail(&e))?;
+        let placement = weights.placement(id).map_err(|e| fail(&e))?;
         let mat = model
             .slab_plate_material(slab)
             .ok_or_else(|| fail(&format!("床板 {} の材料を解決できません", id.0)))?;

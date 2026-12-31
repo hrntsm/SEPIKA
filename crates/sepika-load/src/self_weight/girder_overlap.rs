@@ -7,6 +7,8 @@ use sepika_core::model::{
 };
 use sepika_core::section_shape::SectionShape;
 
+use super::BeamWeightIndex;
+
 /// 矩形RC大梁の自重内訳 `[N]`。仕上げ・付加重量・嵩上げは含まない。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GirderSelfWeightBreakdown {
@@ -20,6 +22,14 @@ pub fn girder_self_weight_breakdown(
     model: &Model,
     elem: &ElementData,
 ) -> Result<Option<GirderSelfWeightBreakdown>, String> {
+    indexed_girder_weight(&BeamWeightIndex::new(model), elem)
+}
+
+pub(crate) fn indexed_girder_weight(
+    weights: &BeamWeightIndex<'_>,
+    elem: &ElementData,
+) -> Result<Option<GirderSelfWeightBreakdown>, String> {
+    let model = weights.model;
     if !elem.kind.is_weight_frame() {
         return Ok(None);
     }
@@ -48,8 +58,8 @@ pub fn girder_self_weight_breakdown(
     mat.validate_design_self_weight(&format!("大梁 {}", elem.id.0), "床板重複控除")?;
     let beam = model.calculation_beam_placement(SupportMemberId::Primary(elem.id))?;
     let len = sepika_core::geom::vec3::dist(beam.actual_ends[0], beam.actual_ends[1]);
-    let interval = sepika_core::face_distance::girder_self_weight_interval(model, elem)?;
-    let overlap_volume_mm3 = overlaps(model, &beam, b, d, len, interval)?
+    let interval = weights.girder_interval_mm(elem)?;
+    let overlap_volume_mm3 = overlaps(weights, &beam, b, d, len, interval)?
         .iter()
         .map(|part| (part.area[0] + part.area[1]) * 0.5 * (part.range[1] - part.range[0]))
         .sum::<f64>();
@@ -89,13 +99,14 @@ struct Overlap {
 }
 
 fn overlaps(
-    model: &Model,
+    weights: &BeamWeightIndex<'_>,
     beam: &BeamPlacement,
     b: f64,
     d: f64,
     len: f64,
     interval: [f64; 2],
 ) -> Result<Vec<Overlap>, String> {
+    let model = weights.model;
     let fail = |reason: &str| match beam.member {
         SupportMemberId::Primary(id) => format!("大梁 {} の床板重複控除: {reason}", id.0),
         SupportMemberId::Secondary(id) => format!("小梁 {} の床板重複控除: {reason}", id.0),
@@ -105,15 +116,7 @@ fn overlaps(
         return Err(fail("水平投影材軸を解決できません"));
     }
     let mut sides: [HashMap<SlabId, Vec<[f64; 2]>>; 2] = Default::default();
-    for region in &model.floor_assignment_regions.regions {
-        let edges: Vec<_> = region
-            .boundary
-            .iter()
-            .filter(|e| e.support == beam.member)
-            .collect();
-        if edges.is_empty() {
-            continue;
-        }
+    for &(region, edge) in weights.contacts(beam.member) {
         let id = match region.assignment {
             PlateAssignment::NoPlate => continue,
             PlateAssignment::Unset => {
@@ -124,7 +127,7 @@ fn overlaps(
         let slab = model
             .slab(id)
             .ok_or_else(|| fail(&format!("床板 {} の参照先がありません", id.0)))?;
-        let placement = model.resolved_slab_placement(id)?;
+        let placement = weights.placement(id)?;
         if placement.support_boundary != region.boundary {
             return Err(fail(&format!("床板 {} の割当境界が矛盾しています", id.0)));
         }
@@ -143,26 +146,24 @@ fn overlaps(
         if model.slab_plate_material(slab).is_none() {
             return Err(fail(&format!("床板 {} の材料を解決できません", id.0)));
         }
-        for edge in edges {
-            if !edge
-                .span
-                .iter()
-                .all(|t| t.is_finite() && (0.0..=1.0).contains(t))
-                || edge.span[0] == edge.span[1]
-            {
-                return Err(fail(&format!("床板 {} の支持区間が不正です", id.0)));
-            }
-            let lo = edge.span[0].min(edge.span[1]) * len;
-            let hi = edge.span[0].max(edge.span[1]) * len;
-            if hi <= interval[0] || lo >= interval[1] {
-                continue;
-            }
-            let side = usize::from((edge.span[1] - edge.span[0]) * winding < 0.0);
-            sides[side]
-                .entry(id)
-                .or_default()
-                .push([lo.max(interval[0]), hi.min(interval[1])]);
+        if !edge
+            .span
+            .iter()
+            .all(|t| t.is_finite() && (0.0..=1.0).contains(t))
+            || edge.span[0] == edge.span[1]
+        {
+            return Err(fail(&format!("床板 {} の支持区間が不正です", id.0)));
         }
+        let lo = edge.span[0].min(edge.span[1]) * len;
+        let hi = edge.span[0].max(edge.span[1]) * len;
+        if hi <= interval[0] || lo >= interval[1] {
+            continue;
+        }
+        let side = usize::from((edge.span[1] - edge.span[0]) * winding < 0.0);
+        sides[side]
+            .entry(id)
+            .or_default()
+            .push([lo.max(interval[0]), hi.min(interval[1])]);
     }
     let mut cuts = interval.to_vec();
     for side in &mut sides {
@@ -209,7 +210,7 @@ fn overlaps(
         }
         let occupied = active.iter().flatten().count();
         for id in active.into_iter().flatten() {
-            let slab = model.resolved_slab_placement(id)?;
+            let slab = weights.placement(id)?;
             let bounds = [slab.bottom_z_mm, slab.top_z_mm];
             if tilted {
                 if !disjoint_vertical_bounds(beam, bounds)? {
@@ -232,11 +233,12 @@ fn overlaps(
 }
 
 pub(crate) fn secondary_design_loads(
-    model: &Model,
+    weights: &BeamWeightIndex<'_>,
     sm: &SecondaryMember,
     interval: [f64; 2],
     gross: f64,
 ) -> Result<Vec<MemberLoadKind>, String> {
+    let model = weights.model;
     let [a, b] = interval;
     let uniform = || {
         vec![MemberLoadKind::Distributed {
@@ -253,13 +255,7 @@ pub(crate) fn secondary_design_loads(
         return Ok(uniform());
     };
     let member = SupportMemberId::Secondary(sm.id);
-    if sm.kind != SecondaryMemberKind::Beam
-        || !model
-            .floor_assignment_regions
-            .regions
-            .iter()
-            .any(|r| r.boundary.iter().any(|e| e.support == member))
-    {
+    if sm.kind != SecondaryMemberKind::Beam || weights.contacts(member).is_empty() {
         return Ok(uniform());
     }
     let material = model
@@ -268,7 +264,7 @@ pub(crate) fn secondary_design_loads(
         .ok_or_else(|| format!("小梁 {} のRC材料が未解決です", sm.id.0))?;
     let (beam, scale) = model.slab_contact_placement(member)?;
     let len = sepika_core::geom::vec3::dist(beam.actual_ends[0], beam.actual_ends[1]);
-    let mut parts = overlaps(model, &beam, width, d, len, interval.map(|x| x * scale))?;
+    let mut parts = overlaps(weights, &beam, width, d, len, interval.map(|x| x * scale))?;
     for part in &mut parts {
         part.range = part.range.map(|x| (x / scale).clamp(a, b));
         part.area = part.area.map(|v| v * scale);

@@ -43,14 +43,29 @@ impl NodeAdjacency {
     }
 
     fn build_matching(model: &Model, accepts: impl Fn(ElementKind) -> bool) -> Self {
+        Self::from_nodes(model.elements.iter().enumerate().filter_map(|(i, e)| {
+            let nodes = e.nodes.get(..2)?;
+            accepts(e.kind).then_some((i, nodes))
+        }))
+    }
+
+    /// 自重用の柱梁を要素順に収める。接続先の検査があるため、不正な節点数でも全接続を残す。
+    pub fn self_weight(model: &Model) -> Self {
+        Self::from_nodes(
+            model
+                .elements
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| e.kind.is_weight_frame().then_some((i, e.nodes.as_slice()))),
+        )
+    }
+
+    fn from_nodes<'a>(elements: impl Iterator<Item = (usize, &'a [NodeId])>) -> Self {
         let mut by_node: HashMap<usize, Vec<usize>> = HashMap::new();
-        for (ei, e) in model.elements.iter().enumerate() {
-            if !accepts(e.kind) || e.nodes.len() < 2 {
-                continue;
-            }
-            for n in e.nodes.iter().take(2) {
+        for (ei, nodes) in elements {
+            for n in nodes {
                 let list = by_node.entry(n.index()).or_default();
-                if !list.contains(&ei) {
+                if list.last() != Some(&ei) {
                     list.push(ei);
                 }
             }
@@ -128,8 +143,9 @@ mod tests {
     }
 
     #[test]
-    fn test_collects_line_members_only() {
-        let m = model();
+    fn 線材の添字と部材を接続先ごとに入力順で返す() {
+        let mut m = model();
+        m.elements[0].id = ElemId(8);
         let adj = NodeAdjacency::build(&m);
         assert_eq!(adj.indices_at(NodeId(0)), &[0]);
         assert_eq!(adj.indices_at(NodeId(1)), &[0, 1], "共有節点は 2 本");
@@ -138,21 +154,22 @@ mod tests {
             adj.indices_at(NodeId(3)).is_empty(),
             "壁・単節点要素は入らない"
         );
-    }
-
-    #[test]
-    fn test_unknown_node_is_empty() {
-        let m = model();
-        let adj = NodeAdjacency::build(&m);
+        let ids: Vec<_> = adj.elements_at(&m, NodeId(1)).map(|e| e.id).collect();
+        assert_eq!(ids, [ElemId(8), ElemId(1)]);
         assert!(adj.indices_at(NodeId(99)).is_empty());
         assert_eq!(adj.elements_at(&m, NodeId(99)).count(), 0);
     }
 
     #[test]
-    fn test_elements_at_resolves_references() {
-        let m = model();
-        let adj = NodeAdjacency::build(&m);
-        let ids: Vec<_> = adj.elements_at(&m, NodeId(1)).map(|e| e.id).collect();
-        assert_eq!(ids, vec![ElemId(0), ElemId(1)]);
+    fn 自重用は単節点や中間節点を含め同じ部材を一度だけ拾う() {
+        let mut m = model();
+        m.elements.push(elem(4, ElementKind::Beam, &[1, 2, 3, 1]));
+        m.elements.push(elem(5, ElementKind::Brace, &[1, 3]));
+        let adj = NodeAdjacency::self_weight(&m);
+        assert_eq!(adj.indices_at(NodeId(1)), [0, 1, 4]);
+        assert_eq!(adj.indices_at(NodeId(3)), [3, 4]);
+        assert!(NodeAdjacency::primary_frame(&m)
+            .indices_at(NodeId(3))
+            .is_empty());
     }
 }

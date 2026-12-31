@@ -409,26 +409,36 @@ impl Model {
     /// 階依存の生成に必要な入力・SL 所属区間・利用者剛床を検査する。
     /// 重量・材料・荷重の完成度とは独立し、既存の座標・拘束は変更しない。
     pub fn validate_story_structure_inputs(&self) -> Result<(), String> {
+        self.checked_story_nodes().map(drop)
+    }
+
+    /// 階の入力と利用者剛床を検査し、各階の所属節点をモデル順に返す。
+    /// 自動生成した代表節点と所属階のない非構造節点は含めない。
+    pub fn checked_story_nodes(&self) -> Result<Vec<Vec<NodeId>>, String> {
         let errors = self.story_level_diagnostics();
         if !errors.is_empty() {
             return Err(errors.join("; "));
         }
-        if self.base_elevation() > self.stories[0].sl_mm().unwrap() {
+        let base_mm = self.base_elevation();
+        if base_mm > self.stories[0].sl_mm().unwrap() {
             return Err(format!(
                 "階 {}: SL が構造最下端より低く、所属区間が成立しません",
                 self.stories[0].id.0
             ));
         }
-        let spans = self.story_spans();
+        let spans = self.story_spans_from_base(base_mm);
+        let mut nodes_by_story = vec![Vec::new(); self.stories.len()];
         let structural = crate::dof::structural_nodes(self);
         let owner = |node: &Node| {
             self.explicit_story_of_node(node.id)
                 .or_else(|| self.story_at(&spans, node.coord[2]))
         };
+        let generated: std::collections::HashSet<_> =
+            self.generated_masters.iter().copied().collect();
         for node in self
             .nodes
             .iter()
-            .filter(|node| !self.generated_masters.contains(&node.id))
+            .filter(|node| !generated.contains(&node.id))
         {
             match owner(node) {
                 Some(story)
@@ -439,13 +449,14 @@ impl Model {
                 {
                     return Err(format!("節点 {}: 階 {} が存在しません", node.id.0, story.0))
                 }
+                Some(story) => nodes_by_story[story.index()].push(node.id),
                 None if structural.get(node.id.index()).copied().unwrap_or(false) => {
                     return Err(format!(
                         "節点 {}: SL 区間内の所属階を解決できません",
                         node.id.0
                     ))
                 }
-                _ => {}
+                None => {}
             }
         }
         for constraint in self
@@ -484,7 +495,7 @@ impl Model {
                 }
             }
         }
-        Ok(())
+        Ok(nodes_by_story)
     }
 
     /// 保存された明示所属を返す。自動生成時の所属値は除外する。
@@ -577,12 +588,16 @@ impl Model {
         if !self.story_level_diagnostics().is_empty() {
             return Vec::new();
         }
+        self.story_spans_from_base(self.base_elevation())
+    }
+
+    fn story_spans_from_base(&self, base_mm: f64) -> Vec<(f64, f64)> {
         self.stories
             .iter()
             .enumerate()
             .map(|(i, s)| {
                 let bottom = if i == 0 {
-                    self.base_elevation()
+                    base_mm
                 } else {
                     self.stories[i - 1].sl_mm().unwrap()
                 };

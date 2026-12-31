@@ -19,7 +19,8 @@ mod wall_girder;
 
 pub use element::{BeamElement, MemberForces};
 pub use rigid_zone::{
-    apply_auto_rigid_zones, auto_rigid_zones, recompute_auto_zones, RigidZoneRule,
+    apply_auto_rigid_zones, auto_rigid_zones, recompute_auto_zones, try_apply_auto_rigid_zones,
+    RigidZoneRule,
 };
 pub use stiffness_factors::rc_girder_gross_inertia;
 pub use stiffness_factors::{

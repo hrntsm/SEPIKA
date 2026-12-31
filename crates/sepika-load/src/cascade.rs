@@ -687,6 +687,7 @@ fn solve_transfer(
 
     let mut ready: HashMap<SecondaryKey, (bool, Option<SlabId>)> = HashMap::new();
     let mut base: HashMap<SecondaryKey, Vec<MemberLoadKind>> = HashMap::new();
+    let beam_weights = std::cell::LazyCell::new(|| crate::self_weight::BeamWeightIndex::new(model));
     for ax in &axes {
         let mut loads = Vec::new();
         if let Some(entry) = distribution.get(&ax.key) {
@@ -746,8 +747,8 @@ fn solve_transfer(
                             .map_err(FloorDistributionError::SelfWeight)?,
                     );
                 }
-                let upstand = crate::self_weight::beam_upstand_segments(
-                    model,
+                let upstand = crate::self_weight::indexed_upstand_segments(
+                    &beam_weights,
                     sepika_core::model::SupportMemberId::Secondary(sm.id),
                 )
                 .map_err(crate::floor::FloorDistributionError::SelfWeight)?;
@@ -771,8 +772,13 @@ fn solve_transfer(
                             .map_err(crate::floor::FloorDistributionError::SelfWeight)?;
                     match basis {
                         SelfWeightBasis::Design => loads.extend(
-                            crate::self_weight::secondary_design_loads(model, sm, [a, b], w)
-                                .map_err(FloorDistributionError::SelfWeight)?,
+                            crate::self_weight::secondary_design_loads(
+                                &beam_weights,
+                                sm,
+                                [a, b],
+                                w,
+                            )
+                            .map_err(FloorDistributionError::SelfWeight)?,
                         ),
                         SelfWeightBasis::MassEquiv => {
                             loads.push(MemberLoadKind::Distributed { a, b, w1: w, w2: w })

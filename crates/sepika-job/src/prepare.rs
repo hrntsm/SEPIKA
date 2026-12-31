@@ -6,6 +6,7 @@
 use sepika_core::region_rebuild::rebuild_floor_regions;
 use sepika_core::wall_region_rebuild::rebuild_wall_regions;
 use sepika_core::{ids::LoadCaseId, model::Model};
+use sepika_element::frame::beam::try_apply_auto_rigid_zones;
 use sepika_element::springs::panel_gen::{
     apply_auto_panel_zones, validate_panel_generation_references,
 };
@@ -272,8 +273,7 @@ pub fn apply_rigid_zones_and_panels(
     if let std::borrow::Cow::Owned(mut expanded) =
         sepika_core::wall_expand::with_wall_elements(model)
     {
-        sepika_core::face_distance::try_face_distances(&expanded)?;
-        sepika_element::frame::beam::apply_auto_rigid_zones(&mut expanded, &rule);
+        try_apply_auto_rigid_zones(&mut expanded, &rule)?;
         debug_assert!(
             model.elements.len() <= expanded.elements.len()
                 && model
@@ -288,8 +288,7 @@ pub fn apply_rigid_zones_and_panels(
             dst.rigid_zone = src.rigid_zone;
         }
     } else {
-        sepika_core::face_distance::try_face_distances(model)?;
-        sepika_element::frame::beam::apply_auto_rigid_zones(model, &rule);
+        try_apply_auto_rigid_zones(model, &rule)?;
     }
     if model.stress_cfg.consider_rigid_zones {
         for e in &model.elements {
@@ -417,14 +416,11 @@ pub fn load_sync_hash(
     settings: &AnalysisSettings,
     design_period_s: impl FnOnce() -> Option<f64>,
 ) -> u64 {
-    use crate::weight_preparation::{weight_input_key, weight_output_key, weights_are_current};
     use sepika_solver::statics::analysis::AiMode;
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     let mut hasher = DefaultHasher::new();
-    weight_input_key(model, settings.mass_method).hash(&mut hasher);
-    weight_output_key(model).hash(&mut hasher);
-    weights_are_current(model, settings.mass_method).hash(&mut hasher);
+    crate::weight_preparation::weight_sync_state(model, settings.mass_method).hash(&mut hasher);
     for case in &model.load_cases {
         let generated = (
             case.id,
@@ -586,14 +582,18 @@ fn prepare_work_model(
     use sepika_core::diagnostic::{DiagTarget, Diagnostic};
     let mut panel_notices = Vec::new();
     {
-        let adjacency = sepika_core::adjacency::NodeAdjacency::build(model);
+        let explicit = std::cell::LazyCell::new(|| {
+            model
+                .elements
+                .iter()
+                .filter(|e| e.kind == sepika_core::model::ElementKind::PanelZone)
+                .filter_map(|e| e.nodes.first().copied())
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let adjacency =
+            std::cell::LazyCell::new(|| sepika_core::adjacency::NodeAdjacency::build(model));
         for node in &model.nodes {
-            if !model.panel_mode(node.id).is_enabled()
-                && !model.elements.iter().any(|e| {
-                    e.kind == sepika_core::model::ElementKind::PanelZone
-                        && e.nodes.first() == Some(&node.id)
-                })
-            {
+            if !model.panel_mode(node.id).is_enabled() && !explicit.contains(&node.id) {
                 continue;
             }
             match sepika_core::panel_zone::resolve_panel_joint(
@@ -1868,21 +1868,37 @@ mod tests {
             model.elements = vec![col, girder];
             if manual {
                 model.panel_zone = PanelZoneMode::None;
+                let disabled = prepare_model_for_analysis(
+                    &mut model.clone(),
+                    &AnalysisSettings::default(),
+                    None,
+                )
+                .unwrap();
+                assert!(disabled
+                    .notices
+                    .iter()
+                    .all(|notice| notice.code != "D00011"));
                 let mut panel = beam(2, 0, 1);
                 panel.kind = ElementKind::PanelZone;
                 model.elements.push(panel);
             }
-            let expected =
-                sepika_core::panel_zone::resolve_panel_joint(&model, NodeId(0), &model.elements)
-                    .unwrap_err()
-                    .to_string();
             let report =
                 prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
             assert!(report.panels.is_empty());
-            assert!(report
+            let notice = report
                 .notices
                 .iter()
-                .any(|reason| reason.contains(&expected)));
+                .find(|notice| notice.code == "D00011")
+                .expect("鋼管梁で仕口パネルの未算定を通知");
+            assert_eq!(
+                notice.target,
+                Some(sepika_core::diagnostic::DiagTarget::Node(NodeId(0)))
+            );
+            assert!(notice.message.contains("梁 ID 1"));
+            assert!(notice
+                .message
+                .contains("梁フランジ対とその板厚中心間距離の定義が未対応"));
+            assert!(notice.message.contains("H梁パネル式の適用根拠未確認"));
             if !manual {
                 model.sections[1].shape = Some(SectionShape::SteelH {
                     height: 600.0,
