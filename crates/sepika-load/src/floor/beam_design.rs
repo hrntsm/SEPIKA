@@ -425,12 +425,12 @@ pub(crate) fn secondary_beam_distribution(
 > {
     let mut map = HashMap::new();
     let mut leftover = Vec::new();
-    let mut assigned = HashSet::new();
+    let mut assigned = HashMap::with_capacity(model.slabs.len());
 
     for region in &model.floor_assignment_regions.regions {
         let id = region.assignment.plate();
         if let Some(id) = id {
-            if !assigned.insert(id) || model.slab(id).is_none() {
+            if assigned.insert(id, region).is_some() || model.slab(id).is_none() {
                 return Err(FloorDistributionError::InvalidBoundary(format!(
                     "床板 {} の割当が重複、または床板がありません",
                     id.0
@@ -450,20 +450,22 @@ pub(crate) fn secondary_beam_distribution(
         }
     }
 
+    let axes = model.secondary_beam_axes();
     for slab in &model.slabs {
-        if !assigned.remove(&slab.id) {
+        let Some(region) = assigned.remove(&slab.id) else {
             return Err(FloorDistributionError::InvalidBoundary(format!(
                 "床板 {} の割当がないか床板が重複しています",
                 slab.id.0
             )));
-        }
+        };
         let d = distribute_slab_geometry(
             model,
             slab,
+            Some(region),
             w_of(slab),
             PolygonIntegrationOptions::default(),
         )?;
-        let loads = resolve_edges_to_span(model, slab, d.loads)?;
+        let loads = resolve_edges_to_span(model, slab, Some(region), &axes, d.loads)?;
         if let Err(reason) = validate_receivers(model, &loads) {
             let message = format!("床板 {}: {reason}", slab.id.0);
             issues.report(&message)?;

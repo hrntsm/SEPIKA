@@ -10,11 +10,11 @@ use sepika_core::model::{Model, Slab};
 
 pub(crate) fn boundary_coords(model: &Model, slab: &Slab) -> Option<Vec<[f64; 3]>> {
     let region = model.slab_assignment_region(slab.id)?;
-    let mut coords: Vec<_> = model
-        .support_boundary_segments(&region.boundary)?
-        .into_iter()
-        .map(|(a, _)| a)
-        .collect();
+    plan_coords(model.support_boundary_segments(&region.boundary)?)
+}
+
+pub(super) fn plan_coords(segments: Vec<([f64; 3], [f64; 3])>) -> Option<Vec<[f64; 3]>> {
+    let mut coords: Vec<_> = segments.into_iter().map(|(a, _)| a).collect();
     if !coords.iter().flatten().all(|v| v.is_finite()) {
         return None;
     }
