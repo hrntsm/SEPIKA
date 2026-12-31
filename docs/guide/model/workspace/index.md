@@ -2,7 +2,7 @@
 
 ## スタートから物件を開く
 
-Web版は[ドキュメントサイト](https://hiron.dev/SEPIKA/)の「Web版を開く」から起動します。WebGPU が使える PC の Chrome または Edge をお使いください。初回はインターネット接続が必要です。
+Web版は[ドキュメントサイト](https://hiron.dev/SEPIKA/)の「Web版を開く」から起動します。動作確認の基準は WebGPU が使える PC の Chrome と Edge です。スマートフォン・iPad でも起動には WebGPU が必要です。初回はインターネット接続が必要です。
 
 Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファイルを指定して起動すると、その物件を直接開きます。通常の起動では、Windows 版・Web版ともに利用状況に応じてスタート画面を表示します。
 
@@ -20,6 +20,22 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファ�
 3. 「② 2階の断面を変更」で寸法の変更案を表示します。初期状態では同じ階の G1 全17本に適用されます。変更範囲と寸法を確認し、Enter で確定するか、Esc で取り消します。
 4. 「③ 再検定」で、最初に選んだ梁の初回と現在の検定比・荷重組合せ・検定項目を比較します。例題の変更案では、長期の検定比が下がっても短期は 1 を超えたままです。「短期」に切り替えて、ほかの部材や未検定の表示、診断も確認します。
 5. 計算書用の記録を残すには「計算実行」で断面算定まで実行して保存します。例題は開くたびに元の入力から始まります。比較用の初回値は物件に保存されません。
+
+## Web版をスマートフォン・iPad で操作する
+
+指での操作が主な端末やブラウザの表示領域が狭いときは、画面上部で伏図・立体図・軸組図を切り替えます。画面を回転しても、選んだ部材と図ごとの拡大率が引き継がれます。図面に横幅が取れるときは「二図」で立体図と伏図または軸組図を並べられます。パネルを開いて表示幅が足りなくなったときは一図に戻ります。
+
+| したいこと | 操作 |
+| --- | --- |
+| 部材の選択と詳細確認 | 図面をタップして「部材」を開きます。長押しして指を離すと選択と同時に開きます。「図面」でパネルを閉じます。 |
+| 図の移動と回転 | 1 本指で伏図・軸組図を移動し、立体図を回転します。2 本指でどの図も移動できます。 |
+| 拡大と縮小 | 2 本指を開くと拡大し、閉じると縮小します。ダブルタップで拡大し、「全体」で表示を戻します。 |
+| 範囲の選択 | 「物件」で「矩形」を有効にして右へ囲むと完全包含、左へ囲むと交差選択です。「貫通」「追加」「除外」も指定できます。移動・回転に戻すには「矩形」を解除します。 |
+| 計算と確認 | 「計算」の「一括検定」で検定比図を表示します。長期・短期を切り替え、「部材」で内訳を確認します。応力図は「DLを計算」から確認できます。操作結果や診断は「履歴」に表示します。 |
+| 断面の変更 | 対象材を選び、「物件」の「断面寸法を変更」から変更範囲と寸法を確認して適用します。変更後に再検定してください。 |
+| 保存と出力 | 「物件」の「OVIKA保存」でファイルを保存します。「計算」の「計算実行・記録」で必要な記録を更新し、「計算書・図面」で HTML の計算書を ZIP にまとめます。表示用の検定比図だけでは計算記録は更新されません。 |
+
+コンパクトな画面での主な用途は、物件や例題の閲覧、断面寸法の変更、再計算です。リボンや部材表を使う編集には PC の広い画面を使ってください。WebGPU を利用できないときは PC の対応ブラウザまたは Windows 版で開いてください。
 
 ## 図の操作
 
@@ -98,6 +114,6 @@ Windows 版に引き継ぐには、Web版の「OVIKA 出力」で保存したフ
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/storage.js`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
+**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/src/ui/mobile.rs`、`crates/sepika-desktop/web/touch.js`、`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/storage.js`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
 
 </div>

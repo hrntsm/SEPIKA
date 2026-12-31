@@ -2,6 +2,7 @@
 <html lang="ja">
   <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
     <link rel="icon" href="data:,">
     <title>SEPIKA Web版</title>
     <style>
@@ -102,6 +103,25 @@
     #feedback {
       color: #924924;
     }
+    @media (max-width: 1079px), (max-height: 599px), (pointer: coarse) {
+      aside:not([hidden]) {
+        display: flex;
+        align-items: center;
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 100% !important;
+        height: 40px;
+      }
+      #library {
+        padding: 5px 9px;
+        flex-shrink: 0;
+        margin-left: 6px;
+      }
+      aside > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      #projects { padding: 14px; max-height: 85dvh; }
+      #projects header, .project { flex-wrap: wrap; }
+      .project div { flex-basis: 100%; }
+    }
     </style>
   </head>
   <body>
@@ -124,7 +144,7 @@
     </dialog>
     <input type="file" id="input" accept=".ovika" hidden>
     <aside
-      style="pointer-events:none;position:fixed;bottom:0;right:0;background:#184f47;color:white;z-index:10;max-width:76%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:12px/26px sans-serif;padding:0 10px">Web版　<span id="status">起動中</span>　<span id="cache"></span><button id="library">物件一覧</button></aside>
+      style="pointer-events:none;position:fixed;bottom:0;right:0;background:#184f47;color:white;z-index:10;max-width:76%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:12px/26px sans-serif;padding:0 10px"><span>Web版　<span id="status">起動中</span>　<span id="cache"></span></span><button id="library">物件一覧</button></aside>
     <script>
     globalThis.sepikaDownloadZip = (bytes, name) => {
       const url = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));

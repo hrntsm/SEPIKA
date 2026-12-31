@@ -69,6 +69,7 @@ enum Choice {
     Help,
     File(usize),
     Mode(usize),
+    Clear,
     Create,
     Back,
     Theme,
@@ -127,6 +128,7 @@ impl Shell {
                 self.dirty = true;
             }
             Back => self.start.page = Page::Home,
+            Clear => self.command.clear(),
             Help => self.start.page = Page::Help,
             Sample => self.install_project(Project::office()?, ProjectOrigin::Example),
             Open => self.choose_file(cx),

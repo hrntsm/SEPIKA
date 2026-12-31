@@ -66,15 +66,10 @@ impl Shell {
 }
 
 impl Controls<'_, '_> {
-    pub(super) fn sources(&self, w: f32, h: f32) -> Option<Div> {
+    pub(super) fn source_list(&self) -> Option<Div> {
         let preview = self.s.project.linear.as_ref()?;
         let c = self.c;
-        let width = 408.;
-        let mut list = div()
-            .id("sources")
-            .overflow_y_scroll()
-            .max_h(px(h - HEADER - 52.))
-            .p(px(8.));
+        let mut list = div().p(px(8.));
         let envelope = preview.envelope.is_some();
         let preview = &preview.single;
         let targets = match &preview.signed_short {
@@ -169,6 +164,17 @@ impl Controls<'_, '_> {
                 }
             }
         }
+        Some(list)
+    }
+
+    pub(super) fn sources(&self, w: f32, h: f32) -> Option<Div> {
+        let c = self.c;
+        let width = 408.;
+        let list = div()
+            .id("sources")
+            .overflow_y_scroll()
+            .max_h(px(h - HEADER - 52.))
+            .child(self.source_list()?);
         let popup = div()
             .absolute()
             .right(px(16.))

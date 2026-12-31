@@ -65,7 +65,7 @@ impl Controls<'_, '_> {
                         .bg(rgb(c.rail)),
                 );
         }
-        if r.w > 720. && !compare {
+        if !self.compact && r.w > 720. && !compare {
             for item in View::ALL {
                 bar = bar.child(self.button(item.title(), Action::View(item), view == item));
             }
@@ -144,30 +144,8 @@ impl Controls<'_, '_> {
             .on_mouse_down(
                 MouseButton::Left,
                 self.cx.listener(move |shell, e: &MouseDownEvent, _, cx| {
-                    let start = xy(e.position);
-                    if shell.loading
-                        || shell.editor.guard.is_some()
-                        || shell.editor.tool == Some(Tool::Sections)
-                    {
-                        return;
-                    }
-                    if shell.editor.drawing() {
-                        let result = shell.draw_click(view, start);
-                        shell.note_build(result, cx);
-                        return;
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        shell.waiting = None;
-                        shell.hover_wait = None;
-                    }
-                    shell.picking = Some(WindowPick {
-                        view,
-                        start,
-                        end: start,
-                        mode: Selection::modifiers(e.modifiers.shift, e.modifiers.control),
-                    });
-                    cx.notify();
+                    let mode = Selection::modifiers(e.modifiers.shift, e.modifiers.control);
+                    shell.begin_pick(WindowPick::new(view, xy(e.position), mode), cx);
                 }),
             );
         if self.editor.tool.is_some_and(Tool::line) {
@@ -307,7 +285,9 @@ impl Controls<'_, '_> {
                     .child("表示対象がありません"),
             );
         }
-        canvas = self.handles(view, sheet, canvas);
+        if !self.compact {
+            canvas = self.handles(view, sheet, canvas);
+        }
         if !self.editor.drawing() {
             canvas = canvas.child(at(10., r.h - 21., 165., 20.).text_size(px(11.)).child(
                 if s.through {
@@ -317,7 +297,7 @@ impl Controls<'_, '_> {
                 },
             ));
         }
-        at(r.x, HEADER, r.w, r.h + SHEET_HEADER)
+        at(r.x, r.y - SHEET_HEADER, r.w, r.h + SHEET_HEADER)
             .child(bar)
             .child(canvas)
     }

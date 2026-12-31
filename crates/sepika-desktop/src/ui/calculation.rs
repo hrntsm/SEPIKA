@@ -172,7 +172,7 @@ impl Controls<'_, '_> {
         let panel = &shell.calculation;
         let button =
             |label: &str, cmd, on| self.button(label.to_owned(), Action::Calculation(cmd), on);
-        let mut top = row().child(bold("計算実行"));
+        let mut top = row().flex_wrap().child(bold("計算実行"));
         for (scope, label) in [
             (Scope::Preparation, "準備計算まで"),
             (Scope::Static, "応力解析まで"),
@@ -239,11 +239,13 @@ impl Controls<'_, '_> {
             .child(
                 row()
                     .child(div().truncate().child(condition))
-                    .child(self.button(
-                        "地震力条件",
-                        Action::Review(review::Cmd::Conditions),
-                        false,
-                    )),
+                    .when(!self.compact, |d| {
+                        d.child(self.button(
+                            "地震力条件",
+                            Action::Review(review::Cmd::Conditions),
+                            false,
+                        ))
+                    }),
             )
             .child(div().child(hint))
             .child(bold(format!("{prep}　{result}")));

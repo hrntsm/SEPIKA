@@ -18,6 +18,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 $assets = "index.html", "startup.js", "storage.js", "bridge.js", "worker.js"
+$assets += "touch.js"
 foreach ($name in $assets) { Copy-Item (Join-Path $PSScriptRoot $name) $dist }
 Copy-Item "crates/sepika-pdf/fonts/OFL.txt" $dist
 Copy-Item "LICENSE" (Join-Path $dist "LICENSE.txt")

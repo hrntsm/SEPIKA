@@ -99,6 +99,7 @@ async function test(channel) {
   };
   try {
     const url = "http://127.0.0.1:" + server.address().port + base;
+    await require("./mobile.test.cjs")(browser, url);
     await testStartupErrors(browser, url);
     await page.goto(url);
     const start = async () => {

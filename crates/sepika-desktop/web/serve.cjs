@@ -10,6 +10,7 @@ const files = new Map([
   ["/worker.js", ["worker.js", "text/javascript"]],
   ["/bridge.js", ["bridge.js", "text/javascript"]],
   ["/sw.js", ["sw.js", "text/javascript"]],
+  ["/touch.js", ["touch.js", "text/javascript"]],
   ["/startup.js", ["startup.js", "text/javascript"]],
   ["/storage.js", ["storage.js", "text/javascript"]],
   ["/", ["index.html", "text/html; charset=utf-8"]],

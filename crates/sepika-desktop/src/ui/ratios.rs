@@ -209,6 +209,19 @@ impl Controls<'_, '_> {
                 chart = chart.child(at(x - 6., h - 20., 12., 18.).text_center().child("—"));
             }
         }
+        let select = move |shell: &mut Shell, x: f32, window: &Window, cx: &mut Context<Shell>| {
+            let origin = f32::from(window.viewport_size().width) - w - 22.;
+            let xi = f64::from((x - origin) / w);
+            if let Some(&x) = positions
+                .iter()
+                .min_by(|a, b| (**a - xi).abs().total_cmp(&(**b - xi).abs()))
+                && shell.state.ratio_xi != Some(x)
+            {
+                shell.state.ratio_xi = Some(x);
+                cx.notify();
+            }
+        };
+        let tap = select.clone();
         chart
             .child(
                 at(12., h + 4., w, 20.)
@@ -217,20 +230,17 @@ impl Controls<'_, '_> {
                     .child("検定位置にスナップ"),
             )
             .cursor(gpui::CursorStyle::Crosshair)
+            .on_mouse_down(
+                MouseButton::Left,
+                self.cx
+                    .listener(move |shell, e: &MouseDownEvent, window, cx| {
+                        tap(shell, xy(e.position)[0], window, cx)
+                    }),
+            )
             .on_mouse_move(
                 self.cx
                     .listener(move |shell, e: &MouseMoveEvent, window, cx| {
-                        let width = f32::from(window.viewport_size().width);
-                        let origin = width - w - 22.;
-                        let xi = f64::from((xy(e.position)[0] - origin) / w);
-                        if let Some(&x) = positions
-                            .iter()
-                            .min_by(|a, b| (**a - xi).abs().total_cmp(&(**b - xi).abs()))
-                            && shell.state.ratio_xi != Some(x)
-                        {
-                            shell.state.ratio_xi = Some(x);
-                            cx.notify();
-                        }
+                        select(shell, xy(e.position)[0], window, cx)
                     }),
             )
     }
