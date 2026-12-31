@@ -121,7 +121,10 @@ fn perf_probe_assignment_regions() {
     let overlaps = model.same_kind_support_overlaps();
     let overlap_time = start.elapsed();
     assert!(overlaps.is_empty());
-    println!("20x20 支持部材の重なり検出 {overlap_time:.3?}");
+    println!(
+        "20x20 支持部材の重なり検出 {:.3}ms",
+        overlap_time.as_secs_f64() * 1000.0
+    );
 
     model.rebuild_assignment_regions().unwrap();
     let floors = model.floor_assignment_regions.clone();
@@ -144,6 +147,22 @@ fn perf_probe_assignment_regions() {
         assert_eq!((floor.preserved, wall.preserved), (722, 760));
         assert_eq!(model.floor_assignment_regions, floors);
         assert_eq!(model.wall_assignment_regions, walls);
-        println!("20x20 {order} 床板 {floor_time:.3?} 壁版 {wall_time:.3?}");
+        println!(
+            "20x20 {order} 床板 {:.3}ms 壁版 {:.3}ms",
+            floor_time.as_secs_f64() * 1000.0,
+            wall_time.as_secs_f64() * 1000.0
+        );
     }
+}
+
+#[test]
+#[ignore = "大規模平面の床板割当領域を release で手動計測する"]
+fn perf_probe_floor_regions() {
+    let mut model = build_grid_model(100, 100);
+    let start = Instant::now();
+    let report = model.rebuild_floor_assignment_regions();
+    let elapsed = start.elapsed();
+    assert_eq!(report.rejection, None);
+    assert_eq!((report.created_unset, report.unclosed), (19_602, 0));
+    println!("100x100 床板初回 {:.3}ms", elapsed.as_secs_f64() * 1000.0);
 }

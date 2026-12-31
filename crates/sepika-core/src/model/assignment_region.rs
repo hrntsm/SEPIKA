@@ -6,7 +6,7 @@ use crate::ids::{
     ElemId, FloorPlateAssignmentRegionId, NodeId, SecondaryMemberId, SlabId,
     WallPlateAssignmentRegionId, WallPlateId,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// 割当領域へ割り当てる版の状態。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -706,14 +706,22 @@ fn scan_bounded_regions<'a>(
     // 許容差内でも別の位置で材軸を分割しうるので、完全に一致する端点だけをまとめる。
     endpoints.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
     endpoints.dedup();
+    // 小さな構面では索引の構築よりも全点の照合が速い。
+    let indexed = endpoints.len() >= 96;
+    let mut by_x_mm = indexed.then(BTreeMap::new);
     let mut points = Vec::new();
     let mut around: Vec<Vec<HalfEdge>> = Vec::new();
     let mut cuts = Vec::new();
     for segment in &segments {
         cuts.clear();
         cuts.extend([0.0, 1.0]);
+        let candidates = if indexed {
+            projection_candidates(&endpoints, segment)
+        } else {
+            &endpoints
+        };
         cuts.extend(
-            endpoints
+            candidates
                 .iter()
                 .filter_map(|&point| interior_fraction(point, segment)),
         );
@@ -722,8 +730,8 @@ fn scan_bounded_regions<'a>(
         for interval in cuts.windows(2) {
             let start = interpolate(segment.start, segment.end, interval[0]);
             let end = interpolate(segment.start, segment.end, interval[1]);
-            let a = point_index(&mut points, start);
-            let b = point_index(&mut points, end);
+            let a = point_index(&mut points, &mut by_x_mm, start);
+            let b = point_index(&mut points, &mut by_x_mm, end);
             let span = [
                 interpolate_scalar(segment.axis_span, interval[0]),
                 interpolate_scalar(segment.axis_span, interval[1]),
@@ -805,6 +813,22 @@ fn segment_is_valid(segment: &SupportMemberSegment) -> bool {
         && valid_span(segment.axis_span)
 }
 
+const POINT_TOL_MM: f64 = 1e-6;
+
+fn projection_candidates<'a>(
+    endpoints: &'a [[f64; 2]],
+    segment: &SupportMemberSegment,
+) -> &'a [[f64; 2]] {
+    let start_mm = segment.start[0];
+    // 丸めで終点の座標と補間値が異なるため、射影と同じ式で範囲を取る。
+    let end_mm = interpolate(segment.start, segment.end, 1.0)[0];
+    let lo_mm = start_mm.min(end_mm);
+    let hi_mm = start_mm.max(end_mm);
+    let first = endpoints.partition_point(|p| lo_mm - p[0] > POINT_TOL_MM);
+    let end = endpoints.partition_point(|p| hi_mm - p[0] >= -POINT_TOL_MM);
+    &endpoints[first..end]
+}
+
 fn interior_fraction(point: [f64; 2], segment: &SupportMemberSegment) -> Option<f64> {
     let delta = [
         segment.end[0] - segment.start[0],
@@ -824,7 +848,7 @@ fn interior_fraction(point: [f64; 2], segment: &SupportMemberSegment) -> Option<
 }
 
 fn same_point(a: [f64; 2], b: [f64; 2]) -> bool {
-    (a[0] - b[0]).abs() <= 1e-6 && (a[1] - b[1]).abs() <= 1e-6
+    (a[0] - b[0]).abs() <= POINT_TOL_MM && (a[1] - b[1]).abs() <= POINT_TOL_MM
 }
 
 fn interpolate(start: [f64; 2], end: [f64; 2], t: f64) -> [f64; 2] {
@@ -838,13 +862,33 @@ fn interpolate_scalar(span: [f64; 2], t: f64) -> f64 {
     span[0] + (span[1] - span[0]) * t
 }
 
-fn point_index(points: &mut Vec<[f64; 2]>, point: [f64; 2]) -> usize {
-    if let Some(index) = points.iter().position(|&p| same_point(p, point)) {
-        index
-    } else {
+fn point_index(
+    points: &mut Vec<[f64; 2]>,
+    by_x_mm: &mut Option<BTreeMap<i64, Vec<usize>>>,
+    point: [f64; 2],
+) -> usize {
+    let x_mm = point[0].floor() as i64;
+    let prior = match by_x_mm {
+        // 許容差内の点が隣の区間にもある場合は、最初に登録した頂点に接続する。
+        Some(index) => index
+            .range(x_mm.saturating_sub(1)..=x_mm.saturating_add(1))
+            .filter_map(|(_, group)| {
+                group
+                    .iter()
+                    .copied()
+                    .find(|&i| same_point(points[i], point))
+            })
+            .min(),
+        None => points.iter().position(|&p| same_point(p, point)),
+    };
+    prior.unwrap_or_else(|| {
+        let i = points.len();
         points.push(point);
-        points.len() - 1
-    }
+        if let Some(index) = by_x_mm {
+            index.entry(x_mm).or_default().push(i);
+        }
+        i
+    })
 }
 
 fn angle(origin: [f64; 2], point: [f64; 2]) -> f64 {
@@ -1636,6 +1680,38 @@ mod tests {
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
             spring: None,
+        }
+    }
+
+    #[test]
+    fn 連続する床区画でも小梁の取付きは大梁の両側で距離の許容差を含む() {
+        let mut girders = vec![
+            segment(0, [0.0, 4096.0], [0.0, 0.0]),
+            segment(1, [2048.0, 0.0], [2048.0, 4096.0]),
+        ];
+        for i in 0..=64 {
+            let y_mm = f64::from(i) * 64.0;
+            girders.push(segment(i + 2, [0.0, y_mm], [2048.0, y_mm]));
+        }
+        for (gap_mm, expected) in [
+            (-1e-6_f64.next_up(), 64),
+            (-1e-6, 65),
+            (1e-6, 65),
+            (1e-6_f64.next_up(), 64),
+        ] {
+            let beam = SupportMemberSegment {
+                support: SupportMemberId::Secondary(SecondaryMemberId(0)),
+                axis_span: [0.0, 1.0],
+                start: [gap_mm, 32.0],
+                end: [2048.0, 32.0],
+            };
+            let mut regions = FloorPlateAssignmentRegions::default();
+            let report = regions.rebuild(&girders, &[beam]);
+            assert_eq!(
+                (report.created_unset, report.unclosed),
+                (expected, 0),
+                "{gap_mm}"
+            );
         }
     }
 
