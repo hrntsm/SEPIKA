@@ -156,6 +156,30 @@ fn 実配置の不足不正は床板idと項目を示して拒否する() {
 }
 
 #[test]
+fn 実配置は最初に割り当てた領域で閉合と区間を順に検査する() {
+    let mut model = enclosed();
+    let mut other = model.floor_assignment_regions.regions[0].clone();
+    other.id = FloorPlateAssignmentRegionId(9);
+    other.boundary[0].span[1] = 1.01;
+    model.floor_assignment_regions.regions.push(other);
+    assert_eq!(model.validate_slab_placements(), Ok(()));
+
+    model.floor_assignment_regions.regions.reverse();
+    for (end, reason) in [
+        (1.01, "支持区間のXY境界が閉じていません"),
+        (1.001, "支持部材・区間を解決できません"),
+    ] {
+        model.floor_assignment_regions.regions[0].boundary[0].span[1] = end;
+        let expected = format!("床板 0: 平面位置: {reason}");
+        assert_eq!(model.validate_slab_placements().unwrap_err(), expected);
+        assert_eq!(
+            model.resolved_slab_placement(SlabId(0)).unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn 表示座標は未変形上面に支持変位を一度加える() {
     let mut model = enclosed();
     model.slabs[0].vertical_eccentricity_mm = Some(100.);

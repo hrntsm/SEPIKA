@@ -47,7 +47,7 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-core/src/model/secondary.rs`、`crates/sepika-load/src/cascade.rs`。
+**実装参照**：`crates/sepika-core/src/model/secondary.rs`、`crates/sepika-core/src/model/support_axis.rs`、`crates/sepika-load/src/cascade.rs`。
 
 </div>
 

@@ -1,13 +1,145 @@
-//! 1 層の規則格子で壁領域の境界検出と版割当領域の再構築を手動計測する。
+//! 規則架構のモデル検証・小梁の材軸・壁境界の検出・版割当領域の再構築を手動計測する。
 //! `cargo test --locked --release -p sepika-core --test perf_probe -- --nocapture --test-threads=1 --ignored`
 
 use std::time::Instant;
 
-use sepika_core::ids::{ElemId, NodeId};
+use sepika_core::frame_gen::{frame_model, FrameSpec};
+use sepika_core::ids::{ElemId, NodeId, SecondaryMemberId, SectionId, WallPlateId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Model, Node,
+    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis, Model, Node,
+    PlateAssignment, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds, SlabDatum,
+    SupportMemberId, WallPlate,
 };
 use sepika_core::region_gen::generate_wall_region_boundaries;
+use sepika_core::section_shape::SectionShape;
+
+#[test]
+#[ignore = "参照 ID とモデル全体の検証を release で手動計測する"]
+fn perf_probe_model_validation() {
+    for (spans, stories, slabs) in [(4, 5, 96), (14, 20, 4116)] {
+        let mut model = frame_model(&FrameSpec {
+            x_spans: vec![6000.; spans],
+            y_spans: vec![6000.; spans],
+            story_heights: vec![3500.; stories],
+            sl_offsets_mm: vec![Some(0.); stories + 1],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(model.slabs.len(), slabs);
+        let girder_id = SectionId(model.sections.len() as u32);
+        let mut girder = SectionShape::SteelH {
+            height: 400.,
+            width: 200.,
+            web_thick: 8.,
+            flange_thick: 13.,
+            root_r: Some(0.),
+        }
+        .to_section(girder_id, "G1".into());
+        girder.frame_use = Some(FrameSectionUse::Girder);
+        model.sections.push(girder);
+        for region in &model.floor_assignment_regions.regions {
+            let SupportMemberId::Primary(id) = region.boundary[0].support else {
+                unreachable!()
+            };
+            model.elements[id.index()].section = Some(girder_id);
+        }
+        for (datum, use_beam) in [("FL", false), ("基準梁", true)] {
+            if use_beam {
+                for region in &model.floor_assignment_regions.regions {
+                    let id = region.assignment.plate().unwrap();
+                    model.slabs[id.index()].plate.datum =
+                        SlabDatum::Beam(region.boundary[0].support);
+                }
+            }
+            let start = Instant::now();
+            model.validate_reference_ids().unwrap();
+            let references = start.elapsed();
+            let start = Instant::now();
+            model.validate().unwrap();
+            let validation = start.elapsed();
+            let start = Instant::now();
+            model.validate_slab_placements().unwrap();
+            let placements = start.elapsed();
+            println!(
+                "床板 {} 枚 {datum} 参照 ID {:.3}ms 全体 {:.3}ms 実配置 {:.3}ms",
+                model.slabs.len(),
+                references.as_secs_f64() * 1000.0,
+                validation.as_secs_f64() * 1000.0,
+                placements.as_secs_f64() * 1000.0
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "壁版の境界を含むモデル検証を release で手動計測する"]
+fn perf_probe_wall_validation() {
+    for (n, count) in [(10, 180), (30, 1740)] {
+        let mut model = build_grid_model(n, n);
+        model.rebuild_wall_assignment_regions();
+        assert_eq!(model.wall_assignment_regions.regions.len(), count);
+        for region in &mut model.wall_assignment_regions.regions {
+            let id = WallPlateId(model.wall_plates.len() as u32);
+            model.wall_plates.push(WallPlate {
+                id,
+                section: None,
+                opening_weight: 0.,
+                openings: vec![],
+                opening_height_uses_beam_tops: false,
+                loads: vec![],
+                slit: Default::default(),
+                self_weight_shares: vec![],
+                dl_support: None,
+            });
+            region.assignment = PlateAssignment::Plate(id);
+        }
+        let start = Instant::now();
+        model.validate().unwrap();
+        println!(
+            "壁版 {count} 枚 全体 {:.3}ms",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+    }
+}
+
+#[test]
+#[ignore = "支持先を共有する小梁の材軸解決を release で手動計測する"]
+fn perf_probe_secondary_supports() {
+    let mut model = build_grid_model(2, 2);
+    let mut supports = [4, 5].map(|id| SupportMemberId::Primary(ElemId(id)));
+    for level in 0..12 {
+        supports = [0.25, 0.75].map(|position| {
+            let id = SecondaryMemberId(model.unassigned_beams.len() as u32);
+            model.unassigned_beams.push(SecondaryMember {
+                id,
+                ends: SecondaryMemberEnds::Supported(
+                    supports.map(|support| SecondaryMemberAnchor { support, position }),
+                ),
+                ..Default::default()
+            });
+            SupportMemberId::Secondary(id)
+        });
+        let expected_mm = match level {
+            1 => 3000.,
+            5 => 750.,
+            11 => 93.75,
+            _ => continue,
+        };
+        let axes = model.secondary_beam_axes();
+        assert_eq!(axes.len(), model.unassigned_beams.len());
+        assert_eq!(axes.last().unwrap().len, expected_mm);
+        let start = Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(model.secondary_beam_axes());
+        }
+        let elapsed = start.elapsed() / 100;
+        println!(
+            "小梁 {} 本 材軸 {:.3}µs",
+            axes.len(),
+            elapsed.as_secs_f64() * 1e6
+        );
+    }
+}
 
 fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
     Node {

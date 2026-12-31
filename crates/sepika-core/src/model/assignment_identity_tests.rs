@@ -1,7 +1,213 @@
 use super::*;
-use crate as core_fixture_api;
-#[path = "../../tests/support/assignment_identity_model.rs"]
-mod fixture;
+use crate::model::assignment_fixture as fixture;
+
+#[test]
+fn 版の未割当は参照検査を通ってもモデル全体の検証では拒否する() {
+    let mut floor = fixture::with_plate(false);
+    floor.floor_assignment_regions.regions.clear();
+    let mut wall = fixture::with_plate(true);
+    wall.wall_assignment_regions.regions.clear();
+    for (model, reason) in [
+        (floor, "Slab 0 はどの床板割当領域にも割り当てられていない"),
+        (
+            wall,
+            "WallPlate 0 はどの壁版割当領域にも割り当てられていない",
+        ),
+    ] {
+        model.validate_reference_ids().unwrap();
+        assert_eq!(model.validate(), Err(CoreError::DanglingRef(reason.into())));
+    }
+}
+
+#[test]
+fn 壁版は節点の順序が違っても未設定だけに割り当てる() {
+    let mut model = fixture::with_plate(true);
+    let mut plate = model.wall_plates[0].clone();
+    plate.id = WallPlateId(8);
+    plate.opening_height_uses_beam_tops = true;
+    model.retain_wall_plates(|_| false);
+    let nodes = [NodeId(2), NodeId(1), NodeId(0), NodeId(3)];
+    model.wall_assignment_regions.regions[0].assignment = PlateAssignment::NoPlate;
+    assert_eq!(
+        model.assign_enclosed_wall_plate_to_matching_region(&nodes, plate.clone()),
+        None
+    );
+    assert!(model.wall_plates.is_empty());
+    model.wall_assignment_regions.regions[0].assignment = PlateAssignment::Unset;
+    assert_eq!(
+        model.assign_enclosed_wall_plate_to_matching_region(&nodes, plate),
+        Some(WallPlateId(0))
+    );
+    assert_eq!(model.wall_plates[0].id, WallPlateId(0));
+    assert!(!model.wall_plates[0].opening_height_uses_beam_tops);
+    assert_eq!(model.wall_plates[0].opening_weight, 1234.);
+    model.validate().unwrap();
+}
+
+#[test]
+fn 壁版の水平辺は両端支持の小梁を逆向きにも使う() {
+    let mut model = fixture::with_plate(true);
+    let plate = model.wall_plates.remove(0);
+    model.wall_assignment_regions.regions.clear();
+    model.elements[2].kind = crate::model::ElementKind::Brace;
+    let mut beam = fixture::divider(false);
+    beam.ends = SecondaryMemberEnds::Supported([
+        SecondaryMemberAnchor {
+            support: SupportMemberId::Primary(ElemId(3)),
+            position: 0.,
+        },
+        SecondaryMemberAnchor {
+            support: SupportMemberId::Primary(ElemId(1)),
+            position: 1.,
+        },
+    ]);
+    model.unassigned_beams.push(beam);
+    model.add_enclosed_wall_plate_from_nodes(&[NodeId(0), NodeId(1), NodeId(2), NodeId(3)], plate);
+    let edge = &model.wall_assignment_regions.regions[0].boundary[2];
+    assert_eq!(
+        edge.support,
+        SupportMemberId::Secondary(SecondaryMemberId(0))
+    );
+    assert_eq!(edge.span, [1., 0.]);
+    assert_eq!(model.elements.len(), 4);
+    model.validate().unwrap();
+}
+
+#[test]
+fn 版の所属は領域内の重複と他の領域からの重複参照を区別する() {
+    use crate::ids::{FloorRegionId, WallRegionId};
+    use crate::model::{FloorRegion, WallRegion};
+
+    let mut floor = fixture::with_plate(false);
+    let mut wall = fixture::with_plate(true);
+    floor.floor_regions[0].slab_ids.push(SlabId(0));
+    wall.wall_regions[0].wall_plate_ids.push(WallPlateId(0));
+    assert_eq!(
+        floor.validate(),
+        Err(CoreError::DuplicateId(
+            "FloorRegion 0 slab_ids has SlabId(0)".into()
+        ))
+    );
+    assert_eq!(
+        wall.validate(),
+        Err(CoreError::DuplicateId(
+            "WallRegion 0 wall_plate_ids has WallPlateId(0)".into()
+        ))
+    );
+
+    floor.floor_regions[0].slab_ids.pop();
+    wall.wall_regions[0].wall_plate_ids.pop();
+    floor.floor_regions.push(FloorRegion {
+        slab_ids: vec![SlabId(0)],
+        ..FloorRegion::new(FloorRegionId(1), vec![])
+    });
+    wall.wall_regions.push(WallRegion {
+        wall_plate_ids: vec![WallPlateId(0)],
+        ..WallRegion::new(WallRegionId(1), vec![])
+    });
+    assert_eq!(
+        floor.validate(),
+        Err(CoreError::DuplicateId(
+            "Slab 0 は複数の FloorRegion（0・1）から参照されている".into()
+        ))
+    );
+    assert_eq!(
+        wall.validate(),
+        Err(CoreError::DuplicateId(
+            "WallPlate 0 は複数の WallRegion（0・1）から参照されている".into()
+        ))
+    );
+}
+
+#[test]
+fn 別の版を割り当てても同じ支持境界の割当領域を拒否する() {
+    let mut floor = fixture::with_plate(false);
+    floor.validate().unwrap();
+    let mut second = floor.floor_assignment_regions.regions[0].clone();
+    second.id = FloorPlateAssignmentRegionId(99);
+    second.assignment = PlateAssignment::Plate(SlabId(1));
+    floor.floor_assignment_regions.regions.push(second);
+    floor.slabs.push(crate::model::Slab {
+        id: SlabId(1),
+        ..floor.slabs[0].clone()
+    });
+    assert_eq!(
+        floor.validate(),
+        Err(CoreError::DuplicateId(
+            "FloorPlateAssignmentRegion 99 は他の割当領域と同じ境界を持つ".into()
+        ))
+    );
+
+    let mut wall = fixture::with_plate(true);
+    wall.validate().unwrap();
+    let nodes = wall.wall_plates[0].boundary_nodes(&wall).unwrap();
+    wall.add_enclosed_wall_plate_from_nodes(&nodes, wall.wall_plates[0].clone());
+    assert_eq!(
+        wall.validate(),
+        Err(CoreError::DuplicateId(
+            "WallPlateAssignmentRegion 1 は他の割当領域と同じ境界を持つ".into()
+        ))
+    );
+}
+
+#[test]
+fn 壁版の境界は距離の許容差内で入力順が先の節点を採る() {
+    for (dx_mm, dy_mm, duplicate) in [
+        (0., 0., true),
+        (-10., 0., true),
+        (10., 0., true),
+        (6., 8., true),
+        (8., 8., false),
+        (10.001, 0., false),
+    ] {
+        let mut model = fixture::with_plate(true);
+        let nodes = [4, 5, 6, 7].map(NodeId);
+        for (i, id) in nodes.into_iter().enumerate() {
+            let mut node = model.nodes[i].clone();
+            node.id = id;
+            node.coord[0] += dx_mm;
+            node.coord[1] += dy_mm;
+            model.nodes.push(node);
+        }
+        model.add_enclosed_wall_plate_from_nodes(&nodes, model.wall_plates[0].clone());
+        model.wall_assignment_regions.regions.reverse();
+        let expected = if duplicate {
+            [0, 1, 2, 3].map(NodeId)
+        } else {
+            nodes
+        };
+        assert_eq!(
+            model.wall_plates[1].boundary_nodes(&model).unwrap(),
+            expected
+        );
+        let result = if duplicate {
+            Err(CoreError::DuplicateId(
+                "WallPlate 1 は他の壁版と同じ境界を持つ".into(),
+            ))
+        } else {
+            Ok(())
+        };
+        assert_eq!(model.validate(), result, "変位 [{dx_mm}, {dy_mm}, 0] mm");
+    }
+}
+
+#[test]
+fn 基準梁は検証前に割当が重複していても床板を最初に参照する領域で照合する() {
+    let mut model = fixture::with_plate(false);
+    let mut other = model.floor_assignment_regions.regions[0].clone();
+    other.id = FloorPlateAssignmentRegionId(42);
+    model.slabs[0].plate.datum = crate::model::SlabDatum::Beam(other.boundary[0].support);
+    other.boundary.remove(0);
+    model.floor_assignment_regions.regions.push(other);
+    model.validate_reference_ids().unwrap();
+    model.floor_assignment_regions.regions.reverse();
+    assert_eq!(
+        model.validate_reference_ids(),
+        Err(CoreError::DanglingRef(
+            "床板 0 の基準梁が支持辺にありません".into()
+        ))
+    );
+}
 
 fn boundary() -> Vec<SupportBoundary> {
     (0..4)

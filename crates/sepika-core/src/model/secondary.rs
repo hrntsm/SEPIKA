@@ -1,6 +1,8 @@
 //! 二次部材（小梁・間柱）。全体解析（剛性行列）には算入しない。
 
+use super::support_axis::SupportAxes;
 use super::*;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BeamDirection {
@@ -446,12 +448,13 @@ impl Model {
 
     /// 二次部材小梁の基準材軸を集める。
     pub fn secondary_beam_axes(&self) -> Vec<SecondaryBeamAxis> {
+        let mut axes = SupportAxes::new(self);
         let mut out = Vec::new();
         for sm in self.beams() {
             if sm.kind != SecondaryMemberKind::Beam {
                 continue;
             }
-            let Some((a, b, len)) = self.secondary_member_axis(sm) else {
+            let Some((a, b, len)) = axes.member_axis(sm) else {
                 continue;
             };
             out.push(SecondaryBeamAxis {
@@ -466,34 +469,9 @@ impl Model {
         out
     }
 
-    /// 二次部材の両端座標 `[mm]` を端番号順に返す。片持ちは支持端（0）と自由端（1）。
-    /// 支持端アンカーや片持ち自由端の構面が解決できなければ `None`。
-    pub fn secondary_member_end_points(
-        &self,
-        sm: &SecondaryMember,
-    ) -> Option<([f64; 3], [f64; 3])> {
-        match sm.ends {
-            SecondaryMemberEnds::Supported([a, b]) => {
-                Some((self.anchor_point(a)?, self.anchor_point(b)?))
-            }
-            SecondaryMemberEnds::Cantilever {
-                support,
-                free_end_vector,
-            } => {
-                let p = self.anchor_point(support)?;
-                let q = self.cantilever_free_point(sm.kind, p, free_end_vector)?;
-                Some((p, q))
-            }
-            SecondaryMemberEnds::Detached([p0, p1]) => Some((p0, p1)),
-        }
-    }
-
-    /// 片持ち自由端を支持端基準の構面内ベクトル [mm] から 3 次元座標へ解決する。
-    ///
-    /// 小梁は水平面（全体 XY）、間柱は鉛直構面の局所座標 `(s, z)` を基底とする。
-    /// 間柱は鉛直のため `s` 成分は 0 になる（0 でない場合は支持端を通る構面方向を
-    /// [`crate::region_gen::wall::wall_planes`] から一意に取れるときに限り解決する）。
-    pub(crate) fn cantilever_free_point(
+    /// 片持ち自由端を支持端と構面内ベクトル [mm] から求める。小梁は XY、間柱は構面内の (s, z)。
+    /// 間柱で s 方向の移動が許容差を超え、構面を特定できない場合は None。
+    pub(super) fn cantilever_free_point(
         &self,
         kind: SecondaryMemberKind,
         support: [f64; 3],
@@ -526,16 +504,6 @@ impl Model {
             .filter(|&(origin, direction)| is_on_line(origin, direction, [p[0], p[1]]));
         let (_, direction) = planes.next()?;
         planes.next().is_none().then_some(direction)
-    }
-
-    /// 二次部材の材軸 `(始端座標, 終端座標, 材軸長さ)` `[mm]` を返す。
-    ///
-    /// [`SecondaryMember::ends`] の支持部材アンカー（片持ちは支持端と自由端ベクトル）
-    /// から解決する。
-    pub fn secondary_member_axis(&self, sm: &SecondaryMember) -> Option<([f64; 3], [f64; 3], f64)> {
-        let (p0, p1) = self.secondary_member_end_points(sm)?;
-        let len = crate::geom::vec3::dist(p0, p1);
-        (len > 1e-9).then_some((p0, p1, len))
     }
 
     /// 二次部材と実材軸の両端 [mm] が一致する主架構曲げ線材。両端の順序と表示専用偏心は問わない。
@@ -945,7 +913,6 @@ pub fn validate_secondary_members(
     members: &[&SecondaryMember],
 ) -> Result<(), crate::error::CoreError> {
     use crate::error::CoreError;
-    let mut attest: Vec<(SecondaryMemberId, SecondaryMemberEnds)> = Vec::new();
     for sm in members {
         if sm
             .display_local_axis
@@ -962,38 +929,38 @@ pub fn validate_secondary_members(
                 sm.id.0
             )));
         }
-        attest.push((sm.id, sm.ends));
     }
-    let mut ids = std::collections::HashSet::new();
-    for (id, ends) in &attest {
-        if !ids.insert(*id) {
+    let mut index_of = HashMap::with_capacity(members.len());
+    for (i, sm) in members.iter().enumerate() {
+        if index_of.insert(sm.id, i).is_some() {
             return Err(CoreError::DuplicateId(format!(
                 "SecondaryMemberId({})",
-                id.0
+                sm.id.0
             )));
         }
-        ends.validate_geometry().map_err(|reason| {
-            CoreError::DanglingRef(format!("SecondaryMember {} の{reason}", id.0))
+        sm.ends.validate_geometry().map_err(|reason| {
+            CoreError::DanglingRef(format!("SecondaryMember {} の{reason}", sm.id.0))
         })?;
     }
-    for (id, ends) in &attest {
-        for anchor in ends.anchors() {
+    for sm in members {
+        for anchor in sm.ends.anchors() {
             if let SupportMemberId::Secondary(target) = anchor.support {
-                if target == *id || !ids.contains(&target) {
+                if target == sm.id || !index_of.contains_key(&target) {
                     return Err(CoreError::DanglingRef(format!(
                         "SecondaryMember {} -> SecondaryMember {}",
-                        id.0, target.0
+                        sm.id.0, target.0
                     )));
                 }
             }
         }
     }
-    reject_support_cycles(&attest)
+    reject_support_cycles(members, &index_of)
 }
 
 /// 支持グラフ（二次部材 → 支持する二次部材）に閉路があれば拒否する。
 fn reject_support_cycles(
-    members: &[(SecondaryMemberId, SecondaryMemberEnds)],
+    members: &[&SecondaryMember],
+    index_of: &HashMap<SecondaryMemberId, usize>,
 ) -> Result<(), crate::error::CoreError> {
     use crate::error::CoreError;
     #[derive(Clone, Copy, PartialEq)]
@@ -1001,12 +968,10 @@ fn reject_support_cycles(
         Visiting,
         Done,
     }
-    let index_of: std::collections::HashMap<SecondaryMemberId, usize> =
-        members.iter().enumerate().map(|(i, m)| (m.0, i)).collect();
     fn visit(
         i: usize,
-        members: &[(SecondaryMemberId, SecondaryMemberEnds)],
-        index_of: &std::collections::HashMap<SecondaryMemberId, usize>,
+        members: &[&SecondaryMember],
+        index_of: &HashMap<SecondaryMemberId, usize>,
         marks: &mut [Option<Mark>],
     ) -> Result<(), CoreError> {
         match marks[i] {
@@ -1014,17 +979,15 @@ fn reject_support_cycles(
             Some(Mark::Visiting) => {
                 return Err(CoreError::DanglingRef(format!(
                     "二次部材の支持グラフが循環しています（SecondaryMemberId({})）",
-                    members[i].0 .0
+                    members[i].id.0
                 )));
             }
             None => {}
         }
         marks[i] = Some(Mark::Visiting);
-        for anchor in members[i].1.anchors() {
+        for anchor in members[i].ends.anchors() {
             if let SupportMemberId::Secondary(id) = anchor.support {
-                if let Some(&j) = index_of.get(&id) {
-                    visit(j, members, index_of, marks)?;
-                }
+                visit(index_of[&id], members, index_of, marks)?;
             }
         }
         marks[i] = Some(Mark::Done);
@@ -1032,7 +995,7 @@ fn reject_support_cycles(
     }
     let mut marks = vec![None; members.len()];
     for i in 0..members.len() {
-        visit(i, members, &index_of, &mut marks)?;
+        visit(i, members, index_of, &mut marks)?;
     }
     Ok(())
 }

@@ -144,20 +144,7 @@ mod tests {
     use super::*;
     use crate::ids::NodeId;
 
-    fn model_with_nodes(pts: &[[f64; 3]]) -> Model {
-        let mut m = Model::default();
-        for (i, p) in pts.iter().enumerate() {
-            m.nodes.push(Node {
-                id: NodeId(i as u32),
-                coord: *p,
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            });
-        }
-        m
-    }
+    use crate::model::assignment_fixture::model_with_nodes;
 
     #[test]
     fn test_boundary_coords_and_area() {
