@@ -1,11 +1,5 @@
-//! AD-HOC PERF PROBE -- measures the wall-clock cost of
-//! `sepika_core::region_gen::wall::wall_planes`（`generate_wall_region_boundaries`
-//! を通じて計測する）on synthetic regular column-grid models.
-//!
-//! Run (release, single-threaded so wall time is not muddied by test
-//! parallelism; timings are printed via --nocapture):
-//!
-//!   cargo test --release -p sepika-core --test perf_probe -- --nocapture --test-threads=1 --ignored
+//! 1 層の規則格子で壁領域の境界検出と版割当領域の再構築を手動計測する。
+//! `cargo test --locked --release -p sepika-core --test perf_probe -- --nocapture --test-threads=1 --ignored`
 
 use std::time::Instant;
 
@@ -44,11 +38,10 @@ fn beam(id: u32, i: u32, j: u32) -> ElementData {
     }
 }
 
-/// nx × ny 本の通り芯 × 1 層の直交格子骨組（柱・梁とも RC 概算断面は不要、
-/// `region_gen` は要素種別と節点座標しか見ないため断面・材料は付けない）。
+/// 上下に梁のある 1 層の直交格子。領域の検出に断面と材料は使わない。
 fn build_grid_model(nx: usize, ny: usize) -> Model {
-    let bay = 6000.0_f64;
-    let story_h = 3500.0_f64;
+    let bay_mm = 6000.0;
+    let story_height_mm = 3500.0;
     let mut model = Model::default();
 
     let node_id = |level: usize, i: usize, j: usize| -> u32 { ((level * ny + j) * nx + i) as u32 };
@@ -57,9 +50,9 @@ fn build_grid_model(nx: usize, ny: usize) -> Model {
             for i in 0..nx {
                 model.nodes.push(node(
                     node_id(level, i, j),
-                    i as f64 * bay,
-                    j as f64 * bay,
-                    level as f64 * story_h,
+                    i as f64 * bay_mm,
+                    j as f64 * bay_mm,
+                    level as f64 * story_height_mm,
                 ));
             }
         }
@@ -101,6 +94,7 @@ fn run_case(label: &str, nx: usize, ny: usize) {
     let start = Instant::now();
     let boundaries = generate_wall_region_boundaries(&model);
     let elapsed = start.elapsed();
+    assert_eq!(boundaries.len(), nx * (ny - 1) + ny * (nx - 1));
     println!(
         "{label}: {nx}x{ny} 柱={columns:>5} 要素={:>6} -> 壁境界={:>4} 個, {:>8.3}ms",
         model.elements.len(),
@@ -110,11 +104,46 @@ fn run_case(label: &str, nx: usize, ny: usize) {
 }
 
 #[test]
-#[ignore = "perf probe, not a correctness test -- run explicitly with --release --ignored"]
+#[ignore = "壁領域の境界検出を release で手動計測する"]
 fn perf_probe_wall_planes() {
     run_case("A  5x5  ", 5, 5);
     run_case("B 10x10 ", 10, 10);
     run_case("C 15x15 ", 15, 15);
     run_case("D 20x20 ", 20, 20);
     run_case("E 30x30 ", 30, 30);
+}
+
+#[test]
+#[ignore = "割当領域の再構築を release で手動計測する"]
+fn perf_probe_assignment_regions() {
+    let mut model = build_grid_model(20, 20);
+    let start = Instant::now();
+    let overlaps = model.same_kind_support_overlaps();
+    let overlap_time = start.elapsed();
+    assert!(overlaps.is_empty());
+    println!("20x20 支持部材の重なり検出 {overlap_time:.3?}");
+
+    model.rebuild_assignment_regions().unwrap();
+    let floors = model.floor_assignment_regions.clone();
+    let walls = model.wall_assignment_regions.clone();
+    assert_eq!(floors.regions.len(), 722);
+    assert_eq!(walls.regions.len(), 760);
+
+    for (order, reverse) in [("同順", false), ("逆順", true)] {
+        if reverse {
+            model.floor_assignment_regions.regions.reverse();
+            model.wall_assignment_regions.regions.reverse();
+        }
+        let start = Instant::now();
+        let floor = model.rebuild_floor_assignment_regions();
+        let floor_time = start.elapsed();
+        let start = Instant::now();
+        let wall = model.rebuild_wall_assignment_regions();
+        let wall_time = start.elapsed();
+        assert!(floor.rejection.is_none() && wall.rejection.is_none());
+        assert_eq!((floor.preserved, wall.preserved), (722, 760));
+        assert_eq!(model.floor_assignment_regions, floors);
+        assert_eq!(model.wall_assignment_regions, walls);
+        println!("20x20 {order} 床板 {floor_time:.3?} 壁版 {wall_time:.3?}");
+    }
 }

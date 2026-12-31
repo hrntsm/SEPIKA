@@ -642,10 +642,10 @@ fn dedup_boundaries(boundaries: &mut Vec<Vec<SupportBoundary>>) {
     boundaries.retain(|boundary| seen.insert(boundary_key(boundary)));
 }
 
-#[derive(Clone, Copy)]
 struct HalfEdge {
     to: usize,
-    edge: SupportBoundary,
+    // 使用済みの半辺も逆向きの辺から見た接続順には必要になる。
+    edge: Option<SupportBoundary>,
 }
 
 /// 支持部材の線分から閉領域の境界を面走査で求める。
@@ -663,19 +663,23 @@ fn scan_bounded_regions<'a>(
         SupportMemberId::Primary(_) => 0,
         SupportMemberId::Secondary(_) => 1,
     });
-    let endpoints: Vec<_> = segments
+    let mut endpoints: Vec<_> = segments
         .iter()
         .flat_map(|segment| [segment.start, segment.end])
         .collect();
-    let mut points: Vec<[f64; 2]> = Vec::new();
-    let mut around: HashMap<usize, Vec<HalfEdge>> = HashMap::new();
+    // 許容差内でも別の位置で材軸を分割しうるので、完全に一致する端点だけをまとめる。
+    endpoints.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    endpoints.dedup();
+    let mut points = Vec::new();
+    let mut around: Vec<Vec<HalfEdge>> = Vec::new();
+    let mut cuts = Vec::new();
     for segment in &segments {
-        let mut cuts = vec![0.0, 1.0];
+        cuts.clear();
+        cuts.extend([0.0, 1.0]);
         cuts.extend(
             endpoints
                 .iter()
-                .filter_map(|point| point_on_segment_fraction(*point, segment))
-                .filter(|t| *t > 1e-9 && *t < 1.0 - 1e-9),
+                .filter_map(|&point| interior_fraction(point, segment)),
         );
         cuts.sort_by(f64::total_cmp);
         cuts.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
@@ -688,71 +692,62 @@ fn scan_bounded_regions<'a>(
                 interpolate_scalar(segment.axis_span, interval[0]),
                 interpolate_scalar(segment.axis_span, interval[1]),
             ];
-            around.entry(a).or_default().push(HalfEdge {
+            around.resize_with(points.len(), Vec::new);
+            around[a].push(HalfEdge {
                 to: b,
-                edge: SupportBoundary {
+                edge: Some(SupportBoundary {
                     support: segment.support,
                     span,
-                },
+                }),
             });
-            around.entry(b).or_default().push(HalfEdge {
+            around[b].push(HalfEdge {
                 to: a,
-                edge: SupportBoundary {
+                edge: Some(SupportBoundary {
                     support: segment.support,
                     span: [span[1], span[0]],
-                },
+                }),
             });
         }
     }
-    for (&from, edges) in &mut around {
+    let mut starts = Vec::new();
+    for (from, edges) in around.iter_mut().enumerate() {
         let origin = points[from];
         edges.sort_by(|a, b| angle(origin, points[a.to]).total_cmp(&angle(origin, points[b.to])));
+        starts.extend(edges.iter().map(|edge| (from, edge.to)));
     }
-    let edge_count = around.values().map(Vec::len).sum::<usize>();
-    let mut starts: Vec<(usize, usize)> = around
-        .iter()
-        .flat_map(|(&from, edges)| edges.iter().map(move |edge| (from, edge.to)))
-        .collect();
     starts.sort_unstable();
-    let mut visited = HashSet::new();
     let mut regions = Vec::new();
     let mut unclosed = 0;
     for start in starts {
-        if visited.contains(&start) {
-            continue;
-        }
         let mut current = start;
         let mut boundary = Vec::new();
         let mut vertices = Vec::new();
-        let mut closed = false;
-        for _ in 0..=edge_count {
-            if !visited.insert(current) {
-                break;
-            }
-            vertices.push(points[current.0]);
-            let Some(edges) = around.get(&current.0) else {
-                break;
+        let closed = loop {
+            let (from, to) = current;
+            let Some(edge) = around[from]
+                .iter_mut()
+                .find(|e| e.to == to)
+                .and_then(|e| e.edge.take())
+            else {
+                break false;
             };
-            let Some(edge) = edges.iter().find(|edge| edge.to == current.1) else {
-                break;
+            vertices.push(points[from]);
+            boundary.push(edge);
+            let next = &around[to];
+            let Some(reverse) = next.iter().position(|edge| edge.to == from) else {
+                break false;
             };
-            boundary.push(edge.edge);
-            let Some(next_edges) = around.get(&current.1) else {
-                break;
-            };
-            let Some(reverse) = next_edges.iter().position(|edge| edge.to == current.0) else {
-                break;
-            };
-            let next = next_edges[(reverse + next_edges.len() - 1) % next_edges.len()].to;
-            current = (current.1, next);
+            current = (to, next[(reverse + next.len() - 1) % next.len()].to);
             if current == start {
-                closed = true;
-                break;
+                break true;
             }
+        };
+        if boundary.is_empty() {
+            continue;
         }
         if !closed {
             unclosed += 1;
-        } else if boundary.len() >= 3 && signed_area(&vertices) > 0.0 {
+        } else if boundary.len() >= 3 && crate::geom::polygon::signed_area(&vertices) > 0.0 {
             let boundary = normalize_boundary(boundary);
             regions.push((boundary_key(&boundary), boundary));
         }
@@ -774,7 +769,7 @@ fn segment_is_valid(segment: &SupportMemberSegment) -> bool {
         && valid_span(segment.axis_span)
 }
 
-fn point_on_segment_fraction(point: [f64; 2], segment: &SupportMemberSegment) -> Option<f64> {
+fn interior_fraction(point: [f64; 2], segment: &SupportMemberSegment) -> Option<f64> {
     let delta = [
         segment.end[0] - segment.start[0],
         segment.end[1] - segment.start[1],
@@ -785,11 +780,15 @@ fn point_on_segment_fraction(point: [f64; 2], segment: &SupportMemberSegment) ->
     }
     let offset = [point[0] - segment.start[0], point[1] - segment.start[1]];
     let t = (offset[0] * delta[0] + offset[1] * delta[1]) / length_squared;
+    if !(t > 1e-9 && t < 1.0 - 1e-9) {
+        return None;
+    }
     let projected = interpolate(segment.start, segment.end, t);
-    ((projected[0] - point[0]).abs() <= 1e-6
-        && (projected[1] - point[1]).abs() <= 1e-6
-        && (-1e-9..=1.0 + 1e-9).contains(&t))
-    .then_some(t.clamp(0.0, 1.0))
+    same_point(projected, point).then_some(t)
+}
+
+fn same_point(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() <= 1e-6 && (a[1] - b[1]).abs() <= 1e-6
 }
 
 fn interpolate(start: [f64; 2], end: [f64; 2], t: f64) -> [f64; 2] {
@@ -804,10 +803,7 @@ fn interpolate_scalar(span: [f64; 2], t: f64) -> f64 {
 }
 
 fn point_index(points: &mut Vec<[f64; 2]>, point: [f64; 2]) -> usize {
-    if let Some(index) = points
-        .iter()
-        .position(|p| (p[0] - point[0]).abs() <= 1e-6 && (p[1] - point[1]).abs() <= 1e-6)
-    {
+    if let Some(index) = points.iter().position(|&p| same_point(p, point)) {
         index
     } else {
         points.push(point);
@@ -817,15 +813,6 @@ fn point_index(points: &mut Vec<[f64; 2]>, point: [f64; 2]) -> usize {
 
 fn angle(origin: [f64; 2], point: [f64; 2]) -> f64 {
     (point[1] - origin[1]).atan2(point[0] - origin[0])
-}
-
-fn signed_area(points: &[[f64; 2]]) -> f64 {
-    points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
-        .sum::<f64>()
-        * 0.5
 }
 
 fn normalize_boundary(boundary: Vec<SupportBoundary>) -> Vec<SupportBoundary> {
@@ -1698,6 +1685,37 @@ mod tests {
             .regions
             .iter()
             .all(|region| { region.id != old_id && region.assignment == PlateAssignment::Unset }));
+    }
+
+    #[test]
+    fn 小梁の取付きは距離の許容差を含み材軸端の除外範囲を含まない() {
+        let girders = [
+            segment(0, [0.0, 0.0], [4096.0, 0.0]),
+            segment(1, [4096.0, 0.0], [4096.0, 2048.0]),
+            segment(2, [0.0, 2048.0], [4096.0, 2048.0]),
+            segment(3, [0.0, 0.0], [0.0, 2048.0]),
+        ];
+        // 4096 mm の大梁で材軸位置 1e-9 に当たるのは始端から 4.096e-6 mm。
+        for (x_mm, gap_mm, expected) in [
+            (2048.0, 1e-6, 2),
+            (2048.0, 1e-6_f64.next_up(), 1),
+            (4.096e-6, 0.0, 1),
+            (4.096e-6_f64.next_up(), 0.0, 2),
+        ] {
+            let beam = SupportMemberSegment {
+                support: SupportMemberId::Secondary(SecondaryMemberId(0)),
+                axis_span: [0.0, 1.0],
+                start: [x_mm, gap_mm],
+                end: [x_mm, 2048.0],
+            };
+            let mut regions = FloorPlateAssignmentRegions::default();
+            let report = regions.rebuild(&girders, &[beam]);
+            assert_eq!(
+                (report.created_unset, report.unclosed),
+                (expected, 0),
+                "{x_mm}, {gap_mm}"
+            );
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@
 //! `proj` が `None` を返す節点を含む閉路は捨てる。
 
 use crate::ids::{ElemId, NodeId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub mod floor;
 pub mod wall;
@@ -61,7 +61,7 @@ pub(crate) fn scan_faces<P, T: Copy>(edges: &[Edge<T>], proj: P) -> (Vec<Face<T>
 where
     P: Fn(NodeId) -> Option<[f64; 2]>,
 {
-    let mut half: HashMap<(NodeId, NodeId), T> = HashMap::new();
+    let mut half = HashMap::with_capacity(edges.len() * 2);
     for e in edges {
         if e.a == e.b {
             continue;
@@ -81,26 +81,19 @@ where
         list.sort_by(|x, y| angle_at(&proj, origin, *x).total_cmp(&angle_at(&proj, origin, *y)));
     }
 
-    let mut visited: HashSet<(NodeId, NodeId)> = HashSet::new();
     let mut faces = Vec::new();
     let mut unclosed = 0;
     let mut starts: Vec<(NodeId, NodeId)> = half.keys().copied().collect();
     starts.sort_by_key(|(a, b)| (a.0, b.0));
 
     for start in starts {
-        if visited.contains(&start) {
-            continue;
-        }
         let mut boundary = Vec::new();
         let mut face_edges = Vec::new();
         let mut cur = start;
         let mut closed = false;
-        for _ in 0..=half.len() {
-            if !visited.insert(cur) {
-                break;
-            }
+        while let Some(edge) = half.remove(&cur) {
             boundary.push(cur.0);
-            face_edges.push(half[&cur]);
+            face_edges.push(edge);
             let Some(next) = next_half_edge(&around, cur) else {
                 break;
             };
@@ -109,6 +102,9 @@ where
                 closed = true;
                 break;
             }
+        }
+        if boundary.is_empty() {
+            continue;
         }
         if !closed {
             unclosed += 1;
