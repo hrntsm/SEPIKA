@@ -2,7 +2,8 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
-| [0325](../0325-rc-joint-plane-and-supported-span.md) | QD1・Q0の下柱面による内法、基礎接合部と上鉄骨柱への準用、面内検定と警告の区別 | — |
+| [0368](../0368-foundation-joint-hold.md) | 基礎のRC柱梁接合部の一次設計を一律に保留 | — |
+| [0325](../0325-rc-joint-plane-and-supported-span.md) | QD1・Q0の下柱面による内法、上鉄骨柱への準用、面内検定と警告の区別 | [0368](../0368-foundation-joint-hold.md) |
 | [0222](../0222-rc-primary-design-section-and-slab-assumptions.md) | RC梁・柱の一次設計の指定断面と床板・支点、損傷制御の合算応答 | — |
 | [0216](../0216-rc-joint-assumed-through-reinforcement.md) | RC柱梁接合部の通し配筋の仮定。偏心・段違い、定着と帯筋 | — |
 | [0202](../0202-newrc-source-applicability.md) | NewRC は原典で適用条件を確認できる範囲に限る | — |

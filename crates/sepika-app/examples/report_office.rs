@@ -904,6 +904,28 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
 }
 
 #[test]
+fn 青葉の基礎の柱梁接合部は短期四組合せで節点ごとに検定を保留する() {
+    let mut app = App::default();
+    prepare_office(&mut app).unwrap();
+    let report = app.diagnostic_report();
+    let rows = report.iter().flat_map(|s| &s.rows);
+    assert!(!rows.clone().any(|r| r.diagnostic.code == "D07028"));
+    for node in [0, 3, 6, 9, 12, 15, 18, 21, 24, 26, 29, 32, 35, 37, 40, 43] {
+        let target = Some(sepika_core::diagnostic::DiagTarget::Node(
+            sepika_core::ids::NodeId(node),
+        ));
+        assert_eq!(
+            rows.clone()
+                .filter(|r| r.diagnostic.target == target
+                    && r.diagnostic.code == "D07027"
+                    && r.diagnostic.contains("基礎の柱梁接合部は一律に検定を保留"))
+                .count(),
+            4
+        );
+    }
+}
+
+#[test]
 fn 青葉の鋼ブレースの伝達力と確定ステップ別の梁の仮定を診断する() {
     let mut app = App::default();
     prepare_office(&mut app).unwrap();
