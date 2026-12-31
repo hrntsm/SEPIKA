@@ -453,14 +453,6 @@ pub fn edit(
                 .steel_shear_area_mm2(section)
                 .ok_or_else(|| anyhow!("この断面はせん断有効断面積の編集対象外です"))?;
             let source = if input.trim().is_empty() {
-                if basis == PropertyBasis::Shape {
-                    let (asy, asz) = section
-                        .shape
-                        .as_ref()
-                        .and_then(|s| s.steel_shear_areas_mm2())
-                        .ok_or_else(|| anyhow!("この断面は自動算定できません"))?;
-                    ensure!(area_mm2 != [asz, asy][mode], "変更はありません");
-                }
                 d.ops.push(Box::new(ResetSectionShearArea { id, field }));
                 "自動"
             } else {
@@ -472,18 +464,18 @@ pub fn edit(
                     value.is_finite() && value > 0.,
                     "面積は正の有限値で入力してください"
                 );
-                ensure!(
-                    basis != PropertyBasis::Supplied || area_mm2 != value,
-                    "変更はありません"
-                );
                 d.ops.push(Box::new(SetSectionField { id, field, value }));
                 "指定"
             };
             let preview = d.preview(&s.project)?;
-            let (after_mm2, _) = preview
+            let (after_mm2, after_basis) = preview
                 .section(id)
                 .and_then(|section| field.steel_shear_area_mm2(section))
                 .ok_or_else(|| anyhow!("変更後のせん断有効断面積を確認できません"))?;
+            ensure!(
+                (area_mm2, basis) != (after_mm2, after_basis),
+                "変更はありません"
+            );
             d.lines.clear();
             d.mark_section_targets(&s.project, id, None)?;
             format!(

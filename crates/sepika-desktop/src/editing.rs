@@ -6052,6 +6052,13 @@ mod tests {
         for text in ["NaN", "inf", "0", "-1", "12,34", ""] {
             assert!(edit(&s, 0, text).is_err(), "{text}");
         }
+        let same_value = asz.to_string();
+        let draft = edit(&s, 0, &same_value).unwrap();
+        s.project.commit(draft.ops, "Asz 同値指定").unwrap();
+        assert!(edit(&s, 0, &same_value).is_err());
+        let draft = edit(&s, 0, "").unwrap();
+        s.project.commit(draft.ops, "Asz 同値自動").unwrap();
+        assert!(edit(&s, 0, "").is_err());
         let draft = edit(&s, 0, "3012.3456789").unwrap();
         assert!(draft.lines.len() > 1);
         assert!(
