@@ -18,7 +18,7 @@ impl DiagramPlane {
         }
     }
 
-    /// 張り出し側の曲げモーメントの勾配がせん断力と一致する符号。
+    /// 曲げモーメントの材軸方向の勾配をせん断力と一致させる符号。
     pub fn moment_sign(self) -> f64 {
         match self {
             Self::Ey => 1.0,
@@ -36,7 +36,7 @@ impl DiagramPlane {
     }
 }
 
-/// 梁の評価断面間を少なくとも 1 分割し、(材軸比 ξ, 張り出し側曲げモーメント [N·mm]) を ξ 昇順で返す。
+/// 梁の評価断面間を少なくとも 1 分割し、(材軸比 ξ, Mz または −My [N·mm]) を ξ 昇順で返す。
 /// 表示用の補間であり、検定用内力の算出には使用しない。
 pub fn moment_curve_samples(
     forces: &MemberForces,

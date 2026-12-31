@@ -80,6 +80,32 @@ fn 丸めて境界に見える検定比を超過側の表示と区別する() {
     assert_eq!(show(1.), ("1.000".into(), RATIO_LEGEND[1].1));
     assert_eq!(show(1.00001), (">1.000".into(), RATIO_LEGEND[2].1));
 }
+#[test]
+fn 自重時の軸組図で水平梁の正曲げは青で下向きに負曲げは朱で上向きに描く() {
+    let mut s = State::default();
+    s.project.linear = Some(s.project.session.linear_preview_task("DL".into())().unwrap());
+    let rect = Rect {
+        x: 0.,
+        y: 0.,
+        w: 800.,
+        h: 600.,
+    };
+    let mut sheet = Sheet::new(&s, Key::new(&s, View::Elevation, rect, 0), 0);
+    let mut beams = std::mem::take(&mut sheet.shapes);
+    beams.retain(|shape| shape.edges().any(|(a, b)| a[1] == b[1] && a[0] != b[0]));
+    sheet.lines.clear();
+    sheet.draw_results(&s, &beams, Plot::Force(ForceComponent::Mz), 1., false);
+
+    let mut colors = std::collections::HashSet::new();
+    for &Line(a, b, _, ink, ..) in &sheet.lines {
+        if a[0] == b[0] && a[1] != b[1] {
+            assert_eq!(ink, if b[1] > a[1] { PLUS } else { MINUS });
+            colors.insert(ink);
+        }
+    }
+    assert_eq!(colors.len(), 2);
+}
+
 fn along(p: Point, dir: Point, t: f32) -> Point {
     [p[0] + dir[0] * t, p[1] + dir[1] * t]
 }
