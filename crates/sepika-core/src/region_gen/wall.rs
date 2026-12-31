@@ -50,6 +50,7 @@ use crate::ids::{ElemId, NodeId};
 #[cfg(test)]
 use crate::model::ElementKind;
 use crate::model::{ElementData, Model};
+use smallvec::SmallVec;
 use std::collections::HashMap;
 
 /// 局所座標 `(s, z)` での部材の最小長さ [mm]。3 次元長さではなく射影後の長さで判定する
@@ -230,7 +231,7 @@ struct LineIndex {
     /// 見出し角 `θ` の量子化刻み（`2θ` 側は `2 * ang_res`）。
     ang_res: f64,
     lines: Vec<([f64; 2], [f64; 2])>,
-    buckets: HashMap<(i64, i64, i64), Vec<usize>>,
+    buckets: HashMap<(i64, i64, i64), SmallVec<[usize; 2]>>,
 }
 
 impl LineIndex {
@@ -264,9 +265,9 @@ impl LineIndex {
     fn insert(&mut self, p: [f64; 2], q: [f64; 2], direction: [f64; 2]) {
         let key @ (bc, bs, bo) = self.key(p, direction);
         // 量子化の境界をまたぐ同一構面もあるため、隣接セルまで実距離で照合する。
-        for dc in -1..=1 {
-            for ds in -1..=1 {
-                for doff in -1..=1 {
+        for dc in [0, -1, 1] {
+            for ds in [0, -1, 1] {
+                for doff in [0, -1, 1] {
                     let Some(indices) = self.buckets.get(&(bc + dc, bs + ds, bo + doff)) else {
                         continue;
                     };
@@ -381,7 +382,7 @@ impl<T> WallMembers<T> {
         &self,
         outside: impl Fn([f64; 2]) -> bool,
     ) -> impl Iterator<Item = &(T, [f64; 3], [f64; 3])> {
-        let mut indices = Vec::new();
+        let mut indices = SmallVec::<[usize; 8]>::new();
         for (xy, group) in &self.starts {
             if outside(*xy) {
                 continue;
