@@ -53,6 +53,7 @@ impl Shell {
         if !self.mobile.active
             || self.start.visible
             || self.contact.is_some()
+            || self.preedit.is_some()
             || self.editor.guard.is_some()
         {
             return;
@@ -60,6 +61,14 @@ impl Shell {
         let p = g.point;
         if matches!(g.kind, End | Move) {
             if matches!(g.kind, End) {
+                if let Some(pick) = &mut self.picking {
+                    pick.end = p;
+                    if !pick.moved() {
+                        self.picking = None;
+                        cx.notify();
+                        return;
+                    }
+                }
                 self.finish_pick(p, cx);
             } else if let Some(pick) = &mut self.picking {
                 pick.end = p;
@@ -84,6 +93,7 @@ impl Shell {
                 let mode = self.mobile.selection.unwrap_or(Selection::Replace);
                 let mut pick = WindowPick::new(view, p, mode);
                 pick.open_member = matches!(g.kind, Hold);
+                pick.touch_point = matches!(g.kind, Tap);
                 if self.begin_pick(pick, cx) && !matches!(g.kind, Begin) {
                     self.finish_pick(p, cx);
                 }

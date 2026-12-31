@@ -278,7 +278,8 @@ impl Controls<'_, '_> {
         let p = &self.s.project;
         let cfg = &p.output;
         let o = cfg.options;
-        let btn = |label: &str, cmd, on| self.button(label.to_owned(), Action::Output(cmd), on);
+        let btn =
+            |label: &str, cmd, on| self.panel_button(label.to_owned(), Action::Output(cmd), on);
         let mut top = row()
             .flex_wrap()
             .child(bold(p.title.clone()).truncate().flex_1())

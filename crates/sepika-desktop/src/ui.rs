@@ -160,6 +160,8 @@ struct WindowPick {
     mode: Selection,
     #[cfg(target_arch = "wasm32")]
     open_member: bool,
+    #[cfg(target_arch = "wasm32")]
+    touch_point: bool,
 }
 impl WindowPick {
     fn new(view: View, start: [f32; 2], mode: Selection) -> Self {
@@ -170,6 +172,8 @@ impl WindowPick {
             mode,
             #[cfg(target_arch = "wasm32")]
             open_member: false,
+            #[cfg(target_arch = "wasm32")]
+            touch_point: false,
         }
     }
     fn moved(&self) -> bool {
@@ -338,6 +342,7 @@ impl Shell {
         self.dirty = true;
         #[cfg(target_arch = "wasm32")]
         {
+            self.mobile = Default::default();
             self.waiting = None;
             self.hover_wait = None;
         }
@@ -359,6 +364,8 @@ impl Shell {
         self.changed(cx);
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_arch = "wasm32")]
+        self.mobile.dismiss_candidates();
         if matches!(
             self.editor.tool,
             Some(
@@ -453,6 +460,19 @@ impl Shell {
         }
         let r = sheet.rect;
         let b = [p[0].clamp(r.x, r.x + r.w), p[1].clamp(r.y, r.y + r.h)];
+        #[cfg(target_arch = "wasm32")]
+        if drag.touch_point && !self.state.through && self.editor.tool.is_none() {
+            let hits = mobile::nearby(sheet, drag.start);
+            if hits.len() > 1 {
+                self.mobile.show_candidates(hits, drag.mode);
+                self.dirty = true;
+                cx.notify();
+                return;
+            }
+            self.state.select(hits, drag.mode);
+            self.after_pick(drag.mode, cx);
+            return;
+        }
         let ids = if drag.moved() {
             sheet.pick(drag.start, Some(b), self.state.through)
         } else {
@@ -472,6 +492,9 @@ impl Shell {
         if drag.open_member {
             self.mobile.member();
         }
+        self.after_pick(mode, cx);
+    }
+    fn after_pick(&mut self, mode: Selection, cx: &mut Context<Self>) {
         if self.state.selection.len() == 1
             && matches!(mode, Selection::Replace | Selection::Segment(_))
             && let Some(i) = self.state.selected
@@ -596,6 +619,13 @@ impl Shell {
         }
         if self.preedit.is_some() {
             return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if matches!(
+            a,
+            Action::View(_) | Action::Level(_) | Action::Axis(_) | Action::Fit | Action::Solid
+        ) {
+            self.mobile.dismiss_candidates();
         }
         if self.review.editing_conditions() && self.editor.guard.is_none() {
             let action = match a {
@@ -746,6 +776,13 @@ impl Shell {
                 "断面リストの表示を変更しました".into()
             }
             Action::Dock(d) => {
+                #[cfg(target_arch = "wasm32")]
+                if self.mobile.active && d == Dock::Sections {
+                    self.mobile.sections();
+                    self.dirty = true;
+                    cx.notify();
+                    return;
+                }
                 s.dock = if s.dock == d && matches!(d, Dock::Help | Dock::Palette) {
                     Dock::Command
                 } else {
@@ -770,6 +807,10 @@ impl Shell {
                 "下部の表示領域を変更しました".into()
             }
             Action::Recorded => {
+                #[cfg(target_arch = "wasm32")]
+                if self.mobile.active {
+                    self.mobile.member();
+                }
                 s.stage = 4;
                 s.inspect = true;
                 s.detail = true;
@@ -1571,6 +1612,10 @@ struct Controls<'a, 'b> {
 }
 
 impl Controls<'_, '_> {
+    fn panel_button(&self, label: impl Into<String>, a: Action, on: bool) -> Div {
+        self.button(label, a, on)
+            .when(self.compact, |b| b.h(px(40.)))
+    }
     fn button(&self, label: impl Into<String>, a: Action, on: bool) -> Div {
         let c = self.c;
         let warm = matches!(a, Action::Select(_) | Action::Part(..));
@@ -1610,6 +1655,7 @@ impl Render for Shell {
         if w < 1. || h < 1. {
             return div().into_any_element();
         }
+        let visible_h = f32::from(window.fully_visible_bounds().bottom()).clamp(1., h);
         if self.start.visible || self.contact.is_some() {
             #[cfg(target_arch = "wasm32")]
             mobile::clear_bounds();
@@ -1624,9 +1670,9 @@ impl Render for Shell {
                 }
             }
             if let Some(form) = &self.contact {
-                return form.view(self, w, h, cx).into_any_element();
+                return form.view(self, w, visible_h, cx).into_any_element();
             }
-            return self.start_view(w, h, cx).into_any_element();
+            return self.start_view(w, visible_h, cx).into_any_element();
         }
         let mut f = self.state.frame(w, h);
         let comparison = if self.editor.tool == Some(Tool::Copy) {
@@ -1641,7 +1687,7 @@ impl Render for Shell {
         }
         batch::layout(&mut f, w, h, table, comparison.is_some());
         #[cfg(target_arch = "wasm32")]
-        let panel = self.mobile_layout(&mut f, w, h);
+        let panel = self.mobile_layout(&mut f, w, visible_h);
         let c = Colors::new(&self.state);
         if !self.started {
             self.started = true;

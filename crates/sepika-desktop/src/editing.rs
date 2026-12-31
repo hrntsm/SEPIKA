@@ -269,17 +269,17 @@ impl Project {
         self.refresh();
         Ok(())
     }
-    pub fn history(&mut self, redo: bool) -> Result<()> {
+    pub fn can_history(&self, redo: bool) -> bool {
         let stack = &self.session.state().scoped.undo;
-        ensure!(
-            if redo {
-                stack.can_redo()
-            } else {
-                stack.can_undo()
-            },
-            "操作履歴がありません"
-        );
-        let old = stack.revision();
+        if redo {
+            stack.can_redo()
+        } else {
+            stack.can_undo()
+        }
+    }
+    pub fn history(&mut self, redo: bool) -> Result<()> {
+        ensure!(self.can_history(redo), "操作履歴がありません");
+        let old = self.session.state().scoped.undo.revision();
         if redo {
             self.session.redo_action()
         } else {

@@ -92,7 +92,7 @@ impl EntityInputHandler for Shell {
         cx: &mut Context<Self>,
     ) {
         if self.accepts_text() {
-            self.preedit = Some(text.to_owned());
+            self.preedit = (!text.is_empty()).then(|| text.to_owned());
         }
         cx.notify();
     }
@@ -143,6 +143,13 @@ impl Shell {
         if !self.accepts_text() || text.chars().any(char::is_control) {
             return;
         }
+        let digits;
+        let text = if self.new_dimensions() || self.editor.tool == Some(Tool::Resize) {
+            digits = dimension_input(text);
+            &digits
+        } else {
+            text
+        };
         let end = self.command.encode_utf16().count();
         let range = range.filter(|r| {
             !(r.start == end
@@ -172,6 +179,21 @@ impl Shell {
     }
 }
 
+fn dimension_input(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '０'..='９' => char::from(b'0' + (ch as u32 - '０' as u32) as u8),
+            '，' | '、' => ',',
+            '．' => '.',
+            '－' | '−' => '-',
+            '＋' => '+',
+            '／' => '/',
+            '　' => ' ',
+            _ => ch,
+        })
+        .collect()
+}
+
 fn replace_utf16(command: &str, range: Range<usize>, text: &str) -> Option<String> {
     let mut units: Vec<_> = command.encode_utf16().collect();
     units.get(range.clone())?;
@@ -183,6 +205,14 @@ fn replace_utf16(command: &str, range: Range<usize>, text: &str) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn 寸法の入力で全角数字と区切りを半角にする() {
+        assert_eq!(
+            dimension_input("６０００、５２００　／３５００／４０００．５"),
+            "6000,5200 /3500/4000.5"
+        );
+        assert_eq!(dimension_input("－９，＋８,−3 梁Ａ"), "-9,+8,-3 梁Ａ");
+    }
     #[test]
     fn 日本語の再変換はutf16単位で置換しサロゲートの分断を拒む() {
         assert_eq!(

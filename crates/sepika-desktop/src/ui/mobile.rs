@@ -31,6 +31,8 @@ enum Page {
     Log,
     Run,
     Report,
+    Sections,
+    Candidates,
     Edit,
 }
 
@@ -41,9 +43,41 @@ pub(super) struct Mobile {
     single: bool,
     rectangle: bool,
     selection: Option<Selection>,
+    keypad: bool,
     panes: Vec<(View, Rect)>,
+    candidates: Vec<usize>,
+    candidate_mode: Option<Selection>,
 }
+pub(super) fn nearby(sheet: &Sheet, [x, y]: [f32; 2]) -> Vec<usize> {
+    let r = sheet.rect;
+    let radius = 10.;
+    let a = [(x + radius).min(r.x + r.w), (y - radius).max(r.y)];
+    let b = [(x - radius).max(r.x), (y + radius).min(r.y + r.h)];
+    let mut hits: Vec<_> = sheet.pick([x, y], None, false).into_iter().collect();
+    let mut around = sheet.pick(a, Some(b), false);
+    for id in &hits {
+        around.remove(id);
+    }
+    hits.extend(around);
+    hits
+}
+
 impl Mobile {
+    pub(super) fn show_candidates(&mut self, hits: Vec<usize>, mode: Selection) {
+        self.candidates = hits;
+        self.candidate_mode = Some(mode);
+        self.page = Page::Candidates;
+    }
+    pub(super) fn dismiss_candidates(&mut self) {
+        if self.page == Page::Candidates {
+            self.close();
+        }
+        self.candidates.clear();
+        self.candidate_mode = None;
+    }
+    pub(super) fn sections(&mut self) {
+        self.page = Page::Sections;
+    }
     pub(super) fn member(&mut self) {
         self.page = Page::Member;
     }
@@ -60,6 +94,9 @@ pub(super) struct Panel {
 impl Shell {
     pub(super) fn mobile_layout(&mut self, f: &mut Frame, w: f32, h: f32) -> Option<Panel> {
         let m = &mut self.mobile;
+        if self.editor.tool != Some(Tool::Resize) || self.editor.guard.is_some() {
+            m.keypad = false;
+        }
         m.active = w < 1080. || h < 600. || coarse();
         if !m.active {
             if !m.panes.is_empty() {

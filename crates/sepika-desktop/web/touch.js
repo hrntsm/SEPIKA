@@ -17,7 +17,18 @@ function send(kind, point, delta = [0, 0], zoom = 0, anchor = point) {
 }
 
 const fingers = new Map();
-let origin, downAt, previousTap, dragging, multi, pane;
+let origin, downAt, waitingTap, doubleTap, dragging, multi, pane, interrupted;
+const doubleTapMs = 280;
+function clearTap() {
+  if (waitingTap) clearTimeout(waitingTap.timer);
+  waitingTap = undefined;
+}
+function finishTap() {
+  if (!waitingTap) return;
+  const { point } = waitingTap;
+  clearTap();
+  send("tap", point);
+}
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const middle = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 const delta = (a, b) => [a[0] - b[0], a[1] - b[1]];
@@ -26,7 +37,7 @@ const contains = ([x, y, w, h], [a, b]) => x <= a && a < x + w && y <= b && b < 
 function cancel() {
   if (fingers.size) send("cancel", origin);
   fingers.clear();
-  previousTap = undefined;
+  clearTap();
 }
 globalThis.sepikaTouchBounds = (bounds, select) => {
   if (signature === bounds && rectangle === select) return;
@@ -43,10 +54,21 @@ function gesture(e) {
   const point = [e.clientX, e.clientY];
   const id = e.pointerId;
   if (e.type === "pointerdown") {
-    if (!(e.target instanceof HTMLCanvasElement)) return;
+    if (!(e.target instanceof HTMLCanvasElement)) {
+      clearTap();
+      return;
+    }
     if (!fingers.size) {
       pane = panes.find((p) => contains(p, point));
-      if (!pane) return;
+      if (!pane) {
+        clearTap();
+        return;
+      }
+      doubleTap = waitingTap && waitingTap.pane === pane &&
+        e.timeStamp - waitingTap.time < doubleTapMs && distance(waitingTap.point, point) < 24;
+      if (doubleTap) clearTap();
+      else finishTap();
+      interrupted = false;
       origin = point;
       downAt = e.timeStamp;
       dragging = multi = false;
@@ -54,7 +76,8 @@ function gesture(e) {
       // 2本目以降の指を離しても選択や回転には戻さない。
       if (!multi) send("cancel", origin);
       multi = true;
-      previousTap = undefined;
+      if (!contains(pane, point) || fingers.size >= 2) interrupted = true;
+      clearTap();
     }
     e.target.setPointerCapture(id);
     fingers.set(id, point);
@@ -66,14 +89,14 @@ function gesture(e) {
   const before = fingers.get(id);
   fingers.set(id, point);
   if (multi) {
-    if (fingers.size === 2) {
+    if (!interrupted && fingers.size === 2) {
       const [, other] = [...fingers].find(([key]) => key !== id);
       const center = middle(before, other);
       const factor = Math.max(8, distance(point, other)) / Math.max(8, distance(before, other));
       send("pinch", origin, delta(middle(point, other), center), Math.log(factor), center);
     }
   } else if (dragging || distance(origin, point) > 6) {
-    previousTap = undefined;
+    clearTap();
     if (rectangle) {
       if (!dragging) send("begin", origin);
       send(e.type === "pointerup" ? "end" : "move", point);
@@ -82,15 +105,18 @@ function gesture(e) {
   } else if (e.type === "pointerup") {
     if (e.timeStamp - downAt >= 520) {
       send("hold", origin);
-      previousTap = undefined;
-    } else if (
-      previousTap && downAt - previousTap.time < 300 && distance(previousTap.point, origin) < 24
-    ) {
+      clearTap();
+    } else if (doubleTap) {
       send("zoom", origin, [0, 0], Math.log(1.6));
-      previousTap = undefined;
+      clearTap();
     } else {
-      send("tap", origin);
-      previousTap = { time: e.timeStamp, point: origin };
+      // 先に選択するとダブルタップだけで選択や作図点が変わる。
+      waitingTap = {
+        point: origin,
+        pane,
+        time: e.timeStamp,
+        timer: setTimeout(finishTap, doubleTapMs),
+      };
     }
   }
   if (e.type === "pointerup") fingers.delete(id);

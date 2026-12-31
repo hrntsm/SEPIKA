@@ -58,10 +58,12 @@ impl Controls<'_, '_> {
                         change(n.saturating_sub(1)),
                         false,
                     )
+                    .when(self.compact, |b| b.h(px(36.)).min_w(px(40.)))
                     .bg(rgb(c.rail)),
                 )
                 .child(
                     self.button("＋", change((n + 1).min(len - 1)), false)
+                        .when(self.compact, |b| b.h(px(36.)).min_w(px(40.)))
                         .bg(rgb(c.rail)),
                 );
         }

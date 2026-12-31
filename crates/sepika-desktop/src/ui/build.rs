@@ -604,6 +604,8 @@ impl Shell {
         cx.notify();
     }
     pub(super) fn refresh_after_edit(&mut self, keys: &[String]) {
+        #[cfg(target_arch = "wasm32")]
+        self.mobile.dismiss_candidates();
         let s = &mut self.state;
         s.set_level(
             s.level
@@ -1911,7 +1913,7 @@ impl Controls<'_, '_> {
         let p = &s.project;
         let c = self.c;
         let btn = |label: &str, cmd, on| {
-            self.button(label, Action::Build(cmd), on)
+            self.panel_button(label, Action::Build(cmd), on)
                 .px(px(5.))
                 .min_h(px(27.))
         };
