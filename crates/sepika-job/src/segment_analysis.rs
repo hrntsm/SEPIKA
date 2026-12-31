@@ -506,6 +506,17 @@ mod tests {
         m
     }
 
+    fn cantilever_with_specified_shear_areas() -> Model {
+        use sepika_core::model::PropertyBasis;
+        let mut m = cantilever();
+        let section = &mut m.sections[m.elements[0].section.unwrap().index()];
+        section.as_y = 16800.;
+        section.as_z = 5200.;
+        section.property_basis.as_y = PropertyBasis::Supplied;
+        section.property_basis.as_z = PropertyBasis::Supplied;
+        m
+    }
+
     fn cut(m: &mut Model, x_mm: f64) -> NodeId {
         let mut point = m.nodes[1].clone();
         point.restraint = sepika_core::dof::Dof6Mask::FREE;
@@ -719,7 +730,7 @@ mod tests {
 
     #[test]
     fn 片持梁の分割点の集中荷重は一度だけ作用し同じ位置の左右でせん断力が異なる() {
-        let mut m = cantilever();
+        let mut m = cantilever_with_specified_shear_areas();
         m.load_cases[0].member.push(MemberLoad::manual(
             HOST,
             DOWN,
@@ -1173,7 +1184,7 @@ mod tests {
     fn 層応答は分割前後で柱脚せん断力と柱頭変位を保ち変形角には階高を使う() {
         use sepika_core::{ids::StoryId, model::Story};
         use sepika_solver::statics::analysis::SeismicDir;
-        let mut m = cantilever();
+        let mut m = cantilever_with_specified_shear_areas();
         m.nodes[0].coord = [0.; 3];
         m.nodes[1].coord = [0., 0., 6000.];
         m.elements[0].local_axis.ref_vector = [1., 0., 0.];

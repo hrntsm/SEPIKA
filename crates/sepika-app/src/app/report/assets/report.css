@@ -47,6 +47,34 @@ tr:target {background:#d2f3e9;outline:2px solid var(--teal);outline-offset:-2px;
 .refs summary {white-space:nowrap}
 .refs details[open] {min-width:11rem}
 .refs a {display:block}
+.scroll:has(>.diagnostics) {container-type:inline-size}
+.diagnostics {table-layout:fixed}
+.diagnostics :is(th,td) {min-width:0;max-width:none;padding:.6em .5em;white-space:normal}
+.diagnostics:not(:has(.refs:not(:empty))) :is(th,td):last-child,
+.diagnostics:not(:has(td:nth-child(4):not(:empty))) :is(th,td):nth-child(4),
+.diagnostics:not(:has(td:nth-child(7):not(:empty))) :is(th,td):nth-child(7) {display:none}
+.diagnostics th:first-child {width:5em}
+.diagnostics th:nth-child(2) {width:5.5em}
+.diagnostics th:nth-child(3),.diagnostics th:nth-child(4) {width:6em}
+.diagnostics th:nth-child(6) {width:4em}
+.diagnostics th:nth-child(7) {width:6em}
+.diagnostics th:nth-child(8) {width:6em}
+.diagnostics :is(th,td):nth-child(n+6) {text-align:right}
+.diagnostics td:nth-child(5) {line-break:strict}
+@media screen {
+@container (width < 55rem) {
+.diagnostics thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.diagnostics,.diagnostics tbody {display:block}
+.diagnostics tr {display:flex;flex-wrap:wrap;align-items:baseline;gap:.25em .65em;padding:.7em 1em;border-bottom:1px solid var(--line)}
+.diagnostics td {padding:0;border:0}
+.diagnostics td:empty {display:none}
+.diagnostics td:nth-child(-n+3) {font-weight:600}
+.diagnostics td:nth-child(5) {order:1;flex-basis:100%}
+.diagnostics td:nth-child(6)::before {content:"件数 "}
+.diagnostics td:nth-child(7)::before {content:"step "}
+.diagnostics td:nth-child(8)::before {content:"最大比 "}
+}
+}
 .findings {table-layout:fixed}
 .findings th:first-child {width:13rem}
 .findings th:last-child {width:7rem}
@@ -90,6 +118,7 @@ aside,.actions,.tools,footer,.skip {display:none}
 main {margin:0;padding:0}
 .scroll {overflow:visible}
 table {font-size:8pt}
+.diagnostics tr {break-inside:avoid}
 .findings th:first-child {width:22%}
 .findings th:last-child {width:14%}
 td,th,td:not(.refs)>a,.number,.refs {min-width:0;max-width:none;white-space:normal;padding:3pt}

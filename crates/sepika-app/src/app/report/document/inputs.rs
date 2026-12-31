@@ -1013,6 +1013,7 @@ impl Report<'_> {
                         "最大比",
                     ],
                 );
+                t.kind = TableKind::Diagnostics;
                 for g in grouped.individual(s) {
                     let d = &g.diagnostic;
                     t.row(cells![

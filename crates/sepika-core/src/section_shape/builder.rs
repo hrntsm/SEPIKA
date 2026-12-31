@@ -81,6 +81,16 @@ impl SectionShape {
     }
 
     fn dimensions_and_shear_areas(&self, area_mm2: impl FnOnce() -> f64) -> (f64, f64, f64, f64) {
+        if let Some([asy, asz]) = self.elastic_shear_areas_mm2() {
+            let (height, width) = match *self {
+                Self::SteelH { height, width, .. } | Self::SteelBox { height, width, .. } => {
+                    (height, width)
+                }
+                Self::SteelRoundBar { dia } => (dia, dia),
+                _ => unreachable!(),
+            };
+            return (height, width, asy, asz);
+        }
         match *self {
             SectionShape::SteelH {
                 height,
@@ -132,10 +142,7 @@ impl SectionShape {
                 width * thick / KAPPA_RC,
                 width * thick / KAPPA_RC,
             ),
-            SectionShape::SteelRoundBar { dia } => {
-                let as_mm2 = area_mm2() * 0.9;
-                (dia, dia, as_mm2, as_mm2)
-            }
+            SectionShape::SteelRoundBar { dia } => (dia, dia, 0., 0.),
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 (d, b, b * d / KAPPA_RC, b * d / KAPPA_RC)
             }

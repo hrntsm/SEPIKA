@@ -516,7 +516,7 @@ mod steel_shear_area {
     }
 
     #[test]
-    fn automatic_directions_warn_without_blocking_preparation() {
+    fn only_unverified_automatic_directions_warn_without_blocking_preparation() {
         for shape in [
             SectionShape::SteelH {
                 height: 400.0,
@@ -530,6 +530,8 @@ mod steel_shear_area {
             SectionShape::SteelRoundBar { dia: 40.0 },
         ] {
             let mut model = girder(shape);
+            assert!(model_issues(&model).is_empty());
+            model.materials[0].poisson = 0.25;
             for (asy, asz, qy, qz) in [
                 (Shape, Shape, true, true),
                 (Supplied, Shape, true, false),
@@ -552,6 +554,23 @@ mod steel_shear_area {
                 Analysis::prepare(&model).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn unknown_radius_and_stale_shape_values_still_warn() {
+        let mut model = girder(box_shape(12., Some(24.)));
+        model.sections[0].as_z = 9024.;
+        let rows = model_issues(&model);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].short.contains("Asz（Qy）") && !rows[0].short.contains("Asy"));
+        let model = girder(SectionShape::SteelH {
+            height: 400.,
+            width: 200.,
+            web_thick: 8.,
+            flange_thick: 13.,
+            root_r: None,
+        });
+        assert!(model_issues(&model).iter().any(|row| row.code == "D06067"));
     }
 
     #[test]

@@ -221,6 +221,32 @@ fn 計算概要では記録を文ごとに分けて部材の識別子は詳細�
 }
 
 #[test]
+fn 計算診断の専用表は内容と発生状況を同じ検索行に残す() {
+    let app = App::default();
+    let mut report = Report::collect(&app).unwrap();
+    let mut section = DiagnosticSection::new(Scope::Design, Status::Current);
+    section.add(
+        sepika_core::diagnostic::Diagnostic::warning("D07043", "横補剛の強度・剛性を別途確認")
+            .member(sepika_core::ids::ElemId(78))
+            .at("i端"),
+    );
+    let group = &mut section.rows[0];
+    group.occurrences = 3;
+    group.steps = vec![0, 1, 770];
+    group.peak_ratio = Some(0.75);
+    report.diagnostics = vec![section];
+    let files = report.files().unwrap();
+    let html = &files["html/13_計算診断.html"];
+    let (_, table) = html.split_once(r#"<table class="diagnostics">"#).unwrap();
+    let (_, body) = table.split_once("<tbody>").unwrap();
+    let (row, _) = body.split_once("</tr>").unwrap();
+    assert!(row.contains("<td>WARN</td><td>D07043</td><td>部材 #78</td><td>i端</td><td>横補剛の強度・剛性を別途確認</td>"));
+    assert!(
+        row.contains(r#"<td class="number">3</td><td>0～1、770</td><td class="number">0.75</td>"#)
+    );
+}
+
+#[test]
 fn 計算書第13章は再読込後も非崩壊階の仮定を正負各方向に一度ずつ記載する() {
     use sepika_solver::nonlinear::pushover::PushoverSign::{Negative, Positive};
     use SeismicDir::{X, Y};

@@ -1051,14 +1051,9 @@ fn 鋼ブレースの材料強度と実材軸を再利用する() {
 }
 
 #[test]
-fn 鋼ブレースの圧縮側の注意を鋼材以外やダンパーに流用しない() {
+fn ダンパーのモデル化の注意を返す() {
     let (mut model, mut member) = make_brace_model();
-    let notes = super::modeling_diagnostics(&member, &model);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].code, "D03007");
-    assert_eq!(notes[0].position.as_deref(), Some("増分解析"));
     model.materials[0].category = MaterialCategory::Concrete;
-    assert!(super::modeling_diagnostics(&member, &model).is_empty());
     member.kind = ElementKind::Damper;
     let notes = super::modeling_diagnostics(&member, &model);
     assert_eq!(notes[0].code, "D03008");

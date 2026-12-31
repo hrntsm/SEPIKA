@@ -296,7 +296,7 @@ impl Section {
         Ok(())
     }
 
-    /// フィレット半径・角Rを変更し、形状算定の A・Iy・Iz・J を更新する。
+    /// フィレット半径・角Rを変更し、形状算定の A・Iy・Iz・J・As を更新する。
     /// 未知半径・J の適用域外は未算定として保持し、不正な半径・寸法はエラー。
     /// 材料・用途・階と供給性能は維持する。
     pub fn with_surface_radius(&self, radius_mm: Option<f64>) -> Result<Self, String> {
@@ -311,6 +311,14 @@ impl Section {
         shape.validate_surface_radius()?;
         let basis = self.property_basis;
         let derived = |source| source != PropertyBasis::Supplied;
+        if let Some((asy, asz)) = shape.steel_shear_areas_mm2() {
+            if basis.as_y == PropertyBasis::Shape {
+                result.as_y = asy;
+            }
+            if basis.as_z == PropertyBasis::Shape {
+                result.as_z = asz;
+            }
+        }
         if [basis.area, basis.iy, basis.iz].into_iter().any(derived) {
             let p = match shape.rounded_steel_properties() {
                 Err(error) if radius_mm.is_some() => return Err(error),

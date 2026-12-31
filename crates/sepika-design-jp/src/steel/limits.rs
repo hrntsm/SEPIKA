@@ -19,7 +19,9 @@ use sepika_solver::nonlinear::pushover::{SteelEvaluation, SteelLimitCheck, Steel
 use std::f64::consts::PI;
 
 mod beam;
+mod brace;
 mod column;
+pub use brace::brace_diagnostic;
 
 pub fn steel_diagnostic(check: &SteelLimitCheck) -> Option<sepika_core::diagnostic::Diagnostic> {
     use sepika_core::diagnostic::Diagnostic;
@@ -754,6 +756,17 @@ fn lateral_capacity_nmm(mp_nmm: f64, lambda: f64, plastic_limit: f64) -> f64 {
         mp_nmm * (1.0 - 0.4 * (lambda - plastic_limit) / (elastic_limit() - plastic_limit))
     } else {
         mp_nmm / lambda.powi(2)
+    }
+}
+
+fn buckling_strength_n(ny_n: f64, euler_n: f64) -> f64 {
+    let lambda = (ny_n / euler_n).sqrt();
+    if lambda <= 0.15 {
+        ny_n
+    } else if lambda <= elastic_limit() {
+        (1.0 - 0.5 * (lambda - 0.15) / (elastic_limit() - 0.15)) * ny_n
+    } else {
+        euler_n / 1.2
     }
 }
 

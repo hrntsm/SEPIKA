@@ -6,7 +6,8 @@ impl DiagnosticGroup {
     pub fn category(&self) -> &'static str {
         match self.diagnostic.code.as_str() {
             "D07003" => "実験資料の範囲",
-            "D03007" | "D07006" | "D07033" => "規準解説の注意",
+            "D03007" => "鋼ブレースの端部伝達力",
+            "D07006" | "D07033" => "規準解説の注意",
             "D07022" | "D07023" => "規準の推奨事項",
             "D07016" | "D07017" | "D07018" | "D07019" => "構造規定",
             "D03008" | "D03009" | "D03010" | "D03011" => "モデル化・履歴則",
@@ -43,22 +44,7 @@ impl DiagnosticGroup {
         }
     }
     pub fn step_list(&self) -> String {
-        let mut text = String::new();
-        let mut steps = self.steps.iter().copied().peekable();
-        while let Some(first) = steps.next() {
-            let mut end = first;
-            while steps.peek().is_some_and(|s| end.checked_add(1) == Some(*s)) {
-                end = steps.next().unwrap();
-            }
-            if !text.is_empty() {
-                text.push('、');
-            }
-            write!(text, "{first}").unwrap();
-            if end != first {
-                write!(text, "～{end}").unwrap();
-            }
-        }
-        text
+        sepika_core::diagnostic::step_list(&self.steps)
     }
 }
 

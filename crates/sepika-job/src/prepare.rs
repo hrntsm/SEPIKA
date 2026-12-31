@@ -717,6 +717,12 @@ fn prepare_work_model(
             .iter()
             .flat_map(|elem| sepika_element::factory::modeling_diagnostics(elem, &expanded)),
     );
+    notices.extend(
+        expanded
+            .elements
+            .iter()
+            .filter_map(|elem| sepika_design_jp::steel::limits::brace_diagnostic(&expanded, elem)),
+    );
     notices.extend(expanded.elements.iter().flat_map(|elem| {
         let (assumption, sections) =
             sepika_element::factory::beam_reference_diagnostics(elem, &expanded);

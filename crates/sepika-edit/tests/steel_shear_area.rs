@@ -78,15 +78,36 @@ fn catalog_and_direct_inputs_survive_radius_but_not_dimension_changes() {
         })
     ));
     let mut expected = edited;
-    expected.as_y = 4800.0;
+    expected.as_y = shape(400., 10.).steel_shear_areas_mm2().unwrap().0;
     expected.property_basis.as_y = PropertyBasis::Shape;
     assert_eq!(model.sections[0], expected);
     assert!(history.run(&mut model, change_shape(shape(500.0, 10.0))));
     let resized = &model.sections[0];
-    assert_eq!((resized.as_y, resized.as_z), (4800.0, 4500.0));
+    assert_eq!(
+        (resized.as_y, resized.as_z),
+        shape(500., 10.).steel_shear_areas_mm2().unwrap()
+    );
     assert_eq!(resized.property_basis, SectionPropertyBasis::SHAPE);
     history.undo(&mut model);
     assert_eq!(model.sections[0], expected);
+}
+
+#[test]
+fn changing_radius_recomputes_only_the_automatic_direction() {
+    let shape = SectionShape::SteelBox {
+        height: 300.,
+        width: 300.,
+        thick: 12.,
+        horizontal_thick: 12.,
+        corner_r: Some(0.),
+    };
+    let mut section = shape.to_section(ID, "C1".into());
+    section.as_y = 5100.;
+    section.property_basis.as_y = PropertyBasis::Supplied;
+    let next = section.with_surface_radius(Some(30.)).unwrap();
+    assert_eq!(next.as_y, 5100.);
+    assert!((next.as_z - 5855.16).abs() < 0.1);
+    assert_ne!(section.as_z, next.as_z);
 }
 
 #[test]
@@ -109,7 +130,7 @@ fn round_bar_same_shape_reedit_retains_both_inputs_until_reset() {
     let reset = model.sections[0].clone();
     assert_eq!(reset.as_y, 990.0);
     assert_eq!(reset.property_basis.as_y, PropertyBasis::Supplied);
-    assert!((reset.as_z - 1130.9733552923256).abs() < 1e-9);
+    assert!((reset.as_z - 1068.9848827986746).abs() < 1e-9);
     assert_eq!(reset.property_basis.as_z, PropertyBasis::Shape);
     history.undo(&mut model);
     assert_eq!(model.sections[0], manual);
