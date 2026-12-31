@@ -21,13 +21,16 @@ const UI_FONT: &str = if cfg!(windows) {
     "BIZ UDPGothic"
 };
 
-fn diagnostic_text(level: DiagSeverity, message: &str) -> String {
-    let label = match level {
+fn severity_label(level: DiagSeverity) -> &'static str {
+    match level {
         DiagSeverity::Info => "Info",
         DiagSeverity::Warning => "Warn",
         DiagSeverity::Error => "Error",
-    };
-    format!("{label}　{message}")
+    }
+}
+
+fn diagnostic_text(level: DiagSeverity, message: &str) -> String {
+    format!("{}　{message}", severity_label(level))
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +112,8 @@ enum Action {
     PlotValues,
     Detail(bool),
     DetailAxis(bool),
+    #[cfg(target_arch = "wasm32")]
+    ToggleReadoutSnap,
     Station(f64),
     Sources,
     Source(Option<usize>),
@@ -721,6 +726,23 @@ impl Shell {
             cx.notify();
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        if self.mobile.active
+            && matches!(
+                a,
+                Action::Period(_)
+                    | Action::Check
+                    | Action::Plot(_)
+                    | Action::Stage(_)
+                    | Action::Calculation(_)
+                    | Action::Tool("応力解析")
+            )
+        {
+            self.mobile.invalidate_results();
+            if s.dock == Dock::Review {
+                s.dock = Dock::Command;
+            }
+        }
         let msg = match a {
             Action::Contact(source) => {
                 self.open_contact(source, cx);
@@ -895,6 +917,12 @@ impl Shell {
                     "部材情報"
                 }
                 .into()
+            }
+            #[cfg(target_arch = "wasm32")]
+            Action::ToggleReadoutSnap => {
+                self.mobile.free_readout = !self.mobile.free_readout;
+                cx.notify();
+                return;
             }
             Action::DetailAxis(weak) => {
                 use ForceComponent::{My, Mz, Qy, Qz};
@@ -1605,6 +1633,8 @@ mod table;
 mod viewport;
 struct Controls<'a, 'b> {
     compact: bool,
+    #[cfg(target_arch = "wasm32")]
+    free_readout: bool,
     c: Colors,
     s: &'a State,
     editor: &'a Editor,
@@ -1889,6 +1919,8 @@ impl Render for Shell {
             );
         let controls = Controls {
             compact: self.compact(),
+            #[cfg(target_arch = "wasm32")]
+            free_readout: self.mobile.active && self.mobile.free_readout,
             c,
             s: &self.state,
             editor: &self.editor,

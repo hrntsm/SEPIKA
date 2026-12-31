@@ -149,7 +149,44 @@ pub(super) fn report(s: &State, index: usize) -> Option<String> {
     Some(text)
 }
 
-fn value(r: &Reading) -> Div {
+pub(super) struct Ranking {
+    pub(super) ids: Vec<usize>,
+    pub(super) exceeded: usize,
+    pub(super) incomplete: usize,
+}
+
+pub(super) fn exceeded(r: &Reading) -> bool {
+    use sepika_app::check_view::RatioBand;
+    matches!(r.ratio.map(RatioBand::for_ratio), Some(RatioBand::Exceeded))
+}
+
+impl Ranking {
+    pub(super) fn new(s: &State) -> Self {
+        let mut list = (0..s.project.members.len())
+            .filter_map(|i| Some((i, &s.member_ratios(i)?.peak)))
+            .collect::<Vec<_>>();
+        list.sort_by(|a, b| {
+            b.1.ratio
+                .partial_cmp(&a.1.ratio)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        Self {
+            exceeded: list.iter().filter(|(_, r)| exceeded(r)).count(),
+            incomplete: list.iter().filter(|(_, r)| r.incomplete).count(),
+            ids: list.into_iter().map(|(i, _)| i).collect(),
+        }
+    }
+    pub(super) fn summary(&self) -> String {
+        format!(
+            "対象 {} 本　超過 {} 本　未検定あり {} 本",
+            self.ids.len(),
+            self.exceeded,
+            self.incomplete
+        )
+    }
+}
+
+pub(super) fn value(r: &Reading) -> Div {
     bold(ratio_text(r)).text_color(rgb(ratio_ink(r)))
 }
 
@@ -264,12 +301,16 @@ impl Controls<'_, '_> {
             .child(
                 row()
                     .bg(rgb(c.mint))
-                    .h(px(36.))
+                    .h(px(if self.compact { 44. } else { 36. }))
                     .px(px(6.))
                     .child(bold(title).truncate().flex_1())
-                    .child(self.button("問合せ", Action::Contact(contact::Source::Screen), false))
-                    .child(self.button("部材情報", Action::Detail(false), false))
-                    .child(self.button("閉じる", Action::Inspector, false)),
+                    .child(self.panel_button(
+                        "問合せ",
+                        Action::Contact(contact::Source::Screen),
+                        false,
+                    ))
+                    .child(self.panel_button("部材情報", Action::Detail(false), false))
+                    .child(self.panel_button("閉じる", Action::Inspector, false)),
             );
         if let Some(m) = selected {
             panel = panel.child(
@@ -300,56 +341,48 @@ impl Controls<'_, '_> {
         panel = panel.child(
             row()
                 .my(px(8.))
-                .child(bold(format!("{}　検定比", s.check_period())).text_size(px(16.)))
+                .when(!self.compact, |d| {
+                    d.child(bold(format!("{}　検定比", s.check_period())).text_size(px(16.)))
+                })
+                .when(self.compact, |d| {
+                    d.child(self.panel_button("長期", Action::Period(false), !s.short_checks))
+                        .child(self.panel_button("短期", Action::Period(true), s.short_checks))
+                })
                 .child(spacer())
                 .child(format!("{} 組合せ", period.combinations.len())),
         );
         if !period.failures.is_empty() {
             panel = panel.child(div().bg(rgb(PEACH)).p(px(6.)).text_color(rgb(HOT)).child(
-                format!("Error　未検定あり　{}　詳細は診断欄", period.failures[0]),
+                format!(
+                    "Error　未検定あり　{}　{}",
+                    period.failures[0],
+                    if self.compact {
+                        "計算の「検定の診断」を確認してください"
+                    } else {
+                        "詳細は診断欄"
+                    }
+                ),
             ));
         }
         if period.combinations.is_empty() {
             return panel.child("対象となる荷重組合せがありません");
         }
         let Some(index) = s.selected else {
-            let mut list = s
-                .project
-                .members
-                .iter()
-                .enumerate()
-                .filter_map(|(i, m)| Some((i, m, &s.member_ratios(i)?.peak)))
-                .collect::<Vec<_>>();
-            list.sort_by(|a, b| {
-                b.2.ratio
-                    .partial_cmp(&a.2.ratio)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            let incomplete = list.iter().filter(|(_, _, r)| r.incomplete).count();
-            let ng = list
-                .iter()
-                .filter(|(_, _, r)| {
-                    matches!(
-                        r.ratio.map(sepika_app::check_view::RatioBand::for_ratio),
-                        Some(sepika_app::check_view::RatioBand::Exceeded)
-                    )
-                })
-                .count();
+            let ranking = Ranking::new(s);
             panel = panel
-                .child(div().p(px(7.)).bg(rgb(c.rail)).child(format!(
-                    "対象 {} 本　超過 {ng} 本　未検定あり {incomplete} 本",
-                    list.len()
-                )))
+                .child(div().p(px(7.)).bg(rgb(c.rail)).child(ranking.summary()))
                 .child(
                     div()
                         .my(px(8.))
                         .child("部材を選んで各断面を確認　検定比上位20本"),
                 );
-            for (i, m, r) in list.iter().take(20) {
+            for &i in ranking.ids.iter().take(20) {
+                let m = &s.project.members[i];
+                let r = &s.member_ratios(i).unwrap().peak;
                 panel = panel.child(
-                    self.button("", Action::Select(*i), false)
+                    self.button("", Action::Select(i), false)
                         .w_full()
-                        .h(px(30.))
+                        .h(px(if self.compact { 42. } else { 30. }))
                         .child(format!(
                             "{}　{} {}",
                             s.project.story(m),
@@ -367,7 +400,11 @@ impl Controls<'_, '_> {
             return panel.child(if period.failures.is_empty() {
                 "この部材の検定記録はありません"
             } else {
-                "未検定　診断欄を確認してください"
+                if self.compact {
+                    "未検定　計算の「検定の診断」を確認してください"
+                } else {
+                    "未検定　診断欄を確認してください"
+                }
             });
         };
         let peak = &m.peak;
@@ -406,7 +443,7 @@ impl Controls<'_, '_> {
             panel = panel.child(
                 self.button("", Action::CheckPosition(p.xi), false)
                     .w_full()
-                    .h(px(29.))
+                    .h(px(if self.compact { 42. } else { 29. }))
                     .when(p.xi == current.xi, |d| d.bg(rgb(c.mint)))
                     .child(bold(p.label.clone()))
                     .child(
@@ -496,6 +533,57 @@ impl Controls<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 検定比順と超過件数は未検定を含む部材も保持して荷重期間ごとに切り替える() {
+        use sepika_app::app::ratio_preview::{PeriodChecks, RatioPreview};
+        let mut s = State::default();
+        s.load(Project::office().unwrap());
+        let period = |values: [(Option<f64>, bool); 3]| PeriodChecks {
+            combinations: vec!["荷重組合せ".into()],
+            failures: vec![],
+            members: values
+                .into_iter()
+                .enumerate()
+                .map(|(i, (ratio, incomplete))| {
+                    let id = s.project.model().elements[s.project.members[i].element.unwrap()].id;
+                    (
+                        id,
+                        MemberRatios {
+                            peak: Reading {
+                                ratio,
+                                incomplete,
+                                verdict: "".into(),
+                                combination: String::new(),
+                                item: "".into(),
+                                detail: String::new(),
+                                xi: None,
+                                force_sides_n: None,
+                                moment_sides_nmm: None,
+                            },
+                            stations: vec![],
+                        },
+                    )
+                })
+                .collect(),
+        };
+        s.project.ratios = Some(Ok(RatioPreview {
+            long: period([(None, true), (Some(1.01), true), (Some(1.), false)]),
+            short: period([(Some(1.5), false), (Some(0.4), false), (Some(1.2), false)]),
+            notices: vec![],
+        }));
+        s.stage = 4;
+        s.short_checks = false;
+        let long = Ranking::new(&s);
+        assert_eq!(long.ids, [1, 2, 0]);
+        assert_eq!((long.exceeded, long.incomplete), (1, 2));
+        s.short_checks = true;
+        let short = Ranking::new(&s);
+        assert_eq!(short.ids, [0, 2, 1]);
+        assert_eq!((short.exceeded, short.incomplete), (2, 0));
+        s.project.ratios = None;
+        assert!(Ranking::new(&s).ids.is_empty());
+    }
 
     #[test]
     fn ブレースは取付点の両側で軸力だけを表示し梁はせん断と曲げも表示する() {

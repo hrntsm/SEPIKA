@@ -27,6 +27,10 @@ enum Page {
     Closed,
     Member,
     Results,
+    Ranking,
+    Notices,
+    Loads,
+    Review,
     Project,
     Log,
     Run,
@@ -44,9 +48,20 @@ pub(super) struct Mobile {
     rectangle: bool,
     selection: Option<Selection>,
     keypad: bool,
+    pub(super) free_readout: bool,
+    ranking: Option<ratios::Ranking>,
+    filter: RankFilter,
+    messages: Option<DiagSeverity>,
     panes: Vec<(View, Rect)>,
     candidates: Vec<usize>,
     candidate_mode: Option<Selection>,
+}
+#[derive(Clone, Copy, Default, PartialEq)]
+enum RankFilter {
+    #[default]
+    All,
+    Exceeded,
+    Incomplete,
 }
 pub(super) fn nearby(sheet: &Sheet, [x, y]: [f32; 2]) -> Vec<usize> {
     let r = sheet.rect;
@@ -63,6 +78,15 @@ pub(super) fn nearby(sheet: &Sheet, [x, y]: [f32; 2]) -> Vec<usize> {
 }
 
 impl Mobile {
+    pub(super) fn invalidate_results(&mut self) {
+        self.ranking = None;
+        if matches!(self.page, Page::Ranking | Page::Notices | Page::Loads) {
+            self.page = Page::Results;
+        }
+    }
+    pub(super) fn panes(&self) -> &[(View, Rect)] {
+        &self.panes
+    }
     pub(super) fn show_candidates(&mut self, hits: Vec<usize>, mode: Selection) {
         self.candidates = hits;
         self.candidate_mode = Some(mode);

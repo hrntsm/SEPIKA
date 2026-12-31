@@ -605,7 +605,10 @@ impl Shell {
     }
     pub(super) fn refresh_after_edit(&mut self, keys: &[String]) {
         #[cfg(target_arch = "wasm32")]
-        self.mobile.dismiss_candidates();
+        {
+            self.mobile.dismiss_candidates();
+            self.mobile.invalidate_results();
+        }
         let s = &mut self.state;
         s.set_level(
             s.level

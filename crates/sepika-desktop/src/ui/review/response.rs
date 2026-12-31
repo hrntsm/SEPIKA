@@ -2,7 +2,7 @@ use super::*;
 use seismic::{kn, numeric};
 use sepika_app::app::frame_review::{LayerResponse, PreparedSeismic, PreparedTarget, drift_target};
 
-fn angle_text(angle: f64) -> String {
+pub(super) fn angle_text(angle: f64) -> String {
     if angle == 0. {
         "0".into()
     } else if angle.recip() >= 1e6 || angle >= 1. {
@@ -45,7 +45,7 @@ fn bar(label: String, value: f64, max: f64, color: u32) -> Div {
     )
 }
 
-fn detail(layer: &str, r: &LayerResponse) -> Div {
+pub(super) fn detail(layer: &str, r: &LayerResponse) -> Div {
     let text = match &r.record.drift {
         Ok(Some(d)) => {
             let [x, y] = d.member.pos;
@@ -63,7 +63,12 @@ fn detail(layer: &str, r: &LayerResponse) -> Div {
     };
     div()
         .child(format!(
-            "{layer} 層　層せん断力 {} kN　{text}",
+            "{}層せん断力 {} kN　{text}",
+            if layer.is_empty() {
+                String::new()
+            } else {
+                format!("{layer}　")
+            },
             kn(r.shear_n)
         ))
         .when(!r.record.drift_separate_checks.is_empty(), |d| {
@@ -113,7 +118,7 @@ fn response_row(
 }
 
 impl Shell {
-    fn show_drift_target(
+    pub(super) fn show_drift_target(
         &mut self,
         level: usize,
         target: Option<PreparedTarget>,

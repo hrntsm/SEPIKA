@@ -1,5 +1,7 @@
 use super::*;
 use sepika_app::analysis::SeismicDir;
+#[cfg(target_arch = "wasm32")]
+mod compact;
 mod conditions;
 pub(super) use conditions::Change;
 mod response;
@@ -55,6 +57,8 @@ pub(super) struct Panel {
     level: Option<DiagSeverity>,
     active: Option<usize>,
     rows: Vec<usize>,
+    #[cfg(target_arch = "wasm32")]
+    offset: usize,
     summary: String,
     pub(super) seismic: Option<SeismicDir>,
     conditions: Option<conditions::Form>,
@@ -69,6 +73,10 @@ impl Panel {
         self.conditions.is_some()
     }
     fn filter(&mut self, r: &FrameReview) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.offset = 0;
+        }
         self.active = None;
         self.scroll = Default::default();
         self.rows = r
@@ -83,6 +91,12 @@ impl Panel {
             .collect();
     }
 
+    pub(super) fn show_findings(&mut self) {
+        self.weights = None;
+        self.seismic = None;
+        self.active = None;
+        self.page = Page::Layers;
+    }
     pub(super) fn show_response(&self) -> bool {
         self.page == Page::Response
     }
@@ -219,6 +233,10 @@ impl Shell {
     }
 
     fn view_seismic_floor(&mut self, level: usize, cx: &mut Context<Self>) {
+        #[cfg(target_arch = "wasm32")]
+        if self.mobile.active {
+            self.state.view = View::Plan;
+        }
         self.run(Action::Layer(Layer::Prepared), cx);
         self.run(Action::Level(level), cx);
     }
@@ -276,6 +294,10 @@ impl Shell {
             return;
         }
         if let Cmd::Seismic(dir) = cmd {
+            if dir.is_none() {
+                self.review.show_findings();
+                return;
+            }
             self.review.weights = None;
             self.review.seismic = dir;
             self.review.active = None;
@@ -303,9 +325,6 @@ impl Shell {
                     self.view_seismic_floor(level, cx);
                     self.log(format!("標準 E{dir:?}　{hint}"));
                 }
-            }
-            if dir.is_none() {
-                self.review.page = Page::Layers;
             }
             return;
         }
@@ -350,9 +369,20 @@ impl Shell {
                 s.locate(i);
                 s.inspect = true;
                 s.layer = Layer::Overlay;
+                #[cfg(target_arch = "wasm32")]
+                if self.mobile.active {
+                    s.stage = 2;
+                }
                 s.expanded = false;
                 if let Some(([w, h], _)) = self.last {
-                    for (view, rect) in s.frame(w, h).panes {
+                    let panes = s.frame(w, h).panes;
+                    #[cfg(target_arch = "wasm32")]
+                    let panes = if self.mobile.active {
+                        self.mobile.panes().to_vec()
+                    } else {
+                        panes
+                    };
+                    for (view, rect) in panes {
                         crate::scene::focus_selection(s, view, rect);
                     }
                 }

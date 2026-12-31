@@ -1,6 +1,7 @@
 use super::*;
 
 mod lists;
+mod results;
 
 #[derive(Clone, Copy)]
 enum Toggle {
@@ -12,6 +13,8 @@ enum Toggle {
     Keypad,
     Digit(&'static str),
     ClearSelection,
+    Rank(RankFilter),
+    Messages(Option<DiagSeverity>),
 }
 
 impl Controls<'_, '_> {
@@ -36,8 +39,32 @@ impl Controls<'_, '_> {
                     match op {
                         Toggle::Page(p) => {
                             m.dismiss_candidates();
+                            m.ranking = None;
                             m.page = if m.page == p { Page::Closed } else { p };
+                            if m.page == Page::Review {
+                                sh.state.dock = Dock::Review;
+                                sh.review.show_findings();
+                            } else if sh.state.dock == Dock::Review && m.page != Page::Closed {
+                                sh.state.dock = Dock::Command;
+                            }
                         }
+                        Toggle::Rank(filter) => {
+                            if sh.loading || sh.state.ratios().is_none() {
+                                return;
+                            }
+                            let mut rank = ratios::Ranking::new(&sh.state);
+                            rank.ids.retain(|&i| {
+                                sh.state.member_ratios(i).is_some_and(|r| match filter {
+                                    RankFilter::All => true,
+                                    RankFilter::Exceeded => ratios::exceeded(&r.peak),
+                                    RankFilter::Incomplete => r.peak.incomplete,
+                                })
+                            });
+                            m.filter = filter;
+                            m.ranking = Some(rank);
+                            m.page = Page::Ranking;
+                        }
+                        Toggle::Messages(level) => m.messages = level,
                         Toggle::Pair => m.single = !m.single,
                         Toggle::Rectangle => {
                             m.rectangle = !m.rectangle;
@@ -243,10 +270,19 @@ impl Controls<'_, '_> {
             Page::Member => root.child(self.detail(&a, w)),
             Page::Sections => root.child(self.sections(sh, &a, w)),
             Page::Candidates => root.child(self.candidates(m, &a, w)),
+            Page::Ranking => root.child(self.ranking(m, &a, w)),
             Page::Edit => root.child(self.build_panel(&a, w, &sh.command)),
             page => {
                 let content = match page {
                     Page::Results => self.results(sh),
+                    Page::Review => div()
+                        .child(self.back_to_results())
+                        .child(self.compact_review(sh, a.bottom - a.top)),
+                    Page::Notices => self.notices(),
+                    Page::Loads => div()
+                        .child(self.back_to_results())
+                        .child(self.s.result_label())
+                        .children(self.source_list()),
                     Page::Project => self.project_menu(sh),
                     Page::Run | Page::Report => div()
                         .child(self.toggle("計算に戻る", Toggle::Page(Page::Results), false))
@@ -255,22 +291,16 @@ impl Controls<'_, '_> {
                         } else {
                             self.output_rows()
                         }),
-                    Page::Log => {
-                        div()
-                            .child(self.history_controls(sh))
-                            .children(sh.history.iter().map(|t| {
-                                div()
-                                    .py(px(6.))
-                                    .border_b_1()
-                                    .border_color(rgb(c.line))
-                                    .child(t.clone())
-                            }))
-                    }
+                    Page::Log => self.messages(sh),
                     _ => unreachable!(),
                 };
                 root.child(
                     at(w - a.inspector, a.top, a.inspector, a.bottom - a.top)
-                        .id(("mobile-panel", page as usize))
+                        .id(if page == Page::Review {
+                            sh.review.compact_scroll_key()
+                        } else {
+                            ("mobile-panel", page as usize)
+                        })
                         .overflow_y_scroll()
                         .bg(rgb(c.paper))
                         .p(px(10.))
@@ -324,7 +354,6 @@ impl Controls<'_, '_> {
             Plot::Force(Qz),
             Plot::Force(N),
             Plot::Deformation,
-            Plot::Reaction(2),
         ] {
             plots = plots.child(self.key_button(
                 plot.label(),
@@ -352,11 +381,30 @@ impl Controls<'_, '_> {
             .child(bold("検定比図"))
             .child(period)
             .children(self.lesson_rows(sh))
+            .when(s.ratios().is_some(), |d| {
+                d.child(
+                    line()
+                        .child(self.toggle("検定比一覧", Toggle::Rank(RankFilter::All), false))
+                        .child(self.toggle("超過", Toggle::Rank(RankFilter::Exceeded), false))
+                        .child(self.toggle(
+                            "未検定あり",
+                            Toggle::Rank(RankFilter::Incomplete),
+                            false,
+                        )),
+                )
+            })
+            .child(
+                line()
+                    .child(self.toggle("モデル診断・層応答", Toggle::Page(Page::Review), false))
+                    .when(s.project.ratios.is_some(), |d| {
+                        d.child(self.toggle("検定の診断", Toggle::Page(Page::Notices), false))
+                    }),
+            )
             .child(bold("応力・変形・反力図"))
             .child(plots)
+            .child(self.plot_controls())
             .child(records)
             .child(note)
-            .when(s.stage == 3, |d| d.children(self.source_list()))
     }
 
     fn project_menu(&self, sh: &Shell) -> Div {

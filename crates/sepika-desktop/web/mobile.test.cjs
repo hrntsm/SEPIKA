@@ -123,6 +123,13 @@ module.exports = async function mobile(browser, url) {
     assert(!project.equals(sections), "断面リストを開けません");
     await tap(175, 445);
     assert(!sections.equals(await diagram()), "断面リストから部材に移れません");
+    await tap(195, 780);
+    const calculationMenu = await diagram();
+    await tap(81, 563);
+    assert(!calculationMenu.equals(await diagram()), "スマホでモデル診断を開けません");
+    await tap(195, 378);
+    assert(calculationMenu.equals(await diagram()), "モデル診断から計算に戻れません");
+    await tap(43, 780);
     // 例題の対象材は「2階の断面を変更」で選び直される。
     await rotate(1024, 768);
     await page.evaluate(() => {
@@ -133,12 +140,50 @@ module.exports = async function mobile(browser, url) {
       );
     });
     await tap(514, 704);
+    const details = () =>
+      page.screenshot({ clip: { x: 625, y: 170, width: 380, height: 375 }, scale: "css" });
+    await tap(677, 267); // モデル診断・層応答
+    await tap(810, 146); // 準備計算
+    const findings = await details();
+    await tap(695, 341); // Error のみ
+    assert(!findings.equals(await details()), "診断を重要度で絞り込めません");
+    await tap(645, 341);
+    assert(findings.equals(await details()), "全件に戻しても診断一覧が復元されません");
+    await tap(767, 249); // 重量内訳
+    const weights = await details();
+    assert(!findings.equals(weights), "準備後の重量内訳を開けません");
+    await tap(763, 220); // R階
+    assert(!weights.equals(await details()), "階別の重量内訳へ移れません");
+    await tap(650, 120); // 診断へ
+    await tap(878, 145); // 層応答
+    const ex = await details();
+    await tap(846, 166);
+    assert(!ex.equals(await details()), "層応答を標準 EY に切り替えられません");
+    await tap(805, 166);
+    assert(ex.equals(await details()), "標準 EX の層応答を復元できません");
+    await tap(749, 80);
     await tap(652, 106);
     await page.waitForFunction(() => globalThis.mobileRuns.length === 2);
     await frame();
     const check = () =>
       page.screenshot({ clip: { x: 25, y: 185, width: 548, height: 355 }, scale: "css" });
     const first = await check();
+    const panel = () =>
+      page.screenshot({ clip: { x: 625, y: 170, width: 380, height: 375 }, scale: "css" });
+    await tap(724, 345); // 超過
+    const exceeded = await panel();
+    await tap(747, 120); // 未検定あり
+    assert(!exceeded.equals(await panel()), "超過と未検定ありを区別できません");
+    await tap(675, 120);
+    assert(exceeded.equals(await panel()), "超過した部材を再表示できません");
+    await tap(733, 198);
+    const member = await panel();
+    assert(!member.equals(exceeded), "検定比一覧から部材を開けません");
+    await tap(694, 192); // 部材詳細で短期に変更
+    assert(!member.equals(await panel()), "部材詳細で短期に変更できません");
+    await tap(643, 192);
+    assert(member.equals(await panel()), "長期に戻したときの部材詳細が一致しません");
+    await tap(514, 704);
     // 2階の G1 の変更案を確認して確定し、同じ伏図で再検定する。
     await tap(901, 157);
     const preview = await check();

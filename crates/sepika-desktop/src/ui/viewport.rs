@@ -192,31 +192,33 @@ impl Controls<'_, '_> {
                 40.
             };
             let h = if note.axis { 24. } else { 18. };
+            let mut x = note.point[0] - r.x - w / 2.;
+            if self.compact
+                && s.prepared().is_some()
+                && (0.0..=r.w).contains(&(note.point[0] - r.x))
+            {
+                x = x.clamp(0., (r.w - w).max(0.));
+            }
             canvas = canvas.child(
-                at(
-                    note.point[0] - r.x - w / 2.,
-                    note.point[1] - r.y - h / 2.,
-                    w,
-                    h,
-                )
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.5))
-                .when(note.splice, |d| {
-                    d.rounded(px(5.)).bg(rgb(c.paper)).text_color(rgb(0xb65c2e))
-                })
-                .when(selected, |d| {
-                    d.rounded(px(5.)).bg(rgb(ORANGE)).text_color(rgb(WHITE))
-                })
-                .when(note.axis, |d| {
-                    d.rounded(px(12.))
-                        .border_1()
-                        .border_color(rgb(c.accent))
-                        .bg(rgb(WHITE))
-                })
-                .truncate()
-                .child(note.name.clone()),
+                at(x, note.point[1] - r.y - h / 2., w, h)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.5))
+                    .when(note.splice, |d| {
+                        d.rounded(px(5.)).bg(rgb(c.paper)).text_color(rgb(0xb65c2e))
+                    })
+                    .when(selected, |d| {
+                        d.rounded(px(5.)).bg(rgb(ORANGE)).text_color(rgb(WHITE))
+                    })
+                    .when(note.axis, |d| {
+                        d.rounded(px(12.))
+                            .border_1()
+                            .border_color(rgb(c.accent))
+                            .bg(rgb(WHITE))
+                    })
+                    .truncate()
+                    .child(note.name.clone()),
             );
         }
         for (point, text, ink) in &sheet.values {
