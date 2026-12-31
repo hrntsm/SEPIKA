@@ -86,6 +86,7 @@ impl Controls<'_, '_> {
                     ("別名保存", Action::Build(Build::Save(true))),
                     ("元に戻す", Action::Build(Build::History(false))),
                     ("やり直す", Action::Build(Build::History(true))),
+                    ("お問い合わせ", Action::Contact(contact::Source::Screen)),
                     ("？", Action::Dock(Dock::Help)),
                 ]
                 .into_iter()

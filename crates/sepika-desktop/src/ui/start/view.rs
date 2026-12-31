@@ -153,6 +153,7 @@ impl Shell {
             .child(bold("S E P I K A").text_size(px(18.)))
             .child("　│　スタート")
             .child(spacer())
+            .child(button(Contact, "お問い合わせ").text_color(rgb(c.bar)))
             .when(start.returning && start.page == Page::Home, |d| {
                 d.child(button(Back, "作業に戻る").text_color(rgb(c.bar)))
             })

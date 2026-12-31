@@ -100,6 +100,63 @@ async function test(channel) {
     assert((await input()).equals(committed), "変換を取り消すと確定済みの文字が変わります");
     await page.keyboard.press("Escape");
     await frame();
+    // GitHub への遷移を止め、外部に送信せず下書きと長文の引継ぎを確認する。
+    await page.evaluate(() => {
+      globalThis.issueUrls = [];
+      globalThis.originalOpen = globalThis.open;
+      globalThis.open = (url) => {
+        globalThis.issueUrls.push(url);
+        return null;
+      };
+      navigator.clipboard.writeText = (text) => {
+        globalThis.issueCopy = text;
+        return Promise.resolve();
+      };
+    });
+    await command("reportissue");
+    assert(await page.locator("#library").isHidden());
+    const evidence = () => page.screenshot({ clip: { x: 857, y: 90, width: 240, height: 50 } });
+    const originalEvidence = await evidence();
+    await page.keyboard.type("G1 & A");
+    await page.keyboard.press("Tab");
+    await compose("はり");
+    await cdp.send("Input.insertText", { text: "梁の検定条件" });
+    const reviewIssue = async () => {
+      await page.keyboard.press("Control+Enter");
+      await frame();
+      await page.mouse.click(1180, 893);
+      await frame();
+      return new URL(await page.evaluate(() => globalThis.issueUrls.at(-1)));
+    };
+    const issue = await reviewIssue();
+    assert.equal(issue.origin + issue.pathname, "https://github.com/hrntsm/SEPIKA/issues/new");
+    assert.equal(issue.searchParams.get("template"), "contact.yml");
+    assert.equal(issue.searchParams.get("title"), "G1 & A");
+    const body = issue.searchParams.get("report");
+    assert.match(body, /^【入力・操作性】/);
+    assert.match(body, /梁の検定条件/);
+    assert.doesNotMatch(body, /青葉事務所|部材の位置|部材の入力条件/);
+    await page.keyboard.press("Escape");
+    await frame();
+    await page.keyboard.press("Control+a");
+    const long = "比較した条件".repeat(70);
+    await cdp.send("Input.insertText", { text: long });
+    await frame();
+    assert((await evidence()).equals(originalEvidence), "長文で報告項目の欄が移動しました");
+    assert(!(await reviewIssue()).searchParams.has("report"));
+    const copied = await page.evaluate(() => globalThis.issueCopy);
+    assert(copied.includes(long) && !copied.includes("梁の検定条件"));
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await frame();
+    assert(await page.locator("#library").isVisible());
+    await page.evaluate(() => {
+      delete navigator.clipboard.writeText;
+      delete globalThis.issueUrls;
+      delete globalThis.issueCopy;
+      globalThis.open = globalThis.originalOpen;
+      delete globalThis.originalOpen;
+    });
     const sample = await download();
     await page.evaluate(() => {
       globalThis.lessonRuns = [];

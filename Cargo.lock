@@ -6273,6 +6273,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gpui",
  "gpui_platform",
+ "percent-encoding",
  "pollster",
  "raw-window-handle",
  "sepika-app",

@@ -138,6 +138,138 @@ fn chart(
     .size_full()
 }
 
+struct Series {
+    samples: Vec<Vec<(f64, [f64; 6])>>,
+    stops: Vec<Station>,
+    x_mm: f64,
+    last: f64,
+}
+
+fn series(s: &State, id: sepika_app::ids::ElemId) -> Option<Series> {
+    let preview = s.project.linear.as_ref()?;
+    let rows = preview.single.response.members.get(&id)?;
+    let mut samples = vec![Vec::new(); if preview.envelope.is_some() { 2 } else { 1 }];
+    let mut stops = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        stops.push(Station {
+            mm: r.segment.range_mm[0],
+            name: if i == 0 { "i端" } else { "分割点" },
+        });
+        let start = samples[0].len();
+        let [lo, hi] = r.segment.range_mm;
+        for (line, trace) in samples.iter_mut().zip(preview.traces(id, i)) {
+            line.extend(
+                trace
+                    .iter()
+                    .map(|&(xi, values)| (if xi == 1. { hi } else { lo + xi * (hi - lo) }, values)),
+            );
+        }
+        for pair in samples[0][start..].windows(2) {
+            if pair[0].0 == pair[1].0 {
+                stops.push(Station {
+                    mm: pair[0].0,
+                    name: "集中荷重",
+                });
+            }
+        }
+    }
+    let last = rows.last()?.segment.range_mm[1];
+    stops.push(Station {
+        mm: last,
+        name: "j端",
+    });
+    let default_mm = if stops.len() > 2 {
+        stops[1].mm
+    } else {
+        last / 2.
+    };
+    let x_mm = s
+        .cursor_mm
+        .filter(|x| (0.0..=last).contains(x))
+        .unwrap_or(default_mm);
+    Some(Series {
+        samples,
+        stops,
+        x_mm,
+        last,
+    })
+}
+
+enum Readout<'a> {
+    Single(f64, Option<f64>),
+    Envelope(sepika_app::envelope::EnvelopeCut<'a>),
+}
+
+fn readout(
+    preview: &sepika_app::analysis::LinearPreview,
+    id: sepika_app::ids::ElemId,
+    mm: f64,
+) -> Result<[Readout<'_>; 6], String> {
+    if let Some(env) = &preview.envelope {
+        return Ok(env.cut_mm(id, mm)?.map(Readout::Envelope));
+    }
+    let cut = preview.single.response.member_cut_mm(id, mm)?;
+    Ok(std::array::from_fn(|i| {
+        Readout::Single(cut.forces[i], cut.j_side.map(|v| v[i]))
+    }))
+}
+
+pub(super) fn report(s: &State) -> Option<String> {
+    use std::fmt::Write as _;
+    if !s.show_detail() {
+        return None;
+    }
+    let project = &s.project;
+    let id = project.model().elements[project.members[s.selected?].element?].id;
+    let mm = series(s, id)?.x_mm;
+    let mut text = format!("{}　i端から {mm:.2} mm", s.result_label());
+    let values = match readout(project.linear.as_ref()?, id, mm) {
+        Ok(values) => values,
+        Err(reason) => return Some(format!("{text}\n{reason}")),
+    };
+    for c in components(s.weak_axis) {
+        let format_value = |v: f64| {
+            format!(
+                "{} {} {}",
+                c.label(),
+                reading(v * c.display_scale()),
+                c.unit()
+            )
+        };
+        match &values[c.force_index()] {
+            Readout::Single(i, j) => {
+                if let Some(j) = j {
+                    let _ = write!(
+                        text,
+                        "\ni端側 {}\nj端側 {}",
+                        format_value(*i),
+                        format_value(*j)
+                    );
+                } else {
+                    let _ = write!(text, "\n{}", format_value(*i));
+                }
+            }
+            Readout::Envelope(pair) => {
+                for (label, side) in ["i端側 ", "j端側 "]
+                    .into_iter()
+                    .zip(std::iter::once(&pair.i).chain(pair.j.as_ref()))
+                {
+                    let label = if pair.j.is_some() { label } else { "" };
+                    for (kind, ex) in ["最大", "最小"].into_iter().zip(side) {
+                        let _ = write!(
+                            text,
+                            "\n{label}{kind} {}　{}",
+                            format_value(ex.value),
+                            ex.names.join("・")
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Some(text)
+}
+
 impl Controls<'_, '_> {
     pub(super) fn detail(&self, f: &Frame, w: f32) -> gpui::AnyElement {
         let s = self.s;
@@ -154,45 +286,15 @@ impl Controls<'_, '_> {
         let preview = project.linear.as_ref().unwrap();
         let result = &preview.single.response;
         let rows = &result.members[&id];
-        let mut samples = vec![Vec::new(); if s.show_envelope() { 2 } else { 1 }];
-        let mut stops = Vec::new();
-        for (i, r) in rows.iter().enumerate() {
-            stops.push(Station {
-                mm: r.segment.range_mm[0],
-                name: if i == 0 { "i端" } else { "分割点" },
-            });
-            let start = samples[0].len();
-            let [lo, hi] = r.segment.range_mm;
-            for (line, trace) in samples.iter_mut().zip(preview.traces(id, i)) {
-                line.extend(trace.iter().map(|&(xi, values)| {
-                    (if xi == 1. { hi } else { lo + xi * (hi - lo) }, values)
-                }));
-            }
-            for pair in samples[0][start..].windows(2) {
-                if pair[0].0 == pair[1].0 {
-                    stops.push(Station {
-                        mm: pair[0].0,
-                        name: "集中荷重",
-                    });
-                }
-            }
-        }
-        let Some(last) = rows.last().map(|r| r.segment.range_mm[1]) else {
+        let Some(Series {
+            samples,
+            stops,
+            x_mm,
+            last,
+        }) = series(s, id)
+        else {
             return self.inspector(f, w).into_any_element();
         };
-        stops.push(Station {
-            mm: last,
-            name: "j端",
-        });
-        let default_mm = if stops.len() > 2 {
-            stops[1].mm
-        } else {
-            last / 2.
-        };
-        let x_mm = s
-            .cursor_mm
-            .filter(|x| (0.0..=last).contains(x))
-            .unwrap_or(default_mm);
         let label = stops
             .iter()
             .find(|v| v.mm == x_mm)
@@ -223,6 +325,7 @@ impl Controls<'_, '_> {
                         .flex_1()
                         .truncate(),
                     )
+                    .child(self.button("問合せ", Action::Contact(contact::Source::Screen), false))
                     .child(self.button("部材情報", Action::Detail(false), false))
                     .child(self.button("閉じる", Action::Inspector, false)),
             )
@@ -263,11 +366,7 @@ impl Controls<'_, '_> {
                         false,
                     )),
             );
-        let section = match &preview.envelope {
-            Some(env) => env.cut_mm(id, x_mm).map(|bounds| (None, Some(bounds))),
-            None => result.member_cut_mm(id, x_mm).map(|cut| (Some(cut), None)),
-        };
-        let (cut, bounds) = match section {
+        let section = match readout(preview, id, x_mm) {
             Ok(result) => result,
             Err(reason) => {
                 return panel
@@ -305,43 +404,45 @@ impl Controls<'_, '_> {
                 )))
                 .child(spacer());
             let mut graph_top = 23.;
-            if let Some(bounds) = &bounds {
-                graph_top = 64.;
-                let extremes = &bounds[component.force_index()];
-                let both = extremes.j.is_some();
-                let gap = if both { 24. } else { 0. };
-                let cell = (f.inspector - 58. - gap) / if both { 2. } else { 1. };
-                if both {
-                    graphs =
-                        graphs.child(at(49. + cell + gap * 0.5, y + 4., 1., 54.).bg(rgb(c.line)));
-                }
-                for (j, side) in std::iter::once(&extremes.i)
-                    .chain(extremes.j.as_ref())
-                    .enumerate()
-                {
-                    let x = 49. + j as f32 * (cell + gap);
+            match &section[component.force_index()] {
+                Readout::Envelope(extremes) => {
+                    graph_top = 64.;
+                    let both = extremes.j.is_some();
+                    let gap = if both { 24. } else { 0. };
+                    let cell = (f.inspector - 58. - gap) / if both { 2. } else { 1. };
                     if both {
-                        graphs = graphs.child(
-                            at(x, y, cell, 21.)
-                                .text_center()
-                                .text_color(rgb(c.accent))
-                                .child(["i端側", "j端側"][j]),
-                        );
+                        graphs = graphs
+                            .child(at(49. + cell + gap * 0.5, y + 4., 1., 54.).bg(rgb(c.line)));
                     }
-                    for (b, ex) in side.iter().enumerate() {
-                        let yy = y + 21. + b as f32 * 20.;
-                        let ink = rgb(MAX_MIN[b]);
-                        values.push(ex.value);
-                        if j == 0 {
+                    for (j, side) in std::iter::once(&extremes.i)
+                        .chain(extremes.j.as_ref())
+                        .enumerate()
+                    {
+                        let x = 49. + j as f32 * (cell + gap);
+                        if both {
                             graphs = graphs.child(
-                                at(9., yy, 40., 20.)
-                                    .text_color(ink)
-                                    .child(bold(["最大", "最小"][b])),
+                                at(x, y, cell, 21.)
+                                    .text_center()
+                                    .text_color(rgb(c.accent))
+                                    .child(["i端側", "j端側"][j]),
                             );
                         }
-                        let names = ex.names.join("・");
-                        let label =
-                            if ex.names.len() == 1 && names.chars().count() <= 15 && cell >= 176. {
+                        for (b, ex) in side.iter().enumerate() {
+                            let yy = y + 21. + b as f32 * 20.;
+                            let ink = rgb(MAX_MIN[b]);
+                            values.push(ex.value);
+                            if j == 0 {
+                                graphs = graphs.child(
+                                    at(9., yy, 40., 20.)
+                                        .text_color(ink)
+                                        .child(bold(["最大", "最小"][b])),
+                                );
+                            }
+                            let names = ex.names.join("・");
+                            let label = if ex.names.len() == 1
+                                && names.chars().count() <= 15
+                                && cell >= 176.
+                            {
                                 names
                             } else {
                                 let ids = preview.single.signed_short.as_ref().unwrap();
@@ -360,38 +461,37 @@ impl Controls<'_, '_> {
                                         .join("・")
                                 }
                             };
-                        graphs = graphs.child(
-                            at(x, yy, cell, 20.)
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_size(px(if cell < 176. { 11. } else { 12. }))
-                                .child(
-                                    bold(reading(ex.value * component.display_scale()))
-                                        .text_color(ink),
-                                )
-                                .child(spacer())
-                                .child(div().truncate().child(label)),
-                        );
+                            graphs = graphs.child(
+                                at(x, yy, cell, 20.)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_size(px(if cell < 176. { 11. } else { 12. }))
+                                    .child(
+                                        bold(reading(ex.value * component.display_scale()))
+                                            .text_color(ink),
+                                    )
+                                    .child(spacer())
+                                    .child(div().truncate().child(label)),
+                            );
+                        }
                     }
                 }
-            } else if let Some(cut) = &cut {
-                values.extend(
-                    std::iter::once(cut.forces)
-                        .chain(cut.j_side)
-                        .map(|v| v[component.force_index()]),
-                );
-                for (j, &value) in values.iter().enumerate() {
-                    if values.len() == 2 {
-                        heading = heading.child(["i端側", "j端側"][j])
+                Readout::Single(i, j) => {
+                    values.push(*i);
+                    values.extend(*j);
+                    for (j, &value) in values.iter().enumerate() {
+                        if values.len() == 2 {
+                            heading = heading.child(["i端側", "j端側"][j])
+                        }
+                        let n = value * component.display_scale();
+                        heading =
+                            heading.child(bold(reading(n)).text_color(rgb(if n.abs() < 0.0005 {
+                                c.ink
+                            } else {
+                                color(n)
+                            })));
                     }
-                    let n = value * component.display_scale();
-                    heading =
-                        heading.child(bold(reading(n)).text_color(rgb(if n.abs() < 0.0005 {
-                            c.ink
-                        } else {
-                            color(n)
-                        })));
                 }
             }
             graphs = graphs.child(heading).child(

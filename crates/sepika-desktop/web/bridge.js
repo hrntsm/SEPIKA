@@ -1,6 +1,17 @@
 let worker, result, pending, seq = 0, active = 0;
 const queue = [];
 let idleTimer;
+globalThis.sepikaShowContact = (active) => {
+  document.querySelector("#library").closest("aside").hidden = active;
+};
+globalThis.sepikaCopyContactPng = async (data) => {
+  try {
+    const png = new Blob([data], { type: "image/png" });
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+  } catch {
+    alert("画像をコピーできませんでした。クリップボードの権限を確認してください。");
+  }
+};
 function releaseWorker() {
   worker?.terminate();
   worker = null;

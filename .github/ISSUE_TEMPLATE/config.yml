@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: 他社製品との比較・資料の扱い
+    url: https://github.com/hrntsm/SEPIKA/blob/main/dev_docs/intellectual_property.md
+    about: 公開前に確認することと、他社資料を添付せずに違いを伝える例。
   - name: ドキュメント（docs/）
     url: https://github.com/hrntsm/SEPIKA/tree/main/docs
     about: 利用者向けの計算根拠・使い方。

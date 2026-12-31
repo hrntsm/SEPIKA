@@ -62,6 +62,7 @@ impl Start {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Choice {
+    Contact,
     Sample,
     New,
     Open,
@@ -113,6 +114,10 @@ impl Shell {
     fn activate(&mut self, choice: Choice, cx: &mut Context<Self>) -> anyhow::Result<()> {
         use Choice::*;
         match choice {
+            Contact => {
+                self.open_contact(contact::Source::Screen, cx);
+                return Ok(());
+            }
             Theme => {
                 self.state.theme = (self.state.theme + 1) % THEMES.len();
                 return Ok(());
@@ -159,12 +164,14 @@ impl Shell {
         if self.loading || self.preedit.is_some() {
             return;
         }
-        #[cfg(windows)]
-        if self.editor.guard.is_some() && !matches!(choice, Choice::Recover | Choice::Later) {
-            return;
+        if choice != Choice::Contact {
+            #[cfg(windows)]
+            if self.editor.guard.is_some() && !matches!(choice, Choice::Recover | Choice::Later) {
+                return;
+            }
+            self.reset_start_search();
+            self.start.message.clear();
         }
-        self.reset_start_search();
-        self.start.message.clear();
         if let Err(e) = self.activate(choice, cx) {
             self.start.message = format!("Error　{e}")
         }

@@ -56,6 +56,29 @@ impl Output {
         self.ready = None;
         self.summary = None;
     }
+    pub(super) fn description(&self) -> String {
+        let o = self.options;
+        let kind = match self.kind {
+            OutputKind::Report => {
+                format!("計算書　X {} ／ Y {}", o.route_x.label(), o.route_y.label())
+            }
+            OutputKind::InputSheets => return "入力図（ZIP）".into(),
+            OutputKind::ResultSheets => "結果図".into(),
+        };
+        let report = self.kind == OutputKind::Report;
+        let selected = [
+            ("応力解析", o.analysis),
+            ("断面検定・床", o.checks),
+            ("層間変形角", report && o.drift),
+            ("剛性率・偏心率等", report && o.metrics),
+            ("保有水平耐力", report && o.holding),
+        ];
+        let chapters = selected
+            .into_iter()
+            .filter_map(|(name, on)| on.then_some(name))
+            .collect::<Vec<_>>();
+        format!("{kind}（{}）　{}", self.extension(), chapters.join(" ／ "))
+    }
     fn extension(&self) -> &'static str {
         if self.kind != OutputKind::Report || self.format.is_zip(self.print) {
             "zip"

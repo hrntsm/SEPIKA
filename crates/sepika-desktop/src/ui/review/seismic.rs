@@ -120,6 +120,16 @@ fn values(data: &PreparedSeismic, i: usize, dir: SeismicDir) -> [String; 11] {
     ]
 }
 
+pub(in crate::ui) fn report(data: &PreparedSeismic, level: usize, dir: SeismicDir) -> String {
+    let axis = if dir == SeismicDir::X { "X" } else { "Y" };
+    let mut text = format!("{axis}方向　{}", summary(data));
+    if let Some(i) = data.floors.iter().position(|f| f.top.index() == level) {
+        let [story, floor, auto, weight, total, alpha, ai, ci, qi, pi, _] = values(data, i, dir);
+        text.push_str(&format!("\n{story}　{floor}　重量（kN） 自動 {auto} ／ 採用 {weight} ／ 累積 {total}\nα {alpha}　Ai {ai}　Ci / K {ci}　Qi {qi} kN　Pi {pi} kN"));
+    }
+    text
+}
+
 fn summary(data: &PreparedSeismic) -> String {
     let t = &data.table;
     let mode = match t.t_mode {

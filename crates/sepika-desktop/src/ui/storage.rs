@@ -85,6 +85,7 @@ impl Shell {
                                 return;
                             }
                             if shell.loading
+                                || shell.contact.is_some()
                                 || shell.editor.in_progress()
                                 || shell.editor.guard.is_some()
                                 || shell.review.editing_conditions()

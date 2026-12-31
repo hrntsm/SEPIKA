@@ -72,10 +72,81 @@ impl Shell {
     }
 }
 
-fn chosen(stations: &[Station], xi: f64) -> Option<&Station> {
-    stations
+fn chosen(m: &MemberRatios, cursor: Option<f64>) -> Option<&Station> {
+    let xi = cursor.or(m.peak.xi).unwrap_or(0.5);
+    m.stations
         .iter()
         .min_by(|a, b| (a.xi - xi).abs().total_cmp(&(b.xi - xi).abs()))
+}
+
+fn side_rows(case: &Reading, brace: bool) -> Vec<(&'static str, [String; 3])> {
+    let Some(sides) = case.force_sides_n else {
+        return vec![];
+    };
+    if brace {
+        return vec![
+            ("N (kN)", ["i端側".into(), "j端側".into(), String::new()]),
+            (
+                "割増前",
+                [
+                    detail::reading(sides[0][0] / 1e3),
+                    detail::reading(sides[1][0] / 1e3),
+                    String::new(),
+                ],
+            ),
+        ];
+    }
+    let mut rows = vec![("割増前 kN", ["N", "Qy", "Qz"].map(String::from))];
+    for (label, forces) in ["i端側", "j端側"].into_iter().zip(sides) {
+        rows.push((label, forces.map(|n| detail::reading(n / 1e3))));
+    }
+    if let Some(sides) = case.moment_sides_nmm {
+        rows.push(("割増前 kN·m", ["Mx ねじり", "My", "Mz"].map(String::from)));
+        for (label, moments) in ["i端側", "j端側"].into_iter().zip(sides) {
+            rows.push((label, moments.map(|m| detail::reading(m / 1e6))));
+        }
+    }
+    rows
+}
+
+pub(super) fn report(s: &State, index: usize) -> Option<String> {
+    use std::fmt::Write as _;
+    let checks = s.member_ratios(index)?;
+    let point = chosen(checks, s.ratio_xi)?;
+    let brace = s.project.members[index].kind == "ブレース";
+    let peak = &point.peak;
+    let mut text = format!(
+        "{}　ξ={:.4}　{}",
+        point.label,
+        point.xi,
+        if peak.incomplete {
+            "支配未確定"
+        } else {
+            "支配組合せ・検定項目"
+        }
+    );
+    let _ = write!(
+        text,
+        "　{}　{}　{}",
+        peak.combination,
+        peak.item,
+        ratio_text(peak)
+    );
+    for case in &point.cases {
+        let _ = write!(
+            text,
+            "\n{}　{}　{}　{}　{}",
+            case.combination,
+            case.item,
+            ratio_text(case),
+            case.verdict,
+            case.detail
+        );
+        for (label, values) in side_rows(case, brace) {
+            let _ = write!(text, "\n{label}　{}", values.join("　").trim_end());
+        }
+    }
+    Some(text)
 }
 
 fn value(r: &Reading) -> Div {
@@ -186,6 +257,7 @@ impl Controls<'_, '_> {
                     .h(px(36.))
                     .px(px(6.))
                     .child(bold(title).truncate().flex_1())
+                    .child(self.button("問合せ", Action::Contact(contact::Source::Screen), false))
                     .child(self.button("部材情報", Action::Detail(false), false))
                     .child(self.button("閉じる", Action::Inspector, false)),
             );
@@ -303,7 +375,7 @@ impl Controls<'_, '_> {
                 .child(spacer())
                 .child(bold(peak.verdict.to_string()).text_color(rgb(ratio_ink(peak)))),
         );
-        let Some(current) = chosen(&m.stations, s.ratio_xi.or(peak.xi).unwrap_or(0.5)) else {
+        let Some(current) = chosen(m, s.ratio_xi) else {
             return panel.child("検定位置が記録されていません");
         };
         panel = panel
@@ -374,44 +446,15 @@ impl Controls<'_, '_> {
                     .child(case.item.to_string())
                     .child(value(case).w(px(66.)).text_right()),
             );
-            if let Some(sides) = case.force_sides_n {
-                let line = |label: &'static str, values: [String; 3]| {
+            for (label, values) in side_rows(case, s.project.members[index].kind == "ブレース")
+            {
+                panel = panel.child(
                     row()
                         .px(px(6.))
                         .text_size(px(12.))
                         .child(div().w(px(82.)).child(label))
-                        .children(values.map(|v| div().flex_1().text_right().child(v)))
-                };
-                if selected.is_some_and(|m| m.kind == "ブレース") {
-                    panel = panel
-                        .child(line(
-                            "N (kN)",
-                            ["i端側".into(), "j端側".into(), String::new()],
-                        ))
-                        .child(line(
-                            "割増前",
-                            [
-                                detail::reading(sides[0][0] / 1e3),
-                                detail::reading(sides[1][0] / 1e3),
-                                String::new(),
-                            ],
-                        ));
-                } else {
-                    panel = panel.child(line("割増前 kN", ["N", "Qy", "Qz"].map(String::from)));
-                    for (label, forces) in ["i端側", "j端側"].into_iter().zip(sides) {
-                        panel = panel.child(line(label, forces.map(|n| detail::reading(n / 1e3))));
-                    }
-                    if let Some(sides) = case.moment_sides_nmm {
-                        panel = panel.child(line(
-                            "割増前 kN·m",
-                            ["Mx ねじり", "My", "Mz"].map(String::from),
-                        ));
-                        for (label, moments) in ["i端側", "j端側"].into_iter().zip(sides) {
-                            panel =
-                                panel.child(line(label, moments.map(|m| detail::reading(m / 1e6))));
-                        }
-                    }
-                }
+                        .children(values.map(|v| div().flex_1().text_right().child(v))),
+                );
             }
             if case.incomplete && !case.detail.is_empty() {
                 panel = panel.child(
@@ -437,5 +480,31 @@ impl Controls<'_, '_> {
                 .text_color(rgb(c.accent))
                 .child("ξ は i 端からの材軸比。記録された検定位置のみ表示"),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ブレースは取付点の両側で軸力だけを表示し梁はせん断と曲げも表示する() {
+        let case = Reading {
+            ratio: None,
+            verdict: "".into(),
+            incomplete: false,
+            combination: String::new(),
+            item: "".into(),
+            detail: String::new(),
+            xi: Some(0.5),
+            force_sides_n: Some([[1500., 100., 200.], [-2000., 50., 300.]]),
+            moment_sides_nmm: Some([[1e6, 2e6, 3e6]; 2]),
+        };
+        let brace = side_rows(&case, true);
+        assert_eq!(brace.len(), 2);
+        assert_eq!(brace[1].1, ["1.500", "-2.000", ""]);
+        let beam = side_rows(&case, false);
+        assert_eq!(beam[1].1, ["1.500", "0.100", "0.200"]);
+        assert_eq!(beam[5].1, ["1.000", "2.000", "3.000"]);
     }
 }
