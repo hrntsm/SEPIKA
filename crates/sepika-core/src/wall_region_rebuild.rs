@@ -14,13 +14,11 @@
 //! で多角形重心・内包を判定する。間柱は毎回入れ直す。
 
 use crate::geom::polygon;
-use crate::ids::{NodeId, WallRegionId};
+use crate::ids::WallRegionId;
 use crate::model::{Model, WallRegion};
 use crate::region_gen::wall::{scan_wall_region_boundaries, WallRegionBoundary};
-
-/// 重心照合で面積が近いとみなす相対許容（新旧の床領域の面積比）。
-/// [`crate::region_rebuild::CENTROID_MATCH_AREA_REL`] と同じ値・同じ意味。
-pub const CENTROID_MATCH_AREA_REL: f64 = 1e-3;
+use crate::region_rebuild::matches_area;
+pub use crate::region_rebuild::CENTROID_MATCH_AREA_REL;
 
 /// [`rebuild_wall_regions`] の件数報告。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,9 +27,9 @@ pub struct WallRegionRebuildReport {
     pub regions: usize,
     /// 旧壁領域から名前を引き継いだ数。
     pub inherited: usize,
-    /// 対応する旧壁領域が見つからなかった新規の床領域の数。
+    /// 名前を引き継がなかった新しい壁領域の数。
     pub new_regions: usize,
-    /// 重心が新しい床領域に入らなかった旧壁領域（名前を引き継げなかった）の数。
+    /// 新しい壁領域との対応が付かなかった旧壁領域の数。
     pub unmatched_old_regions: usize,
     /// 壁領域へ帰属し直した壁版の数。
     pub wall_plates_assigned: usize,
@@ -54,104 +52,100 @@ pub fn rebuild_wall_regions(model: &mut Model) -> WallRegionRebuildReport {
     for r in &mut model.wall_regions {
         model.unassigned_posts.append(&mut r.posts);
     }
-    let old_regions = std::mem::take(&mut model.wall_regions);
-    let mut report = WallRegionRebuildReport::default();
-
-    let mut matched_old = vec![false; old_regions.len()];
-    let mut new_regions: Vec<WallRegion> = Vec::with_capacity(scan.boundaries.len());
-    for rb in &scan.boundaries {
-        let mut region = WallRegion::new(WallRegionId(0), rb.boundary.clone());
-        let rb_area = rb.area(model);
-        if let Some((oi, old_area)) = old_regions
-            .iter()
-            .enumerate()
-            .filter(|(oi, _)| !matched_old[*oi])
-            .filter_map(|(oi, old)| match_candidate(model, rb, &old.boundary, oi))
-            .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        {
-            matched_old[oi] = true;
-            let denom = rb_area.abs().max(f64::EPSILON);
-            if (old_area - rb_area).abs() / denom < CENTROID_MATCH_AREA_REL {
-                region.name = old_regions[oi].name.clone();
-                report.inherited += 1;
-            } else {
-                report.new_regions += 1;
-            }
-        } else {
-            report.new_regions += 1;
-        }
-        new_regions.push(region);
-    }
-    report.regions = new_regions.len();
-    report.unmatched_old_regions = matched_old.iter().filter(|m| !**m).count();
-
-    let plate_boundaries: Vec<Option<Vec<NodeId>>> = model
-        .wall_plates
+    let mut old_regions = std::mem::take(&mut model.wall_regions);
+    let mut report = WallRegionRebuildReport {
+        regions: scan.boundaries.len(),
+        unmatched_old_regions: old_regions.len(),
+        ..Default::default()
+    };
+    let mut old_coords: Vec<_> = old_regions
         .iter()
-        .map(|plate| plate.boundary_nodes(model))
+        .map(|r| r.boundary_coords(model))
         .collect();
-    let mut owner: Vec<Option<usize>> = vec![None; model.wall_plates.len()];
-    for (pi, _) in model.wall_plates.iter().enumerate() {
-        let Some(boundary) = &plate_boundaries[pi] else {
-            continue;
-        };
-        if let Some((ri, _)) = scan
-            .boundaries
-            .iter()
-            .enumerate()
-            .filter_map(|(ri, rb)| match_candidate(model, rb, boundary, ri))
-            .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        {
-            owner[pi] = Some(ri);
-            report.wall_plates_assigned += 1;
-        }
-    }
-    report.unassigned_wall_plates = model
+    let mut plates: Vec<_> = model
         .wall_plates
         .iter()
-        .enumerate()
-        .filter(|(pi, _)| owner[*pi].is_none())
-        .count();
-    for (pi, ri) in owner.into_iter().enumerate() {
-        if let Some(ri) = ri {
-            new_regions[ri]
-                .wall_plate_ids
-                .push(model.wall_plates[pi].id);
-        }
-    }
+        .filter_map(|plate| {
+            let coords_mm = plate
+                .boundary_nodes(model)?
+                .iter()
+                .map(|id| model.nodes.get(id.index()).map(|node| node.coord))
+                .collect::<Option<Vec<_>>>()?;
+            Some((plate.id, coords_mm))
+        })
+        .collect();
 
-    for (i, r) in new_regions.iter_mut().enumerate() {
-        r.id = WallRegionId(i as u32);
+    let mut new_regions = Vec::with_capacity(report.regions);
+    // 同じ構面でも原点や方向が異なると、投影した座標を共有できない。
+    for plane in scan
+        .boundaries
+        .chunk_by(|a, b| a.plane_origin == b.plane_origin && a.plane_direction == b.plane_direction)
+    {
+        let centers: Vec<_> = old_coords
+            .iter()
+            .enumerate()
+            .filter_map(|(i, coords)| {
+                let coords_mm = coords.as_deref()?;
+                let center_mm = local_center(&plane[0], coords_mm)?;
+                Some((i, center_mm, polygon::area_3d(coords_mm)))
+            })
+            .collect();
+        let polygons: Vec<_> = plane
+            .iter()
+            .map(|rb| rb.local_polygon(model).unwrap_or_default())
+            .collect();
+        let first = new_regions.len();
+        for (rb, outline_mm) in plane.iter().zip(&polygons) {
+            let id = WallRegionId(new_regions.len() as u32);
+            let mut region = WallRegion::new(id, rb.boundary.clone());
+            let best = centers
+                .iter()
+                .filter(|(i, center_mm, _)| {
+                    old_coords[*i].is_some()
+                        && polygon::contains_excluding_boundary(outline_mm, *center_mm)
+                })
+                .min_by(|a, b| a.2.total_cmp(&b.2));
+            if let Some(&(i, _, area_mm2)) = best {
+                old_coords[i] = None;
+                report.unmatched_old_regions -= 1;
+                if matches_area(area_mm2, rb.area(model)) {
+                    region.name = std::mem::take(&mut old_regions[i].name);
+                    report.inherited += 1;
+                }
+            }
+            new_regions.push(region);
+        }
+
+        // 壁版の実面積は候補の構面によらないので、同順位の先頭を採る。
+        plates.retain(|(id, coords_mm)| {
+            let Some(center_mm) = local_center(&plane[0], coords_mm) else {
+                return true;
+            };
+            let Some(i) = polygons
+                .iter()
+                .position(|outline| polygon::contains_excluding_boundary(outline, center_mm))
+            else {
+                return true;
+            };
+            new_regions[first + i].wall_plate_ids.push(*id);
+            report.wall_plates_assigned += 1;
+            false
+        });
     }
+    report.new_regions = report.regions - report.inherited;
+    report.unassigned_wall_plates = model.wall_plates.len() - report.wall_plates_assigned;
     model.wall_regions = new_regions;
     report.unassigned_posts = assign_posts(model, &scan.boundaries);
 
     report
 }
 
-fn match_candidate(
-    model: &Model,
-    rb: &WallRegionBoundary,
-    candidate: &[NodeId],
-    index: usize,
-) -> Option<(usize, f64)> {
-    let coords: Vec<[f64; 3]> = candidate
-        .iter()
-        .map(|n| model.nodes.get(n.index()).map(|nd| nd.coord))
-        .collect::<Option<_>>()?;
-    if coords.len() < 3 {
+fn local_center(rb: &WallRegionBoundary, coords_mm: &[[f64; 3]]) -> Option<[f64; 2]> {
+    if coords_mm.len() < 3 || !coords_mm.iter().all(|p| rb.is_same_plane([p[0], p[1]])) {
         return None;
     }
-    if !coords.iter().all(|c| rb.is_same_plane([c[0], c[1]])) {
-        return None;
-    }
-    let projected: Vec<[f64; 2]> = coords.iter().map(|c| rb.project(*c)).collect();
-    let local_centroid = polygon::centroid(&projected);
-    if !rb.contains(model, local_centroid) {
-        return None;
-    }
-    let area = polygon::area_3d(&coords);
-    Some((index, area))
+    let projected_mm: Vec<_> = coords_mm.iter().map(|&p| rb.project(p)).collect();
+    Some(polygon::centroid(&projected_mm))
 }
 
 fn assign_posts(model: &mut Model, boundaries: &[WallRegionBoundary]) -> usize {
@@ -164,18 +158,13 @@ fn assign_posts(model: &mut Model, boundaries: &[WallRegionBoundary]) -> usize {
             continue;
         };
         let midpoint = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-        let hits: Vec<usize> = boundaries
+        let coord = [midpoint[0], midpoint[1], (a[2] + b[2]) * 0.5];
+        let mut hits = boundaries
             .iter()
             .enumerate()
-            .filter(|(_, rb)| rb.is_same_plane(midpoint))
-            .filter(|(_, rb)| {
-                let coord = [midpoint[0], midpoint[1], (a[2] + b[2]) * 0.5];
-                rb.contains(model, rb.project(coord))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if hits.len() == 1 {
-            model.wall_regions[hits[0]].posts.push(sm);
+            .filter(|(_, rb)| rb.is_same_plane(midpoint) && rb.contains(model, rb.project(coord)));
+        if let (Some((i, _)), None) = (hits.next(), hits.next()) {
+            model.wall_regions[i].posts.push(sm);
         } else {
             model.unassigned_posts.push(sm);
             unassigned += 1;
@@ -187,7 +176,7 @@ fn assign_posts(model: &mut Model, boundaries: &[WallRegionBoundary]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::{ElemId, WallPlateId};
+    use crate::ids::{ElemId, NodeId, WallPlateId};
     use crate::model::{
         ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node, WallPlate,
     };
@@ -254,25 +243,8 @@ mod tests {
         model
     }
 
-    #[test]
-    fn test_rebuild_creates_wall_region_from_boundary() {
-        let mut model = one_bay_wall_model();
-        let report = rebuild_wall_regions(&mut model);
-        assert_eq!(report.regions, 1);
-        assert_eq!(report.new_regions, 1);
-        assert_eq!(report.inherited, 0);
-        assert_eq!(model.wall_regions.len(), 1);
-        assert_eq!(model.wall_regions[0].id, WallRegionId(0));
-        assert_eq!(model.wall_regions[0].boundary.len(), 4);
-        assert!(model.validate().is_ok(), "{:?}", model.validate());
-    }
-
-    #[test]
-    fn test_rebuild_inherits_name_without_post_ids() {
-        let mut model = one_bay_wall_model();
-        rebuild_wall_regions(&mut model);
-        model.wall_regions[0].name = "西面耐震壁".into();
-        model.unassigned_posts.push(crate::model::SecondaryMember {
+    fn post(x_mm: f64) -> crate::model::SecondaryMember {
+        crate::model::SecondaryMember {
             display_local_axis: None,
             id: crate::ids::SecondaryMemberId(0),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
@@ -281,33 +253,54 @@ mod tests {
             lateral_bracing_exclusions: None,
             kind: crate::model::SecondaryMemberKind::Post,
             ends: crate::model::SecondaryMemberEnds::Detached([
-                [0.0, 0.0, 0.0],
-                [0.0, 0.0, 3000.0],
+                [x_mm, 0.0, 0.0],
+                [x_mm, 0.0, 3000.0],
             ]),
             section: None,
             name: "P1".into(),
-        });
+        }
+    }
 
-        let report = rebuild_wall_regions(&mut model);
-        assert_eq!(report.inherited, 1, "同じ床領域は引き継がれるはず");
+    #[test]
+    fn 矩形の壁領域は再構築で名前を引き継ぎ境界上の間柱を未所属にする() {
+        let mut model = one_bay_wall_model();
+        let first = rebuild_wall_regions(&mut model);
+        assert_eq!(
+            (first.regions, first.new_regions, first.inherited),
+            (1, 1, 0)
+        );
+        assert_eq!(model.wall_regions.len(), 1);
+        assert_eq!(model.wall_regions[0].id, WallRegionId(0));
+        assert_eq!(model.wall_regions[0].boundary.len(), 4);
+        assert!(model.validate().is_ok(), "{:?}", model.validate());
+
+        model.wall_regions[0].name = "西面耐震壁".into();
+        model.unassigned_posts.push(post(0.0));
+        let next = rebuild_wall_regions(&mut model);
+        assert_eq!(
+            (next.inherited, next.new_regions, next.unmatched_old_regions),
+            (1, 0, 0)
+        );
         assert_eq!(model.wall_regions[0].name, "西面耐震壁");
         assert!(model.wall_regions[0].posts.is_empty());
-        assert!(report.unassigned_posts >= 1);
+        assert_eq!(next.unassigned_posts, 1);
+        assert_eq!(model.unassigned_posts, [post(0.0)]);
     }
 
     #[test]
-    fn test_match_candidate_requires_all_vertices_on_same_plane() {
+    fn 旧壁領域の頂点が一つでも構面から外れたら未対応に数える() {
         let mut model = one_bay_wall_model();
         model.nodes.push(node(4, 4000.0, 3000.0, 3000.0));
-        let rb = scan_wall_region_boundaries(&model).boundaries[0].clone();
-
-        let candidate = vec![NodeId(0), NodeId(1), NodeId(4), NodeId(3)];
-
-        assert!(match_candidate(&model, &rb, &candidate, 0).is_none());
+        model.wall_regions.push(WallRegion::new(
+            WallRegionId(0),
+            vec![NodeId(0), NodeId(1), NodeId(4), NodeId(3)],
+        ));
+        let report = rebuild_wall_regions(&mut model);
+        assert_eq!((report.new_regions, report.unmatched_old_regions), (1, 1));
     }
 
     #[test]
-    fn test_match_candidate_uses_area_centroid_for_l_shape() {
+    fn l形の壁領域は頂点平均が辺上でも面積重心で名前を引き継ぐ() {
         let mut model = Model::default();
         for (id, (s, z)) in [
             (0, (0.0, 0.0)),
@@ -319,23 +312,16 @@ mod tests {
         ] {
             model.nodes.push(node(id, s, 0.0, z));
         }
-        let candidate = vec![
-            NodeId(0),
-            NodeId(1),
-            NodeId(2),
-            NodeId(3),
-            NodeId(4),
-            NodeId(5),
-        ];
-        let rb = WallRegionBoundary {
-            plane_origin: [0.0, 0.0],
-            plane_direction: [1.0, 0.0],
-            boundary: candidate.clone(),
-            edges: (0..6).map(ElemId).collect(),
-        };
+        for i in 0..6 {
+            model.elements.push(beam(i, i, (i + 1) % 6));
+        }
+        let mut old = WallRegion::new(WallRegionId(0), (0..6).map(NodeId).collect());
+        old.name = "段差壁".into();
+        model.wall_regions.push(old);
 
-        assert!(!rb.contains(&model, [2000.0, 1833.3333333333]));
-        assert!(match_candidate(&model, &rb, &candidate, 0).is_some());
+        let report = rebuild_wall_regions(&mut model);
+        assert_eq!(report.inherited, 1);
+        assert_eq!(model.wall_regions[0].name, "段差壁");
     }
 
     #[test]
@@ -343,21 +329,7 @@ mod tests {
         let mut model = one_bay_wall_model();
         model.nodes.push(node(4, 2000.0, 0.0, 0.0));
         model.nodes.push(node(5, 2000.0, 0.0, 3000.0));
-        model.unassigned_posts.push(crate::model::SecondaryMember {
-            display_local_axis: None,
-            id: crate::ids::SecondaryMemberId(0),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            gravity_end_shares: None,
-            post_distances: None,
-            lateral_bracing_exclusions: None,
-            kind: crate::model::SecondaryMemberKind::Post,
-            ends: crate::model::SecondaryMemberEnds::Detached([
-                [2000.0, 0.0, 0.0],
-                [2000.0, 0.0, 3000.0],
-            ]),
-            section: None,
-            name: "内部間柱".into(),
-        });
+        model.unassigned_posts.push(post(2000.0));
 
         let report = rebuild_wall_regions(&mut model);
 
@@ -371,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rebuild_assigns_enclosed_wall_plate_to_matching_region() {
+    fn 壁版の重心を含む壁領域が増えても先頭の一つだけに割り当てる() {
         let mut model = one_bay_wall_model();
         push_enclosed(&mut model, &[0, 1, 2, 3]);
         let report = rebuild_wall_regions(&mut model);
@@ -379,5 +351,23 @@ mod tests {
         assert_eq!(report.unassigned_wall_plates, 0);
         assert_eq!(model.wall_regions[0].wall_plate_ids, vec![WallPlateId(0)]);
         assert!(model.validate().is_ok(), "{:?}", model.validate());
+
+        for (id, x_mm, z_mm) in [
+            (4, 1000.0, 500.0),
+            (5, 3000.0, 500.0),
+            (6, 3000.0, 2500.0),
+            (7, 1000.0, 2500.0),
+        ] {
+            model.nodes.push(node(id, x_mm, 0.0, z_mm));
+            model.elements.push(beam(id, id, 4 + (id + 1) % 4));
+        }
+        let next = rebuild_wall_regions(&mut model);
+        assert_eq!(
+            (next.regions, next.inherited, next.wall_plates_assigned),
+            (2, 1, 1)
+        );
+        assert!(model.wall_regions[0].boundary.contains(&NodeId(0)));
+        assert_eq!(model.wall_regions[0].wall_plate_ids, [WallPlateId(0)]);
+        assert!(model.wall_regions[1].wall_plate_ids.is_empty());
     }
 }

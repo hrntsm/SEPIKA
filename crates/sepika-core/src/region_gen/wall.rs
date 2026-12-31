@@ -120,7 +120,7 @@ impl WallRegionBoundary {
     }
 
     /// 境界節点を局所座標 `(s, z)` へ射影した多角形。節点が引けない場合は `None`。
-    fn local_polygon(&self, model: &Model) -> Option<Vec<[f64; 2]>> {
+    pub(crate) fn local_polygon(&self, model: &Model) -> Option<Vec<[f64; 2]>> {
         self.boundary
             .iter()
             .map(|n| model.nodes.get(n.index()).map(|nd| self.project(nd.coord)))

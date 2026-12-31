@@ -8,12 +8,17 @@
 
 use crate::geom::polygon;
 use crate::geom::LEVEL_TOL_MM;
-use crate::ids::{FloorRegionId, NodeId};
-use crate::model::{FloorRegion, Model, SecondaryMember};
+use crate::ids::FloorRegionId;
+use crate::model::{FloorRegion, Model, SecondaryMember, Slab};
 use crate::region_gen::{generate_region_boundaries, scan_region_boundaries};
+use std::collections::HashMap;
 
-/// 重心照合で面積が近いとみなす相対許容（新旧の床領域の面積比）。
+/// 重心照合で名前を引き継ぐ新旧領域の面積差の相対許容値。
 pub const CENTROID_MATCH_AREA_REL: f64 = 1e-3;
+
+pub(crate) fn matches_area(old_mm2: f64, new_mm2: f64) -> bool {
+    (old_mm2 - new_mm2).abs() / new_mm2.abs().max(f64::EPSILON) < CENTROID_MATCH_AREA_REL
+}
 
 /// [`rebuild_floor_regions`] の件数報告。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,9 +27,9 @@ pub struct FloorRegionRebuildReport {
     pub regions: usize,
     /// 旧床領域から名前を引き継いだ数。
     pub inherited: usize,
-    /// 対応する旧床領域が見つからなかった新規の床領域の数。
+    /// 名前を引き継がなかった新しい床領域の数。
     pub new_regions: usize,
-    /// 重心が新しい床領域に入らなかった旧床領域（名前を引き継げなかった）の数。
+    /// 新しい床領域との対応が付かなかった旧床領域の数。
     pub unmatched_old_regions: usize,
     /// 床領域へ帰属し直した床板の数。
     pub slabs_assigned: usize,
@@ -44,87 +49,86 @@ pub fn rebuild_floor_regions(model: &mut Model) -> FloorRegionRebuildReport {
     for r in &mut model.floor_regions {
         model.unassigned_beams.append(&mut r.secondary_beams);
     }
-    let old_regions = std::mem::take(&mut model.floor_regions);
-    let mut report = FloorRegionRebuildReport::default();
+    let mut old_regions = std::mem::take(&mut model.floor_regions);
+    let mut report = FloorRegionRebuildReport {
+        regions: scan.boundaries.len(),
+        unmatched_old_regions: old_regions.len(),
+        ..Default::default()
+    };
+    let mut old_centers: Vec<_> = old_regions
+        .iter()
+        .map(|r| {
+            let outline = FloorOutline::new(&r.boundary_coords(model)?)?;
+            Some((
+                polygon::centroid(&outline.xy_mm),
+                outline.level_mm,
+                outline.area_mm2,
+            ))
+        })
+        .collect();
 
-    let mut matched_old = vec![false; old_regions.len()];
-    let mut new_regions: Vec<FloorRegion> = Vec::with_capacity(scan.boundaries.len());
-    for rb in &scan.boundaries {
-        let mut region = FloorRegion::new(FloorRegionId(0), rb.boundary.clone());
-        let rb_area = rb.area(model);
-        if let Some((oi, old_area)) = old_regions
-            .iter()
-            .enumerate()
-            .filter(|(oi, _)| !matched_old[*oi])
-            .filter_map(|(oi, old)| {
-                let (cxy, z, area) = boundary_centroid_area(model, &old.boundary)?;
-                (rb.is_same_level(z) && rb.contains(model, cxy)).then_some((oi, area))
-            })
-            .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        {
-            matched_old[oi] = true;
-            let denom = rb_area.abs().max(f64::EPSILON);
-            if (old_area - rb_area).abs() / denom < CENTROID_MATCH_AREA_REL {
-                region.name = old_regions[oi].name.clone();
-                report.inherited += 1;
-            } else {
-                report.new_regions += 1;
+    let mut new_regions = Vec::with_capacity(report.regions);
+    let mut outlines = Vec::with_capacity(report.regions);
+    let mut by_boundary = HashMap::new();
+    for (i, rb) in scan.boundaries.iter().enumerate() {
+        let mut region = FloorRegion::new(FloorRegionId(i as u32), rb.boundary.clone());
+        let outline = region
+            .boundary_coords(model)
+            .as_deref()
+            .and_then(FloorOutline::new);
+        if let Some(new) = &outline {
+            let best = old_centers
+                .iter()
+                .enumerate()
+                .filter_map(|(j, &old)| {
+                    let (center_mm, level_mm, area_mm2) = old?;
+                    (rb.is_same_level(level_mm) && new.contains(center_mm)).then_some((j, area_mm2))
+                })
+                .min_by(|(_, a), (_, b)| a.total_cmp(b));
+            if let Some((j, area_mm2)) = best {
+                old_centers[j] = None;
+                report.unmatched_old_regions -= 1;
+                if matches_area(area_mm2, new.area_mm2) {
+                    region.name = std::mem::take(&mut old_regions[j].name);
+                    report.inherited += 1;
+                }
             }
-        } else {
-            report.new_regions += 1;
         }
+        by_boundary.entry(rb.boundary.as_slice()).or_insert(i);
         new_regions.push(region);
+        outlines.push(outline);
     }
-    report.regions = new_regions.len();
-    report.unmatched_old_regions = matched_old.iter().filter(|m| !**m).count();
+    report.new_regions = report.regions - report.inherited;
 
-    let mut owner: Vec<Option<usize>> = vec![None; model.slabs.len()];
-    for (si, slab) in model.slabs.iter().enumerate() {
-        let Some(region) = model.slab_assignment_region(slab.id) else {
-            continue;
-        };
-        let Some(coords) = model.assignment_region_boundary_coords(&region.boundary) else {
-            continue;
-        };
-        let Some((cxy, z, _)) = coords_centroid_area(&coords) else {
-            continue;
-        };
-        let previous_owner = old_regions.iter().find(|r| r.slab_ids.contains(&slab.id));
-        if let Some(ri) = new_regions.iter().position(|r| {
-            previous_owner.is_some_and(|old| old.boundary == r.boundary)
-                && region_contains(model, r, cxy)
-        }) {
-            owner[si] = Some(ri);
-            report.slabs_assigned += 1;
-            continue;
+    let mut previous = HashMap::new();
+    for region in &old_regions {
+        for &id in &region.slab_ids {
+            previous.entry(id).or_insert(region.boundary.as_slice());
         }
-        if let Some((ri, _)) = new_regions
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| region_is_same_level(model, r, z) && region_contains(model, r, cxy))
-            .min_by(|(_, a), (_, b)| region_area(model, a).total_cmp(&region_area(model, b)))
-        {
-            owner[si] = Some(ri);
+    }
+    for slab in &model.slabs {
+        let Some((center_mm, level_mm)) = slab_center(model, slab) else {
+            continue;
+        };
+        // 同じ境界に残る床板は、段差のある床でも従来の帰属を優先する。
+        let owner = previous
+            .get(&slab.id)
+            .and_then(|boundary| by_boundary.get(boundary))
+            .copied()
+            .filter(|&i| outlines[i].as_ref().is_some_and(|r| r.contains(center_mm)))
+            .or_else(|| {
+                regions_containing(&outlines, center_mm, level_mm)
+                    .min_by(|(_, a), (_, b)| a.area_mm2.total_cmp(&b.area_mm2))
+                    .map(|(i, _)| i)
+            });
+        if let Some(i) = owner {
+            new_regions[i].slab_ids.push(slab.id);
             report.slabs_assigned += 1;
         }
     }
-    for state in &owner {
-        if state.is_none() {
-            report.unassigned_slabs += 1;
-        }
-    }
-    for (si, ri) in owner.into_iter().enumerate() {
-        if let Some(ri) = ri {
-            new_regions[ri].slab_ids.push(model.slabs[si].id);
-        }
-    }
-
-    for (i, r) in new_regions.iter_mut().enumerate() {
-        r.id = FloorRegionId(i as u32);
-    }
+    report.unassigned_slabs = model.slabs.len() - report.slabs_assigned;
     model.floor_regions = new_regions;
-
-    report.unassigned_beams = assign_beams(model, &scan.boundaries);
+    report.unassigned_beams = assign_beams(model, &scan.boundaries, &outlines);
 
     report
 }
@@ -146,10 +150,7 @@ pub fn floating_slab_count(model: &Model) -> usize {
         .slabs
         .iter()
         .filter(|s| {
-            let Some((cxy, z, _)) = s
-                .boundary_coords(model)
-                .and_then(|b| coords_centroid_area(&b))
-            else {
+            let Some((cxy, z)) = slab_center(model, s) else {
                 return true;
             };
             !regions
@@ -159,45 +160,33 @@ pub fn floating_slab_count(model: &Model) -> usize {
         .count()
 }
 
-/// 境界節点列の XY 重心・レベル Z・面積を返す。3 点未満は `None`。
-fn boundary_centroid_area(model: &Model, boundary: &[NodeId]) -> Option<([f64; 2], f64, f64)> {
-    let mut coords = Vec::with_capacity(boundary.len());
-    for id in boundary {
-        coords.push(model.nodes.get(id.index())?.coord);
+struct FloorOutline {
+    xy_mm: Vec<[f64; 2]>,
+    level_mm: f64,
+    area_mm2: f64,
+}
+
+impl FloorOutline {
+    fn new(coords_mm: &[[f64; 3]]) -> Option<Self> {
+        if coords_mm.len() < 3 {
+            return None;
+        }
+        let xy_mm: Vec<_> = coords_mm.iter().map(|c| [c[0], c[1]]).collect();
+        Some(Self {
+            area_mm2: polygon::area(&xy_mm),
+            xy_mm,
+            level_mm: coords_mm.iter().map(|c| c[2]).sum::<f64>() / coords_mm.len() as f64,
+        })
     }
-    coords_centroid_area(&coords)
-}
 
-/// 境界座標列の XY 重心・レベル Z・面積を返す。3 点未満は `None`。
-fn coords_centroid_area(coords: &[[f64; 3]]) -> Option<([f64; 2], f64, f64)> {
-    if coords.len() < 3 {
-        return None;
+    fn contains(&self, xy_mm: [f64; 2]) -> bool {
+        polygon::contains_excluding_boundary(&self.xy_mm, xy_mm)
     }
-    let pts: Vec<[f64; 2]> = coords.iter().map(|c| [c[0], c[1]]).collect();
-    let area = polygon::signed_area(&pts);
-    let cxy = polygon::centroid(&pts);
-    let z = coords.iter().map(|c| c[2]).sum::<f64>() / coords.len() as f64;
-    Some((cxy, z, area.abs()))
 }
 
-fn region_is_same_level(model: &Model, region: &FloorRegion, z: f64) -> bool {
-    region
-        .level(model)
-        .is_some_and(|rz| (rz - z).abs() <= LEVEL_TOL_MM)
-}
-
-fn region_contains(model: &Model, region: &FloorRegion, p: [f64; 2]) -> bool {
-    let Some(coords) = region.boundary_coords(model) else {
-        return false;
-    };
-    let poly: Vec<[f64; 2]> = coords.iter().map(|c| [c[0], c[1]]).collect();
-    polygon::contains_excluding_boundary(&poly, p)
-}
-
-fn region_area(model: &Model, region: &FloorRegion) -> f64 {
-    boundary_centroid_area(model, &region.boundary)
-        .map(|(_, _, a)| a)
-        .unwrap_or(f64::MAX)
+fn slab_center(model: &Model, slab: &Slab) -> Option<([f64; 2], f64)> {
+    let outline = FloorOutline::new(&slab.boundary_coords(model)?)?;
+    Some((polygon::centroid(&outline.xy_mm), outline.level_mm))
 }
 
 fn beam_midpoint(model: &Model, sm: &SecondaryMember) -> Option<([f64; 2], f64)> {
@@ -208,20 +197,22 @@ fn beam_midpoint(model: &Model, sm: &SecondaryMember) -> Option<([f64; 2], f64)>
     ))
 }
 
-fn regions_containing(model: &Model, regions: &[FloorRegion], xy: [f64; 2], z: f64) -> Vec<usize> {
-    let mut hits = Vec::new();
-    for (i, r) in regions.iter().enumerate() {
-        if !region_is_same_level(model, r, z) {
-            continue;
-        }
-        if region_contains(model, r, xy) {
-            hits.push(i);
-        }
-    }
-    hits
+fn regions_containing(
+    outlines: &[Option<FloorOutline>],
+    xy_mm: [f64; 2],
+    level_mm: f64,
+) -> impl Iterator<Item = (usize, &FloorOutline)> {
+    outlines.iter().enumerate().filter_map(move |(i, outline)| {
+        let r = outline.as_ref()?;
+        ((r.level_mm - level_mm).abs() <= LEVEL_TOL_MM && r.contains(xy_mm)).then_some((i, r))
+    })
 }
 
-fn assign_beams(model: &mut Model, boundaries: &[crate::region_gen::RegionBoundary]) -> usize {
+fn assign_beams(
+    model: &mut Model,
+    boundaries: &[crate::region_gen::RegionBoundary],
+    outlines: &[Option<FloorOutline>],
+) -> usize {
     // 他の小梁を支持する小梁も全て参照できる間に位置を解決する。
     let midpoints: Vec<_> = model
         .unassigned_beams
@@ -247,9 +238,9 @@ fn assign_beams(model: &mut Model, boundaries: &[crate::region_gen::RegionBounda
             model.unassigned_beams.push(sm);
             continue;
         };
-        let hits = regions_containing(model, &model.floor_regions, xy, z);
-        if hits.len() == 1 {
-            model.floor_regions[hits[0]].secondary_beams.push(sm);
+        let mut hits = regions_containing(outlines, xy, z);
+        if let (Some((i, _)), None) = (hits.next(), hits.next()) {
+            model.floor_regions[i].secondary_beams.push(sm);
         } else {
             if counted {
                 unassigned += 1;
@@ -438,11 +429,7 @@ mod tests {
         let report = rebuild_floor_regions(&mut model);
         assert_eq!(model.floor_regions.len(), 1, "床領域は 1 つ");
         assert_eq!(model.slabs.len(), 2, "床板は畳まず 2 枚のまま");
-        assert_eq!(
-            model.floor_regions[0].slab_ids.len(),
-            2,
-            "2 枚とも同じ床領域へ帰属"
-        );
+        assert_eq!(model.floor_regions[0].slab_ids, [SlabId(0), SlabId(1)]);
         assert_eq!(
             model.floor_regions[0].secondary_beams.len(),
             1,
@@ -466,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn test_courtyard_two_internal_regions_no_outer_region() {
+    fn 外周と中庭に重なる床板は既存境界を優先し新規なら面積の小さい側に割り当てる() {
         let mut model = Model::default();
         let outer = [(0.0, 0.0), (8000.0, 0.0), (8000.0, 8000.0), (0.0, 8000.0)];
         let inner = [
@@ -491,15 +478,51 @@ mod tests {
             element_beam(6, 6, 7),
             element_beam(7, 7, 4),
         ]);
-        let regions = generate_region_boundaries(&model);
-        assert_eq!(regions.len(), 2, "内部面は外周と中庭の 2 つ");
-        let report = rebuild_floor_regions(&mut model);
-        assert_eq!(model.floor_regions.len(), regions.len());
-        assert_eq!(report.regions, regions.len());
+        let slab = push_enclosed(&mut model, &[4, 5, 6, 7], plate(None, vec![]));
+        model.unassigned_beams.push(secondary_beam(
+            0,
+            [[3000.0, 4000.0, 0.0], [5000.0, 4000.0, 0.0]],
+        ));
+
+        let first = rebuild_floor_regions(&mut model);
+        assert_eq!((first.regions, first.new_regions), (2, 2));
+        assert_eq!((first.slabs_assigned, first.unassigned_beams), (1, 1));
+        assert!(model.floor_regions[0].boundary.contains(&NodeId(0)));
+        assert!(model.floor_regions[0].slab_ids.is_empty());
+        assert_eq!(model.floor_regions[1].slab_ids, [slab]);
+
+        model.floor_regions[1].slab_ids.clear();
+        model.floor_regions[0].slab_ids.push(slab);
+        model.floor_regions.reverse();
+        let next = rebuild_floor_regions(&mut model);
+        assert_eq!(
+            (next.regions, next.slabs_assigned, next.unassigned_beams),
+            (2, 1, 1)
+        );
+        assert_eq!(model.floor_regions[0].slab_ids, [slab]);
+        assert!(model.floor_regions[1].slab_ids.is_empty());
     }
 
     #[test]
-    fn test_inherits_name_and_beams_when_boundary_nodes_change() {
+    fn 重心が内部にあっても面積差が新領域の千分の一に達したら名前を引き継がない() {
+        for (depth_mm, name) in [(3997.0, "事務室"), (3996.0, "")] {
+            let mut model = two_piece_square();
+            model.nodes.push(node(6, 4000.0, depth_mm, 0.0));
+            model.nodes.push(node(7, 0.0, depth_mm, 0.0));
+            let mut old = FloorRegion::new(
+                FloorRegionId(0),
+                vec![NodeId(0), NodeId(2), NodeId(6), NodeId(7)],
+            );
+            old.name = "事務室".into();
+            model.floor_regions.push(old);
+            let report = rebuild_floor_regions(&mut model);
+            assert_eq!(report.unmatched_old_regions, 0);
+            assert_eq!(model.floor_regions[0].name, name, "{depth_mm}");
+        }
+    }
+
+    #[test]
+    fn 境界の節点が増えても床領域の名前と床板の荷重を引き継ぐ() {
         let mut model = Model::default();
         for (i, (x, y)) in [(0.0, 0.0), (4000.0, 0.0), (4000.0, 4000.0), (0.0, 4000.0)]
             .into_iter()
