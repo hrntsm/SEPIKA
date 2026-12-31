@@ -49,7 +49,14 @@ pub(super) struct Table {
     pub title: String,
     pub columns: &'static [&'static str],
     pub rows: Vec<Row>,
-    pub is_findings: bool,
+    pub kind: TableKind,
+}
+
+#[derive(PartialEq)]
+pub(super) enum TableKind {
+    Standard,
+    Findings,
+    Diagnostics,
 }
 
 #[derive(Default)]
@@ -86,7 +93,7 @@ impl Chapter {
             title: title.into(),
             columns,
             rows: Vec::new(),
-            is_findings: false,
+            kind: TableKind::Standard,
         }));
         let Some(Block::Table(table)) = self.blocks.last_mut() else {
             unreachable!()

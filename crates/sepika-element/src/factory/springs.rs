@@ -385,7 +385,7 @@ fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Result<f64, Stri
     .map_err(|error| error.to_string())
 }
 
-fn rc_reference_yield_moment(
+pub(super) fn rc_reference_yield_moment(
     data: &ElementData,
     model: &Model,
     basis: StrengthBasis,

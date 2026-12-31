@@ -1863,43 +1863,42 @@ fn rc_joint_hoop_recommendation_requires_beam_to_fit_the_column_width() {
 }
 
 #[test]
-fn ピン基礎の面内超過と力の伝達の警告を両方残す() {
+fn 基礎の柱梁接合部は支点条件や配筋にかかわらず一律保留する() {
     let mut model = joint_design_model();
     model.elements.retain(|e| e.id != ElemId(0));
-    model.nodes[0].restraint = Dof6Mask::PINNED;
-    let checks = frame_joint_results(&model);
-    let plane = checks
-        .iter()
-        .find(|j| {
-            matches!(
-                j.kind,
-                JointKind::RcShear {
-                    role: RcJointRole::Assessment,
-                    ..
-                }
-            )
-        })
-        .unwrap();
-    let CheckOutcome::Checked(result) = &plane.outcome else {
-        panic!("{plane:?}")
-    };
-    assert_eq!(result.components.len(), 2);
-    // 上端6本と下端5本、径25 mm、SD345の降伏引張力の和。
-    for component in &result.components {
+    for (restraint, spring) in [
+        (Dof6Mask::PINNED, None),
+        (Dof6Mask::FIXED, None),
+        (Dof6Mask::FREE, Some([0., 0., 1000., 0., 0., 0.])),
+    ] {
+        model.nodes[0].restraint = restraint;
+        model.nodes[0].support_spring = spring;
+        let checks = frame_joint_results(&model);
+        let primary: Vec<_> = checks
+            .iter()
+            .filter(|j| j.kind != JointKind::RcUltimate)
+            .collect();
+        assert_eq!(primary.len(), 1, "{checks:?}");
+        assert_eq!(primary[0].assessment(), crate::CheckAssessment::Unchecked);
         assert!(
-            component.detail.contains("QDj=1862866.3 N"),
-            "{}",
-            component.detail
+            matches!(&primary[0].outcome, CheckOutcome::Skipped {reason} if reason.contains("一律に検定を保留"))
         );
     }
-    assert_eq!(plane.assessment().verdict(), Some(false));
-    assert!(checks.iter().any(
-        |j| matches!(&j.outcome, CheckOutcome::Skipped {reason} if reason.contains("基礎反力"))
+    model.nodes[0].support_spring = None;
+    model.elements.retain(|e| e.id.0 < 4);
+    model.nodes.retain(|n| n.id != NodeId(1) && n.id.0 < 5);
+    for node in &mut model.nodes {
+        if matches!(node.id, NodeId(3 | 4)) {
+            node.restraint = Dof6Mask::FIXED;
+        }
+    }
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[1].shape else {
+        unreachable!()
+    };
+    rebar.top.clear();
+    assert!(frame_joint_results(&model).iter().any(|j|
+        matches!(&j.outcome, CheckOutcome::Skipped { reason } if reason.contains("一律に検定を保留"))
     ));
-    model.nodes[0].restraint = Dof6Mask::FIXED;
-    assert!(frame_joint_results(&model)
-        .iter()
-        .any(|row| row.kind == JointKind::RcInput));
 }
 
 #[test]

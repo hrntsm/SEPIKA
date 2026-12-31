@@ -14,7 +14,7 @@
 | [0305](../0305-peak-reversal-slope.md) | 最大点指向型で降伏後の目標を第2勾配で判定する条件 | — |
 | [0304](../0304-post-yield-peak.md) | 最大点指向型の降伏後の目標候補 | [0305](../0305-peak-reversal-slope.md) |
 | [0303](../0303-peak-reversal-after-cracking.md) | 最大点指向型の降伏前の反転と目標点 | — |
-| [0297](../0297-member-defaults-axial-brace.md) | 部材用途別の非線形解析方式と鋼ブレースの軸ばね | — |
+| [0297](../0297-member-defaults-axial-brace.md) | 部材用途別の非線形解析方式と鋼ブレースの軸ばね・最大圧縮時の端部伝達力 | — |
 | [0296](../0296-rc-column-yield-rotation.md) | 矩形RC柱の材端集中ばねで用いる限界時の曲げ部材角 | — |
 | [0295](../0295-rc-column-section-springs.md) | 増分解析における矩形RC柱の実配筋による軸力・二方向曲げの限界面と壁側柱の解放 | — |
 | [0290](../0290-common-frame-response.md) | 柱梁の弾性部、増分・時刻歴の材端集中ばねとせん断ばねの共用 | — |

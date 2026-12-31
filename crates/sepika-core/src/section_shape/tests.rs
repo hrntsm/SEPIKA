@@ -9,7 +9,7 @@ fn steel_shear_area_input_scope_and_shape_values() {
         horizontal_thick,
         corner_r,
     };
-    for corner_r in [None, Some(0.0), Some(24.0)] {
+    for corner_r in [None, Some(5.0), Some(12.0)] {
         assert_eq!(
             box_shape(12.0, corner_r).steel_shear_areas_mm2(),
             Some((6624.0, 9024.0))

@@ -411,17 +411,6 @@ fn amplification(eta: f64, kappa: f64) -> f64 {
     }
 }
 
-fn buckling_strength_n(ny_n: f64, euler_n: f64) -> f64 {
-    let lambda = (ny_n / euler_n).sqrt();
-    if lambda <= 0.15 {
-        ny_n
-    } else if lambda <= elastic_limit() {
-        (1.0 - 0.5 * (lambda - 0.15) / (elastic_limit() - 0.15)) * ny_n
-    } else {
-        euler_n / 1.2
-    }
-}
-
 fn linear_interaction(
     axial_term: f64,
     bending_term: f64,

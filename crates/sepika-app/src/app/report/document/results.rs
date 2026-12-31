@@ -210,7 +210,7 @@ impl Report<'_> {
         }
         grouped.routes(c);
         let t = c.table("記録の不足と既知の超過・参考値", &["対象", "記録"]);
-        t.is_findings = true;
+        t.kind = TableKind::Findings;
         for gap in &self.gaps {
             t.row(cells!["記録不足", gap]).flag(true);
         }

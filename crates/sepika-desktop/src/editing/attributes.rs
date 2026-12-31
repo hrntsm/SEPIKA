@@ -54,7 +54,7 @@ impl Property {
     pub fn help(self) -> &'static str {
         match self {
             Self::ShearArea => {
-                "中央断面を使う全ての部材・端部に反映します。初期弾性解析の方向を選び、正の面積（mm²）を入力。空欄でその方向のみ自動に戻します。"
+                "中央断面を使う全ての部材・端部に反映します。弾性・増分・時刻歴解析で共用する方向を選び、正の面積（mm²）を入力。空欄でその方向のみ自動に戻します。"
             }
             Self::Strip => {
                 "腰壁は下梁、垂れ壁は上梁からの高さ。始端からの距離,幅,高さ（mm）。全高の方立壁は距離,幅。初回は壁全面を指定部分に置換。修正・削除は矩形一覧で行います。"
@@ -453,7 +453,6 @@ pub fn edit(
                 .steel_shear_area_mm2(section)
                 .ok_or_else(|| anyhow!("この断面はせん断有効断面積の編集対象外です"))?;
             let source = if input.trim().is_empty() {
-                ensure!(basis != PropertyBasis::Shape, "変更はありません");
                 d.ops.push(Box::new(ResetSectionShearArea { id, field }));
                 "自動"
             } else {
@@ -465,18 +464,18 @@ pub fn edit(
                     value.is_finite() && value > 0.,
                     "面積は正の有限値で入力してください"
                 );
-                ensure!(
-                    basis != PropertyBasis::Supplied || area_mm2 != value,
-                    "変更はありません"
-                );
                 d.ops.push(Box::new(SetSectionField { id, field, value }));
                 "指定"
             };
             let preview = d.preview(&s.project)?;
-            let (after_mm2, _) = preview
+            let (after_mm2, after_basis) = preview
                 .section(id)
                 .and_then(|section| field.steel_shear_area_mm2(section))
                 .ok_or_else(|| anyhow!("変更後のせん断有効断面積を確認できません"))?;
+            ensure!(
+                (area_mm2, basis) != (after_mm2, after_basis),
+                "変更はありません"
+            );
             d.lines.clear();
             d.mark_section_targets(&s.project, id, None)?;
             format!(

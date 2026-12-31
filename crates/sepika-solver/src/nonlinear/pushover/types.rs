@@ -497,6 +497,9 @@ pub struct DistinctFaceForces {
 /// 描画用成分はf32変換後に非有限となる場合、解析エラーとする。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MemberStepState {
+    /// 材端別基準のRC梁の全荷重時の照査。対象外または断面力未確認なら None。
+    #[serde(default)]
+    pub beam_reference: Option<sepika_element::factory::beam_reference::Step>,
     /// RC矩形大梁の実柱面の断面応答（i・j順）。
     pub rc_beam_faces: [Result<RcBeamFaceState, RcBeamFaceIssue>; 2],
     /// RC矩形梁の可撓端の断面応答（i・j順）。
@@ -603,6 +606,7 @@ impl Default for MemberStepState {
     fn default() -> Self {
         Self {
             rc_beam_faces: [Err(RcBeamFaceIssue::Unavailable); 2],
+            beam_reference: None,
             rc_beam_ends: Default::default(),
             n_ends: [0.0; 2],
             distinct_faces: [None; 2],
@@ -709,6 +713,33 @@ impl PushoverSign {
 }
 
 impl PushoverResult {
+    /// RC梁の確定ステップ照査。部材別に警告と該当ステップの昇順リストを返す。
+    pub fn beam_reference_diagnostics(
+        &self,
+        model: &sepika_core::model::Model,
+    ) -> Vec<(sepika_core::diagnostic::Diagnostic, Vec<u32>)> {
+        use sepika_element::factory::beam_reference;
+        let model = sepika_core::wall_expand::with_wall_elements(model);
+        let mut rows = Vec::new();
+        for elem in model
+            .elements
+            .iter()
+            .filter(|e| beam_reference::applies(&model, e))
+        {
+            let steps = self
+                .member_history
+                .iter()
+                .find(|h| h.elem == elem.id)
+                .into_iter()
+                .flat_map(|h| &h.records)
+                .map(|s| s.beam_reference);
+            if let Some(row) = beam_reference::diagnostic(elem.id, steps, self.steps.len()) {
+                rows.push(row);
+            }
+        }
+        rows
+    }
+
     /// 当該解析でのモデル化の前提と崩壊機構に関する注意。
     pub fn analysis_diagnostics(
         &self,
@@ -725,12 +756,13 @@ impl PushoverResult {
         {
             rows.push(Diagnostic::warning("D06063", "屋上の二軸仕口パネルは下柱軸力全量を使い、主軸の全塑性耐力を半径とする円形降伏面・二次勾配ゼロを仮定しました。方向別の耐力や剛性を過大評価し、崩壊順序が変わるおそれがあります。柱頭の補剛・ブレース接合部は別途照査してください。"));
         }
+        let model = sepika_core::wall_expand::with_wall_elements(model);
         let mut columns = std::collections::BTreeSet::new();
         let mut beams = 0;
         for elem in &model.elements {
             if model.is_rc_rect_girder(elem.id)
                 && model.beam_has_slab(elem)
-                && !sepika_element::frame::beam::is_elastic_wall_girder(model, elem)
+                && !sepika_element::frame::beam::is_elastic_wall_girder(&model, elem)
             {
                 beams += 1;
             }

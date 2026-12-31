@@ -239,7 +239,21 @@ fn 壁側柱を含む矩形柱の集中ばねで降伏と層せん断力の釣�
 #[test]
 fn 材端別基準の鉄筋比を通知して基礎梁と大梁の長期荷重を保持する() {
     let (model, settings) = directional_frame(false);
-    let result = sepika_job::compute::compute_pushover(model, settings).unwrap();
+    let result = sepika_job::compute::compute_pushover(model.clone(), settings).unwrap();
+    let diagnostics = result.beam_reference_diagnostics(&model);
+    for id in [51, 65] {
+        let history = result
+            .member_history
+            .iter()
+            .find(|h| h.elem == ElemId(id))
+            .unwrap();
+        assert_eq!(history.records.len(), result.steps.len());
+        assert!(history.records.iter().all(|s| s.beam_reference.is_some()));
+        assert!(diagnostics.iter().any(|(d, steps)| !steps.is_empty()
+            && d.code == "D03006"
+            && d.target == Some(sepika_core::diagnostic::DiagTarget::Member(ElemId(id)))
+            && d.contains("確定ステップ")));
+    }
     let initial = &result.confirmed_history.as_ref().unwrap()[0].members;
     for id in [51, 65] {
         let beam = initial.iter().find(|r| r.elem == ElemId(id)).unwrap();

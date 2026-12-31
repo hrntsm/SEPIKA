@@ -286,7 +286,17 @@ impl DiagnosticSection {
                 None,
             );
         }
-        for d in po.analysis_diagnostics(model) {
+        let expanded = sepika_core::wall_expand::with_wall_elements(model);
+        for (diagnostic, steps) in po.beam_reference_diagnostics(&expanded) {
+            self.rows.push(DiagnosticGroup {
+                occurrences: steps.len().max(1),
+                first_step: steps.first().copied(),
+                last_step: steps.last().copied(),
+                steps,
+                ..diagnostic.into()
+            });
+        }
+        for d in po.analysis_diagnostics(&expanded) {
             self.add(d);
         }
         if let Some(reason) = &po.steel_design_issue {

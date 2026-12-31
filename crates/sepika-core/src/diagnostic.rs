@@ -70,3 +70,24 @@ impl std::fmt::Display for Diagnostic {
         f.write_str(&self.message)
     }
 }
+
+/// 昇順のステップ番号を連続区間ごとにまとめる。
+pub fn step_list(steps: &[u32]) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    let mut steps = steps.iter().copied().peekable();
+    while let Some(first) = steps.next() {
+        let mut end = first;
+        while steps.peek().is_some_and(|s| end.checked_add(1) == Some(*s)) {
+            end = steps.next().unwrap();
+        }
+        if !text.is_empty() {
+            text.push('、');
+        }
+        write!(text, "{first}").unwrap();
+        if end != first {
+            write!(text, "～{end}").unwrap();
+        }
+    }
+    text
+}

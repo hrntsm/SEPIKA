@@ -1270,7 +1270,7 @@ fn preparation_is_idempotent() {
 }
 
 #[test]
-fn diagnostics_warn_for_both_shear_directions_on_all_98_steel_members_only() {
+fn saved_legacy_shear_areas_warn_until_recalculated() {
     use sepika_app::app::{DiagSeverity, DiagTarget};
 
     let mut app = prepared();
@@ -1305,6 +1305,23 @@ fn diagnostics_warn_for_both_shear_directions_on_all_98_steel_members_only() {
     ];
     let expected: Vec<_> = box_columns.chain(h_girders.into_iter().flatten()).collect();
     assert_eq!(actual, expected);
+    for section in &mut app.core.model.sections {
+        if let Some(shape) = section
+            .shape
+            .as_ref()
+            .filter(|s| s.supports_steel_shear_area_input())
+        {
+            let (asy, asz) = shape.steel_shear_areas_mm2().unwrap();
+            if section.property_basis.as_y == sepika_core::model::PropertyBasis::Shape {
+                section.as_y = asy;
+            }
+            if section.property_basis.as_z == sepika_core::model::PropertyBasis::Shape {
+                section.as_z = asz;
+            }
+        }
+    }
+    app.run_diagnostics();
+    assert_eq!(app.diagnostics_counts(), (0, 0));
 }
 
 #[test]

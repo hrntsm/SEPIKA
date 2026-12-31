@@ -722,6 +722,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を大梁へ伝える() {
     let mut app = App::default();
     prepare_office(&mut app).unwrap();
+    app.run_diagnostics();
+    assert!(app
+        .state()
+        .scoped
+        .diagnostics
+        .iter()
+        .all(|d| d.code != "D06067"));
     let model = &app.state().model;
     let cfg = &app.state().analysis_cfg;
     assert_eq!(cfg.column_beam.routes, [ColumnBeamRoute::Route3; 2]);
@@ -740,11 +747,11 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
     for (dir, expected) in [
         (
             SeismicDir::X,
-            [(0.131687263, 1.), (0.022062740, 1.079606486)],
+            [(0.131668129, 1.), (0.022042698, 1.080535159)],
         ),
         (
             SeismicDir::Y,
-            [(0.033716350, 1.), (0.026303825, 1.483542113)],
+            [(0.033707757, 1.), (0.026464231, 1.484683482)],
         ),
     ] {
         let metrics = sepika_app::summary::seismic_story_metrics_for_dir(&app, dir);
@@ -893,5 +900,94 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
             .iter()
             .all(Option::is_some));
         assert!(beam.bolts.as_ref().unwrap().q_n.iter().all(|q| *q > 0.));
+    }
+}
+
+#[test]
+fn 青葉の基礎の柱梁接合部は短期四組合せで節点ごとに検定を保留する() {
+    let mut app = App::default();
+    prepare_office(&mut app).unwrap();
+    let report = app.diagnostic_report();
+    let rows = report.iter().flat_map(|s| &s.rows);
+    assert!(!rows.clone().any(|r| r.diagnostic.code == "D07028"));
+    for node in [0, 3, 6, 9, 12, 15, 18, 21, 24, 26, 29, 32, 35, 37, 40, 43] {
+        let target = Some(sepika_core::diagnostic::DiagTarget::Node(
+            sepika_core::ids::NodeId(node),
+        ));
+        assert_eq!(
+            rows.clone()
+                .filter(|r| r.diagnostic.target == target
+                    && r.diagnostic.code == "D07027"
+                    && r.diagnostic.contains("基礎の柱梁接合部は一律に検定を保留"))
+                .count(),
+            4
+        );
+    }
+}
+
+#[test]
+fn 青葉の鋼ブレースの伝達力と確定ステップ別の梁の仮定を診断する() {
+    let mut app = App::default();
+    prepare_office(&mut app).unwrap();
+    let prep = app.diagnostic_report();
+    let braces: Vec<_> = prep
+        .iter()
+        .flat_map(|s| &s.rows)
+        .filter(|r| r.diagnostic.code == "D03007")
+        .collect();
+    assert_eq!(braces.len(), 6);
+    for (peak, horizontal, vertical, count) in [
+        ("928.366", "820.562", "434.214", 4),
+        ("1008.816", "869.637", "511.314", 2),
+    ] {
+        let matched = braces
+            .iter()
+            .filter(|r| {
+                [peak, horizontal, vertical]
+                    .iter()
+                    .all(|value| r.diagnostic.contains(*value))
+            })
+            .count();
+        assert_eq!(matched, count, "{braces:?}");
+    }
+    for row in braces {
+        assert_eq!(row.level(), "INFO", "{}", row.diagnostic);
+        assert!(
+            row.diagnostic.contains("最大圧縮耐力")
+                && row.diagnostic.contains("未照査")
+                && row.diagnostic.contains("XYZ")
+        );
+    }
+    app.core.analysis_cfg.push_dir = SeismicDir::X;
+    app.core.analysis_cfg.push_steps = 50;
+    app.core.analysis_cfg.push_use_drift_angle = false;
+    app.core.analysis_cfg.push_use_max_disp = true;
+    app.core.analysis_cfg.push_max_disp = 1.;
+    app.run_pushover();
+    check(&app).unwrap();
+    let report = app.diagnostic_report();
+    let warnings: Vec<_> = report
+        .iter()
+        .flat_map(|s| &s.rows)
+        .filter(|r| r.diagnostic.code == "D03006" && r.level() == "WARN")
+        .collect();
+    let expected: Vec<_> = (30..=77)
+        .filter(|id| ![34, 37, 43, 52, 58, 61, 67, 76].contains(id))
+        .map(|id| Some(sepika_core::diagnostic::DiagTarget::Member(ElemId(id))))
+        .collect();
+    assert_eq!(
+        warnings
+            .iter()
+            .map(|r| r.diagnostic.target)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(warnings.iter().all(|r| r.diagnostic.contains("M/Q")));
+    assert!(report.iter().flat_map(|s| &s.rows).any(|r| {
+        r.diagnostic.code == "D06065" && r.diagnostic.contains("スラブ付きRC大梁40本")
+    }));
+    for r in warnings {
+        assert!(!r.steps.is_empty() && r.steps.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(r.occurrences, r.steps.len());
     }
 }
