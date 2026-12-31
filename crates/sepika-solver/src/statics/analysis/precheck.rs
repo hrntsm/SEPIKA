@@ -460,10 +460,23 @@ fn beam_shear_area_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             continue;
         }
         let basis = section.property_basis;
-        let directions = match (basis.as_z, basis.as_y) {
-            (Shape, Shape) => "Asz（Qy）・Asy（Qz）",
-            (Shape, _) => "Asz（Qy）",
-            (_, Shape) => "Asy（Qz）",
+        if basis.as_z != Shape && basis.as_y != Shape {
+            continue;
+        }
+        let verified = model
+            .element_material(elem)
+            .filter(|m| m.poisson == sepika_core::section_shape::STEEL_SHEAR_POISSON)
+            .and_then(|_| section.shape.as_ref()?.elastic_shear_areas_mm2());
+        let warn = |source, axis: usize, area_mm2: f64| {
+            source == Shape && !verified.is_some_and(|a| (area_mm2 / a[axis] - 1.).abs() < 1e-9)
+        };
+        let directions = match (
+            warn(basis.as_z, 1, section.as_z),
+            warn(basis.as_y, 0, section.as_y),
+        ) {
+            (true, true) => "Asz（Qy）・Asy（Qz）",
+            (true, false) => "Asz（Qy）",
+            (false, true) => "Asy（Qz）",
             _ => continue,
         };
         automatic.entry(directions).or_default().push(elem.id);
@@ -481,10 +494,10 @@ fn beam_shear_area_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
     }
     for (directions, ids) in automatic {
         let risk = format!(
-            "形状から自動算定した {directions} では、せん断変形を過小評価するおそれがあります"
+            "自動算定の {directions} は弾性解との対応を確認できず、せん断変形を過小評価するおそれがあります"
         );
         let remedy =
-            "断面ごとに初期弾性解析用のせん断有効断面積を確認し、必要に応じて修正してください。";
+            "半径・ポアソン比・保存値を確認し、せん断有効断面積を再算定するか方向別に指定してください。";
         issues.push(
             ModelIssue::members(
                 "D06067",

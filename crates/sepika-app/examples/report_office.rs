@@ -722,6 +722,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を大梁へ伝える() {
     let mut app = App::default();
     prepare_office(&mut app).unwrap();
+    app.run_diagnostics();
+    assert!(app
+        .state()
+        .scoped
+        .diagnostics
+        .iter()
+        .all(|d| d.code != "D06067"));
     let model = &app.state().model;
     let cfg = &app.state().analysis_cfg;
     assert_eq!(cfg.column_beam.routes, [ColumnBeamRoute::Route3; 2]);
@@ -740,11 +747,11 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
     for (dir, expected) in [
         (
             SeismicDir::X,
-            [(0.131687263, 1.), (0.022062740, 1.079606486)],
+            [(0.131668129, 1.), (0.022042698, 1.080535159)],
         ),
         (
             SeismicDir::Y,
-            [(0.033716350, 1.), (0.026303825, 1.483542113)],
+            [(0.033707757, 1.), (0.026464231, 1.484683482)],
         ),
     ] {
         let metrics = sepika_app::summary::seismic_story_metrics_for_dir(&app, dir);

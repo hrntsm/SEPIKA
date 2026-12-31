@@ -21,6 +21,8 @@ pub use properties::rectangle_inertia_mm4;
 mod rebar_size;
 mod rounded;
 mod shear;
+mod steel_shear;
+pub use steel_shear::STEEL_SHEAR_POISSON;
 mod surface;
 mod types;
 

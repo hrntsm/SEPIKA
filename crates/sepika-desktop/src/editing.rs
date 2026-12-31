@@ -6043,8 +6043,10 @@ mod tests {
         let area = Property::ShearArea;
         let fields = area.fields(&s, 0).unwrap();
         assert_eq!(fields.labels, ["Asz（Qy）", "Asy（Qz）"]);
-        assert!(fields.caption.contains("Asz（Qy）　自動 5000"));
-        assert!(fields.caption.contains("Asy（Qz）　自動 6400"));
+        let before = &s.project.model().sections[0];
+        let (asy, asz) = (before.as_y, before.as_z);
+        assert!(fields.caption.contains(&format!("Asz（Qy）　自動 {asz}")));
+        assert!(fields.caption.contains(&format!("Asy（Qz）　自動 {asy}")));
         assert!(fields.input.is_empty());
         let edit = |s: &State, mode, text: &str| attributes::edit(s, area, mode, [false; 8], text);
         for text in ["NaN", "inf", "0", "-1", "12,34", ""] {
@@ -6055,7 +6057,7 @@ mod tests {
         assert!(
             draft
                 .text
-                .contains("Asz（Qy）　5000 → 指定 3012.3456789 mm²")
+                .contains(&format!("Asz（Qy）　{asz} → 指定 3012.3456789 mm²"))
         );
         s.project.commit(draft.ops, "Asz 指定").unwrap();
         assert_eq!(area.fields(&s, 0).unwrap().input, "3012.3456789");
@@ -6065,7 +6067,7 @@ mod tests {
         let draft = edit(&s, 0, "").unwrap();
         s.project.commit(draft.ops, "Asz 自動").unwrap();
         let section = &s.project.model().sections[0];
-        assert_eq!((section.as_z, section.as_y), (5000., 4200.));
+        assert_eq!((section.as_z, section.as_y), (asz, 4200.));
         assert_eq!(section.property_basis.as_z, PropertyBasis::Shape);
         assert_eq!(section.property_basis.as_y, PropertyBasis::Supplied);
     }
