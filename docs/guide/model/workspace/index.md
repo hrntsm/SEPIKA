@@ -37,7 +37,7 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファ�
 | 変更の取り消し | 入力中は「戻る」、確定後は「履歴」の「元に戻す」「やり直し」を使います。断面を変更したときや変更を取り消したときは、改めて検定してください。 |
 | 保存と出力 | 「物件」の「OVIKA保存」でファイルを保存します。「計算」の「計算実行・記録」で必要な記録を更新し、「計算書・図面」で HTML の計算書を ZIP にまとめます。表示用の検定比図だけでは計算記録は更新されません。 |
 
-リボンや部材表を使う編集には PC の広い画面を使ってください。WebGPU を利用できないときは PC の対応ブラウザまたは Windows 版で開いてください。
+リボンを使う操作や多数の列を並べる作業には PC の広い画面を使ってください。WebGPU を利用できないときは PC の対応ブラウザまたは Windows 版で開いてください。
 
 ### 図面に部材を配置する
 
@@ -49,6 +49,27 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファ�
 線材の作図では設定から作業平面とスナップを変更できます。「123」で数字キーを開くと、座標（mm）や節点番号を入力できます。例えば始点を指定してから `@3000,0,0` を入力すると、始点から X 方向に 3,000 mm 離れた位置を指定できます。文字が残っているときは「入力」で送信するか、消去してから図面をタップしてください。
 
 「1点戻す」で直前の点を指定し直せます。「消去」は入力欄と作成中の案を消し、「終了」は未確定の案を破棄して作図を終了します。確定後は「作図」または「履歴」から元に戻せます。既存の部材を移動・回転・複写・削除するときは、先に図上で対象を選んで「作図」を開きます。
+
+### 断面・材料・解析条件を編集する
+
+画面上部または断面リストの「編集」から開きます。スマートフォンでは入力画面を広げ、横幅のある端末では図面の右に入力欄を表示します。「確認」で変更案を表示し、「修正」で入力に戻り、「確定」で物件に反映します。「戻る」は未確定の変更を取り消します。
+
+| 操作 | 手順 |
+| --- | --- |
+| 断面登録 | 「断面登録」で用途・登録階・符号を指定し、規格寸法を選ぶか寸法を入力します。 |
+| 断面詳細 | 部材を 1 本選んで「断面詳細」を開きます。階別の変更ができる場合は選択階と共有先すべてのどちらを対象とするか確認します。変更案で断面性能と対象部材・断面位置を確認します。 |
+| 端部の変更 | 対象材を選び、「端部断面・ハンチ」「端部断面」「鉄骨の継手」「材端偏心」から目的の項目を選びます。 |
+| 材料 | 「材料登録」で SEPIKA 標準または物件固有の材料を登録します。「標準・階別」で標準を設定し、「断面」で個別指定を確認します。Windows 版のユーザー標準は Web版では扱いません。 |
+| 解析条件 | 「共通」で建物の設定を変更します。個別条件は対象材を選び、剛域・材端条件・部材剛性・スラブ・仕口パネルを切り替えます。 |
+| 地震力条件 | 地域係数 Z と標準せん断力係数 C0 は欄を選んで数字キーで入力します。地盤種別と周期の設定を確認し、「適用・再計算」で標準 EX・EY の結果を確認します。「取消」で入力前に戻ります。 |
+
+### 表でまとめて変更する
+
+1. 「編集」→「表入力」を開きます。部材を選んでいるときは選択材の断面割当、選んでいないときは節点から始まります。「表設定」で表の種類、絞り込み、材端条件の対象端を選べます。
+2. 対象名の列を残し、「前列」「次列」で表示列を切り替えます。対象名をタップすると図面上で対象を確認できます。「表に戻る」で入力を続けます。
+3. セルをタップします。複数セルには始点を選び、「範囲」を押してから終点を選びます。列名は列全体、「全選択」は表示対象の全行・全列を選びます。対象範囲には画面外のセルも含まれます。
+4. 入力欄に新しい値を入れます。「現値」は選択の起点の値を読み込みます。数値欄では `+=100` や `*=1.1` のように各セルの現在値に対する変更も入力できます。別の行から複写する場合は「表設定」で「参照行にする」を押し、反映先を選んで「選択欄に複写」を押します。
+5. 「確認」で変更前後を比較します。複数ページの場合は「前」「次」で確認し、「確定」でまとめて反映します。確定した変更は「履歴」からまとめて元に戻せます。
 
 ### 検定比と断面力を確認する
 
@@ -142,6 +163,6 @@ Windows 版に引き継ぐには、Web版の「OVIKA 出力」で保存したフ
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/src/ui/mobile.rs`、`crates/sepika-desktop/src/ui/mobile/view/tools.rs`、`crates/sepika-desktop/src/ui/build/drawing.rs`、`crates/sepika-desktop/web/touch.js`、`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/storage.js`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
+**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/src/ui/mobile.rs`、`crates/sepika-desktop/src/ui/mobile/view/tools.rs`、`crates/sepika-desktop/src/ui/mobile/view/grid.rs`、`crates/sepika-desktop/src/ui/batch.rs`、`crates/sepika-desktop/src/ui/build/sections_panel.rs`、`crates/sepika-desktop/src/ui/build/materials_panel.rs`、`crates/sepika-desktop/src/ui/build/frame_panel.rs`、`crates/sepika-desktop/src/ui/review/conditions.rs`、`crates/sepika-desktop/src/ui/build/drawing.rs`、`crates/sepika-desktop/web/touch.js`、`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/storage.js`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
 
 </div>
