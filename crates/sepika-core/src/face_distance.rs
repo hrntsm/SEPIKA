@@ -544,6 +544,28 @@ fn checked_interval(label: &str, len: f64, deductions: [f64; 2]) -> Result<[f64;
 /// 大梁自重専用の柱面間区間 `[mm]`。接続柱の距離が複数ある端では最小を採る。
 /// 剛域用の `face_distances` には影響しない。
 pub fn girder_self_weight_interval(model: &Model, elem: &ElementData) -> Result<[f64; 2], String> {
+    girder_weight_interval(model, elem, |node| {
+        model
+            .elements
+            .iter()
+            .filter(move |e| e.nodes.contains(&node))
+    })
+}
+
+/// 大梁自重専用の柱面間区間 [mm]。同じモデルの `NodeAdjacency::self_weight` を使う。
+pub fn girder_self_weight_interval_with_adjacency(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Result<[f64; 2], String> {
+    girder_weight_interval(model, elem, |node| adjacency.elements_at(model, node))
+}
+
+fn girder_weight_interval<'a, I: Iterator<Item = &'a ElementData>>(
+    model: &Model,
+    elem: &ElementData,
+    connected: impl Fn(crate::ids::NodeId) -> I,
+) -> Result<[f64; 2], String> {
     let label = format!("大梁 {}", elem.id.0);
     let ends = [elem.nodes.first(), elem.nodes.last()];
     let [Some(i), Some(j)] = ends else {
@@ -568,11 +590,8 @@ pub fn girder_self_weight_interval(model: &Model, elem: &ElementData) -> Result<
     for (end, node) in [*i, *j].into_iter().enumerate() {
         let mut minimum = f64::INFINITY;
         let mut only_steel_bases = rc;
-        for column in &model.elements {
-            if column.id == elem.id
-                || !column.kind.is_weight_frame()
-                || !column.nodes.contains(&node)
-            {
+        for column in connected(node) {
+            if column.id == elem.id || !column.kind.is_weight_frame() {
                 continue;
             }
             let sec = model.element_section(column).ok_or_else(|| {
@@ -1131,6 +1150,14 @@ mod tests {
             girder_self_weight_interval(&model, &model.elements[0]).unwrap(),
             [200.0, 5700.0]
         );
+        assert_eq!(
+            girder_self_weight_interval_with_adjacency(
+                &model,
+                &model.elements[0],
+                &NodeAdjacency::self_weight(&model)
+            ),
+            Ok([200.0, 5700.0])
+        );
         model.elements.remove(2);
         assert_eq!(
             girder_self_weight_interval(&model, &model.elements[0]).unwrap(),
@@ -1146,6 +1173,14 @@ mod tests {
             });
         }
         let error = girder_self_weight_interval(&model, &model.elements[0]).unwrap_err();
+        assert_eq!(
+            girder_self_weight_interval_with_adjacency(
+                &model,
+                &model.elements[0],
+                &NodeAdjacency::self_weight(&model)
+            ),
+            Err(error.clone())
+        );
         assert!(
             error.contains("大梁 0") && error.contains("7000") && error.contains("6000"),
             "{error}"
