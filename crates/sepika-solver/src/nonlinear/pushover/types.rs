@@ -718,12 +718,13 @@ impl PushoverResult {
         &self,
         model: &sepika_core::model::Model,
     ) -> Vec<(sepika_core::diagnostic::Diagnostic, Vec<u32>)> {
-        let mut rows = Vec::new();
         use sepika_element::factory::beam_reference;
+        let model = sepika_core::wall_expand::with_wall_elements(model);
+        let mut rows = Vec::new();
         for elem in model
             .elements
             .iter()
-            .filter(|e| beam_reference::applies(model, e))
+            .filter(|e| beam_reference::applies(&model, e))
         {
             let steps = self
                 .member_history
@@ -755,12 +756,13 @@ impl PushoverResult {
         {
             rows.push(Diagnostic::warning("D06063", "屋上の二軸仕口パネルは下柱軸力全量を使い、主軸の全塑性耐力を半径とする円形降伏面・二次勾配ゼロを仮定しました。方向別の耐力や剛性を過大評価し、崩壊順序が変わるおそれがあります。柱頭の補剛・ブレース接合部は別途照査してください。"));
         }
+        let model = sepika_core::wall_expand::with_wall_elements(model);
         let mut columns = std::collections::BTreeSet::new();
         let mut beams = 0;
         for elem in &model.elements {
             if model.is_rc_rect_girder(elem.id)
                 && model.beam_has_slab(elem)
-                && !sepika_element::frame::beam::is_elastic_wall_girder(model, elem)
+                && !sepika_element::frame::beam::is_elastic_wall_girder(&model, elem)
             {
                 beams += 1;
             }

@@ -949,8 +949,21 @@ fn 青葉の鋼ブレースの伝達力と確定ステップ別の梁の仮定�
         .flat_map(|s| &s.rows)
         .filter(|r| r.diagnostic.code == "D03006" && r.level() == "WARN")
         .collect();
-    assert!(!warnings.is_empty());
-    assert!(warnings.iter().any(|r| r.diagnostic.contains("M/Q")));
+    let expected: Vec<_> = (30..=77)
+        .filter(|id| ![34, 37, 43, 52, 58, 61, 67, 76].contains(id))
+        .map(|id| Some(sepika_core::diagnostic::DiagTarget::Member(ElemId(id))))
+        .collect();
+    assert_eq!(
+        warnings
+            .iter()
+            .map(|r| r.diagnostic.target)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(warnings.iter().all(|r| r.diagnostic.contains("M/Q")));
+    assert!(report.iter().flat_map(|s| &s.rows).any(|r| {
+        r.diagnostic.code == "D06065" && r.diagnostic.contains("スラブ付きRC大梁40本")
+    }));
     for r in warnings {
         assert!(!r.steps.is_empty() && r.steps.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(r.occurrences, r.steps.len());
