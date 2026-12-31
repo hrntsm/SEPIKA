@@ -149,11 +149,7 @@ impl Joint<'_> {
         let target = &self.model.elements[self.target];
         for &ei in self.adjacency.indices_at(node) {
             let e = &self.model.elements[ei];
-            if ei == self.target
-                || !e.kind.is_primary_frame_support()
-                || (e.kind != sepika_core::model::ElementKind::Beam
-                    && e.end_offsets_mm == [[0.0; 3]; 2])
-            {
+            if ei == self.target {
                 continue;
             }
             let Some(sec) = self.model.member_section_at_node(e, node) else {
@@ -208,11 +204,9 @@ impl Joint<'_> {
 }
 
 fn all_rc_at(model: &Model, node: sepika_core::ids::NodeId, adjacency: &NodeAdjacency) -> bool {
-    adjacency.indices_at(node).iter().all(|&ei| {
-        let e = &model.elements[ei];
-        e.kind != sepika_core::model::ElementKind::Beam
-            || !member_structure_kind(model, e).is_steel_like()
-    })
+    adjacency
+        .elements_at(model, node)
+        .all(|e| !member_structure_kind(model, e).is_steel_like())
 }
 
 /// `target_elem_idx` は `model.elements` 内の対象要素の添字。
@@ -338,15 +332,15 @@ pub fn auto_rigid_zones(
     let Some(target_elem_idx) = model.elements.iter().position(|e| e.id == elem_id) else {
         return RigidZone::default();
     };
-    let adjacency = NodeAdjacency::build(model);
+    let (faces, adjacency) = sepika_core::face_distance::try_face_distances_and_adjacency(model)
+        .unwrap_or_else(|reason| panic!("{reason}"));
     let walls = ZoneWalls::collect(model, rule);
-    let face = sepika_core::face_distance::face_distances(model)[target_elem_idx];
     rigid_zone_with_adjacency(
         model,
         target_elem_idx,
         &adjacency,
         &walls,
-        face,
+        faces[target_elem_idx],
         model.base_elevation(),
     )
 }
@@ -373,21 +367,22 @@ pub fn recompute_auto_zones(zone: &mut RigidZone, recomputed: &RigidZone) {
     zone.face_j = recomputed.face_j;
 }
 
-/// モデル全要素の剛域を自動算定し、`ElementData::rigid_zone` を更新する。
-/// 端と局所変位方向ごとに手動欄を保持する。
+/// 手動欄を保持し、全要素の自動剛域を更新する。接合面を解決できない場合はパニックする。
 pub fn apply_auto_rigid_zones(model: &mut Model, rule: &RigidZoneRule) {
-    let adjacency = NodeAdjacency::build(model);
+    try_apply_auto_rigid_zones(model, rule).unwrap_or_else(|reason| panic!("{reason}"));
+}
+
+/// 端・局所変位方向ごとの手動欄を保持し、自動剛域を更新する。
+/// 接合面を解決できない場合はモデルを変更せず理由を返す。
+pub fn try_apply_auto_rigid_zones(model: &mut Model, rule: &RigidZoneRule) -> Result<(), String> {
+    let (faces, adjacency) = sepika_core::face_distance::try_face_distances_and_adjacency(model)?;
     let walls = ZoneWalls::collect(model, rule);
-    let faces = sepika_core::face_distance::face_distances(model);
     let base_mm = model.base_elevation();
     let recomputed: Vec<(usize, RigidZone)> = model
         .elements
         .iter()
         .enumerate()
-        .filter(|(_, e)| {
-            e.kind == sepika_core::model::ElementKind::Beam
-                || (e.kind.is_primary_frame_support() && e.end_offsets_mm != [[0.0; 3]; 2])
-        })
+        .filter(|(_, e)| e.kind == sepika_core::model::ElementKind::Beam)
         .map(|(i, _)| {
             (
                 i,
@@ -399,6 +394,7 @@ pub fn apply_auto_rigid_zones(model: &mut Model, rule: &RigidZoneRule) {
     for (i, rz) in recomputed {
         recompute_auto_zones(&mut model.elements[i].rigid_zone, &rz);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -472,7 +468,7 @@ mod tests {
         }
         m.set_member_end_sections(ElemId(0), [Some(SectionId(2)), None]);
         m.set_member_end_sections(ElemId(1), [None, Some(SectionId(3))]);
-        apply_auto_rigid_zones(&mut m, &RigidZoneRule::default());
+        try_apply_auto_rigid_zones(&mut m, &RigidZoneRule::default()).unwrap();
         assert_eq!(
             m.elements[0].rigid_zone.bending_arms_mm(),
             [[400., 0.], [0., 0.]]
@@ -481,6 +477,15 @@ mod tests {
             m.elements[1].rigid_zone.bending_arms_mm(),
             [[0., 100.], [0., 0.]]
         );
+
+        m.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+        m.elements[0].end_offsets_mm = [[20.0, 0.0, 0.0]; 2];
+        m.elements[1].section = None;
+        m.member_end_sections.clear();
+        let before = m.elements.clone();
+        let error = try_apply_auto_rigid_zones(&mut m, &RigidZoneRule::default()).unwrap_err();
+        assert!(error.contains("断面"), "{error}");
+        assert_eq!(m.elements, before);
     }
 
     #[test]

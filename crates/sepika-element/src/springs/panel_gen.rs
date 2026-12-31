@@ -77,11 +77,7 @@ pub fn validate_panel_generation_references(model: &Model) -> Result<(), String>
     model
         .validate_damper_attr_refs()
         .map_err(|error| error.to_string())?;
-    if !model
-        .elements
-        .iter()
-        .any(|e| e.kind == ElementKind::PanelZone)
-    {
+    if !has_panel_elements(model) {
         return Ok(());
     }
     let is_panel = |id| {
@@ -152,14 +148,14 @@ pub fn validate_panel_generation_references(model: &Model) -> Result<(), String>
     Ok(())
 }
 
-fn remove_existing_panels(model: &mut Model) {
-    if !model
+fn has_panel_elements(model: &Model) -> bool {
+    model
         .elements
         .iter()
-        .any(|e| matches!(e.kind, ElementKind::PanelZone))
-    {
-        return;
-    }
+        .any(|e| e.kind == ElementKind::PanelZone)
+}
+
+fn remove_existing_panels(model: &mut Model) {
     let mut remap: Vec<Option<u32>> = vec![None; model.elements.len()];
     let mut kept: Vec<ElementData> = Vec::with_capacity(model.elements.len());
     for mut e in std::mem::take(&mut model.elements) {
@@ -187,45 +183,35 @@ fn remove_existing_panels(model: &mut Model) {
     model.shift_elem_attr_refs(shift);
 }
 
-/// 節点 `node` にパネルを設けるべきか判定し、設ける場合は諸元と接続節点を返す。
-///
-/// 適用条件・方向別諸元は [`resolve_panel_analysis_joint`] に委ね、剛性と接続節点を返す。
-fn panel_at(
+fn panel_joints(
     model: &Model,
     adjacency: &NodeAdjacency,
-    node: NodeId,
-) -> Result<Option<(GeneratedPanel, Vec<NodeId>)>, String> {
-    if !model.panel_mode(node).is_enabled() {
-        return Ok(None);
+) -> Result<Vec<(GeneratedPanel, ElemId)>, String> {
+    let mut panels = Vec::new();
+    for n in &model.nodes {
+        let node = n.id;
+        if !model.panel_mode(node).is_enabled() {
+            continue;
+        }
+        let joint =
+            match resolve_panel_analysis_joint(model, node, adjacency.elements_at(model, node)) {
+                Ok(Some(joint)) => joint,
+                Ok(None) | Err(PanelJointError::BeamInapplicable(_)) => continue,
+                Err(reason) => return Err(reason.to_string()),
+            };
+        panels.push((
+            GeneratedPanel {
+                node,
+                dc: joint.panels.map(|panel| panel.geometry.dc),
+                db: [joint.db; 2],
+                tp: joint.panels.map(|panel| panel.geometry.tp),
+                ve: joint.panels.map(|panel| panel.ve),
+                k_panel: joint.panels.map(|panel| panel.stiffness_n_mm),
+            },
+            joint.column,
+        ));
     }
-    let joint = match resolve_panel_analysis_joint(model, node, adjacency.elements_at(model, node))
-    {
-        Ok(joint) => joint,
-        Err(PanelJointError::BeamInapplicable(_)) => return Ok(None),
-        Err(reason) => return Err(reason.to_string()),
-    };
-    let Some(joint) = joint else {
-        return Ok(None);
-    };
-    let connected: Vec<NodeId> = adjacency
-        .elements_at(model, node)
-        .filter_map(|e| {
-            let far = far_end_at(e, node)?;
-            member_orientation(model, e).map(|_| far)
-        })
-        .collect();
-
-    Ok(Some((
-        GeneratedPanel {
-            node,
-            dc: joint.panels.map(|panel| panel.geometry.dc),
-            db: [joint.db; 2],
-            tp: joint.panels.map(|panel| panel.geometry.tp),
-            ve: joint.panels.map(|panel| panel.ve),
-            k_panel: joint.panels.map(|panel| panel.stiffness_n_mm),
-        },
-        connected,
-    )))
+    Ok(panels)
 }
 
 /// 要素 `e` の端点に `node` が現れるなら、その反対端の節点を返す。
@@ -243,18 +229,11 @@ fn far_end_at(e: &ElementData, node: NodeId) -> Option<NodeId> {
 fn apply_panel_offsets(
     model: &mut Model,
     adjacency: &NodeAdjacency,
-    panels: &[GeneratedPanel],
+    panels: &[(GeneratedPanel, ElemId)],
 ) -> Result<(), String> {
     let mut offsets = vec![[0.0; 2]; model.elements.len()];
-    for panel in panels {
-        let joint = resolve_panel_analysis_joint(
-            model,
-            panel.node,
-            adjacency.elements_at(model, panel.node),
-        )
-        .map_err(|reason| reason.to_string())?
-        .expect("生成対象の接合部");
-        let column = &model.elements[joint.column.index()];
+    for (panel, column_id) in panels {
+        let column = &model.elements[column_id.index()];
         for member in adjacency.elements_at(model, panel.node) {
             if !is_horizontal_or_vertical_member(model, member)
                 || member_orientation(model, member).is_none()
@@ -278,7 +257,9 @@ fn apply_panel_offsets(
 /// パネルへの参照を安全に取り除けない場合、モデルを変更せず理由を返す。
 pub fn clear_generated_panels(model: &mut Model) -> Result<(), String> {
     validate_panel_generation_references(model)?;
-    remove_existing_panels(model);
+    if has_panel_elements(model) {
+        remove_existing_panels(model);
+    }
     for e in &mut model.elements {
         e.rigid_zone.panel_offset_i = 0.0;
         e.rigid_zone.panel_offset_j = 0.0;
@@ -298,23 +279,23 @@ pub fn apply_auto_panel_zones(model: &mut Model) -> Result<Vec<GeneratedPanel>, 
         return Ok(Vec::new());
     }
     validate_panel_generation_references(model)?;
-    let adjacency = NodeAdjacency::build(model);
-    for node in &model.nodes {
-        panel_at(model, &adjacency, node.id)?;
+    let mut adjacency = NodeAdjacency::build(model);
+    let mut panels = panel_joints(model, &adjacency)?;
+    if has_panel_elements(model) {
+        // 入力不備では既存の仕口パネルを残す。除去後は要素番号が変わるので接続と採用柱を引き直す。
+        remove_existing_panels(model);
+        adjacency = NodeAdjacency::build(model);
+        panels = panel_joints(model, &adjacency)?;
     }
-    remove_existing_panels(model);
-    let adjacency = NodeAdjacency::build(model);
-    let mut generated = Vec::new();
-    let mut new_elements = Vec::new();
-    for node in &model.nodes {
-        let node = node.id;
-        let Some((panel, connected)) = panel_at(model, &adjacency, node)? else {
-            continue;
-        };
+    for (panel, _) in &panels {
+        let node = panel.node;
         let mut nodes: smallvec::SmallVec<[NodeId; 8]> = smallvec::smallvec![node];
-        nodes.extend(connected);
-        new_elements.push(ElementData {
-            id: ElemId(0),
+        nodes.extend(adjacency.elements_at(model, node).filter_map(|e| {
+            let far = far_end_at(e, node)?;
+            member_orientation(model, e).map(|_| far)
+        }));
+        model.elements.push(ElementData {
+            id: ElemId(model.elements.len() as u32),
             kind: ElementKind::PanelZone,
             nodes,
             section: None,
@@ -328,16 +309,10 @@ pub fn apply_auto_panel_zones(model: &mut Model) -> Result<Vec<GeneratedPanel>, 
             plastic_zone: None,
             spring: None,
         });
-        generated.push(panel);
     }
 
-    for mut e in new_elements {
-        e.id = ElemId(model.elements.len() as u32);
-        model.elements.push(e);
-    }
-
-    apply_panel_offsets(model, &adjacency, &generated)?;
-    Ok(generated)
+    apply_panel_offsets(model, &adjacency, &panels)?;
+    Ok(panels.into_iter().map(|(panel, _)| panel).collect())
 }
 
 #[cfg(test)]
@@ -488,8 +463,8 @@ mod tests {
         let panels = apply_auto_panel_zones(&mut model).unwrap();
         assert_eq!(panels.len(), 1);
         assert_eq!(panels[0].node, NodeId(0));
-        assert!((panels[0].dc[0] - (400.0 - 21.0)).abs() < 1e-9);
-        assert!((panels[0].db[0] - (600.0 - 17.0)).abs() < 1e-9);
+        assert_eq!(panels[0].dc[0], 379.0);
+        assert_eq!(panels[0].db[0], 583.0);
         assert!((panels[0].tp[0] - 13.0).abs() < 1e-9);
         assert!(panels[0].k_panel[0] > 0.0);
         let panel_elems: Vec<_> = model
@@ -513,15 +488,8 @@ mod tests {
         model.validate().expect("配列添字 == ElemId が保たれる");
 
         let first = model.elements.clone();
-        apply_auto_panel_zones(&mut model).unwrap();
-        assert_eq!(model.elements.len(), first.len());
-        for (a, b) in model.elements.iter().zip(first.iter()) {
-            assert_eq!(a.id, b.id);
-            assert_eq!(a.kind, b.kind);
-            assert_eq!(a.nodes, b.nodes);
-            assert_eq!(a.rigid_zone.panel_offset_i, b.rigid_zone.panel_offset_i);
-            assert_eq!(a.rigid_zone.panel_offset_j, b.rigid_zone.panel_offset_j);
-        }
+        assert_eq!(apply_auto_panel_zones(&mut model).unwrap(), panels);
+        assert_eq!(model.elements, first);
         model.validate().expect("不変条件");
 
         let mut input = model.clone();
@@ -566,15 +534,24 @@ mod tests {
         let added = member(3, 1, 3, 0);
         model.elements.push(added);
 
-        apply_auto_panel_zones(&mut model).unwrap();
-        model.validate().expect("配列添字 == ElemId が保たれる");
+        let mut foot = model.nodes[1].clone();
+        foot.id = NodeId(4);
+        foot.coord[2] = 0.0;
+        model.nodes.push(foot);
+        model.elements.push(member(4, 4, 1, 1));
 
-        let added_idx = model
-            .elements
-            .iter()
-            .position(|e| e.nodes.as_slice() == [NodeId(1), NodeId(3)])
-            .expect("追加した部材");
-        assert_eq!(model.elements[added_idx].id.index(), added_idx);
+        let panels = apply_auto_panel_zones(&mut model).unwrap();
+        model.validate().expect("配列添字 == ElemId が保たれる");
+        assert_eq!(
+            panels.iter().map(|p| p.node).collect::<Vec<_>>(),
+            [NodeId(0), NodeId(1)]
+        );
+        assert_eq!(model.elements[2].nodes.as_slice(), [NodeId(1), NodeId(3)]);
+        assert_eq!(model.elements[2].id, ElemId(2));
+        assert_eq!(model.elements[3].id, ElemId(3));
+        assert_eq!(model.elements[3].nodes.as_slice(), [NodeId(4), NodeId(1)]);
+        assert_eq!(model.elements[3].rigid_zone.panel_offset_j, 300.0);
+        assert_eq!(model.elements[0].rigid_zone.panel_offset_j, 200.0);
     }
 
     /// RC 矩形柱断面。
