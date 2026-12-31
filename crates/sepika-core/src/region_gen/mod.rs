@@ -10,7 +10,7 @@
 //!
 //! 1. **半辺**（有向辺）の一覧を作る。同じ節点対に複数の部材があっても、最初の 1 本だけを採る
 //!    （重複部材は面を増やさない）。
-//! 2. 各節点まわりの接続先を、`proj`（節点 → 局所 2D 座標）が返す座標の方位角の昇順に並べる。
+//! 2. 3 本以上の出辺がある節点では、接続先を射影した座標の方位角の昇順に並べる。
 //! 3. 半辺 `u→v` の次を「`v` のまわりで `v→u` の 1 つ手前（時計回りに次）」とすると、
 //!    内部を左に見て一周する閉路が得られる（定型の面走査）。
 //! 4. 得られた閉路すべてを、符号付き面積つきで返す。**どれが外周面かの判別は呼び出し側が行う。**
@@ -114,15 +114,21 @@ where
     (faces, unclosed)
 }
 
-/// `origin` から節点 `to` を `proj` で見た方位角（-π..π）。射影できない場合は端に寄せる。
-fn angle_at<P>(proj: &P, origin: [f64; 2], to: NodeId) -> f64
-where
-    P: Fn(NodeId) -> Option<[f64; 2]>,
-{
-    match proj(to) {
-        Some(c) => (c[1] - origin[1]).atan2(c[0] - origin[0]),
-        None => f64::MAX,
+/// 時計回りの次の辺を選べるように、出辺を方位角の巡回順に並べる。射影できない点は末尾に置く。
+pub(crate) fn sort_outgoing_by_angle<T>(
+    outgoing: &mut [T],
+    origin: [f64; 2],
+    project: impl Fn(&T) -> Option<[f64; 2]>,
+) {
+    // 出辺が 2 本なら、どちらを先に置いても巡回順の直前はもう一方。
+    if outgoing.len() <= 2 {
+        return;
     }
+    let angle = |edge: &T| match project(edge) {
+        Some(p) => (p[1] - origin[1]).atan2(p[0] - origin[0]),
+        None => f64::MAX,
+    };
+    outgoing.sort_by(|a, b| angle(a).total_cmp(&angle(b)));
 }
 
 /// 節点対の辞書順に並ぶ半辺を始点ごとにまとめ、各入辺から時計回りで次に進む出辺を返す。
@@ -137,8 +143,7 @@ fn half_edge_successors<T>(
         by_angle.clear();
         by_angle.extend_from_slice(outgoing);
         if let Some(origin) = proj(half[outgoing[0]].a) {
-            let angle = |i: usize| angle_at(proj, origin, half[i].b);
-            by_angle.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)));
+            sort_outgoing_by_angle(&mut by_angle, origin, |&i| proj(half[i].b));
         }
         let mut previous = *by_angle.last().expect("出辺が一つ以上ある節点");
         for &i in &by_angle {

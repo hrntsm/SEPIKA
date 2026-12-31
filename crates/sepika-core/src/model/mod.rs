@@ -44,6 +44,7 @@ pub use material_plan::*;
 mod member_section;
 mod node;
 mod perimeter_slab;
+mod plate_boundary;
 mod rc_cutoff;
 mod region;
 mod secondary;
@@ -55,6 +56,8 @@ mod story_plan;
 pub use story_plan::*;
 mod story;
 mod stress_cfg;
+mod support_axis;
+mod validation;
 mod vibration;
 mod wall;
 mod wall_layout;
@@ -94,5 +97,10 @@ pub use wall_seismic::*;
 pub use wall_side_column::*;
 pub use wall_weight::*;
 
+#[cfg(test)]
+use crate as core_fixture_api;
+#[cfg(test)]
+#[path = "../../tests/support/assignment_identity_model.rs"]
+mod assignment_fixture;
 #[cfg(test)]
 mod tests;

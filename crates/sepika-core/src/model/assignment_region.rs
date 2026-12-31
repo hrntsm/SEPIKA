@@ -1,6 +1,6 @@
 //! 支持部材で囲まれた床板・壁版の割当領域。
 
-use super::{Model, SecondaryMemberKind};
+use super::{plate_boundary::PlateKind, support_axis::SupportAxes, Model, SecondaryMemberKind};
 use crate::error::CoreError;
 use crate::ids::{
     ElemId, FloorPlateAssignmentRegionId, NodeId, SecondaryMemberId, SlabId,
@@ -410,20 +410,23 @@ impl FloorPlateAssignmentRegions {
     }
 
     pub fn validate(&self, model: &Model) -> Result<(), CoreError> {
+        self.validated_boundaries(model).map(|_| ())
+    }
+
+    pub(super) fn validated_boundaries(
+        &self,
+        model: &Model,
+    ) -> Result<Vec<Option<&[SupportBoundary]>>, CoreError> {
         validate_regions(
-            &self.regions,
-            |region| region.id.0,
-            |region| &region.boundary,
-            |region| match region.assignment {
-                PlateAssignment::Plate(id) => Some((id.index(), id.0)),
-                _ => None,
-            },
-            model.slabs.len(),
-            RegionLabels {
-                region: "FloorPlateAssignmentRegion",
-                plate: "Slab",
-            },
-            |support| validate_floor_support(model, support),
+            model,
+            PlateKind::Floor,
+            self.regions.iter().map(|r| {
+                (
+                    r.id.0,
+                    r.boundary.as_slice(),
+                    r.assignment.plate().map(|id| id.0),
+                )
+            }),
         )
     }
 }
@@ -496,162 +499,91 @@ impl WallPlateAssignmentRegions {
     }
 
     pub fn validate(&self, model: &Model) -> Result<(), CoreError> {
+        self.validated_boundaries(model).map(|_| ())
+    }
+
+    pub(super) fn validated_boundaries(
+        &self,
+        model: &Model,
+    ) -> Result<Vec<Option<&[SupportBoundary]>>, CoreError> {
         validate_regions(
-            &self.regions,
-            |region| region.id.0,
-            |region| &region.boundary,
-            |region| match region.assignment {
-                PlateAssignment::Plate(id) => Some((id.index(), id.0)),
-                _ => None,
-            },
-            model.wall_plates.len(),
-            RegionLabels {
-                region: "WallPlateAssignmentRegion",
-                plate: "WallPlate",
-            },
-            |support| validate_wall_support(model, support),
+            model,
+            PlateKind::Wall,
+            self.regions.iter().map(|r| {
+                (
+                    r.id.0,
+                    r.boundary.as_slice(),
+                    r.assignment.plate().map(|id| id.0),
+                )
+            }),
         )
     }
 }
 
-/// 割当領域の検証メッセージに使う名称。
-#[derive(Clone, Copy)]
-struct RegionLabels {
-    region: &'static str,
-    plate: &'static str,
-}
-
-/// 床板割当領域の境界支持部材として妥当か（実在し、種別が大梁・小梁であること）。
-/// 面走査へ入れるのと同じく両端支持 [`SecondaryMemberEnds::Supported`] の小梁だけを
-/// 支持部材とする（片持ちの自由端・`Detached` は閉領域の辺にならない）。
-fn floor_support_is_valid(model: &Model, support: SupportMemberId) -> bool {
-    match support {
-        SupportMemberId::Primary(elem) => model
-            .element(elem)
-            .is_some_and(|element| element.kind.is_primary_frame_support()),
-        SupportMemberId::Secondary(id) => model
-            .beams()
-            .any(|beam| beam.id == id && matches!(beam.ends, SecondaryMemberEnds::Supported(_))),
-    }
-}
-
-/// 壁版割当領域の境界支持部材として妥当か（実在し、種別が柱・梁・間柱であること）。
-/// 面走査へ入れるのと同じく両端支持 [`SecondaryMemberEnds::Supported`] の間柱だけを
-/// 支持部材とする（片持ちの自由端・`Detached` は閉領域の辺にならない）。
-fn wall_support_is_valid(model: &Model, support: SupportMemberId) -> bool {
-    match support {
-        SupportMemberId::Primary(elem) => model
-            .element(elem)
-            .is_some_and(|element| element.kind.is_primary_frame_support()),
-        SupportMemberId::Secondary(id) => model
-            .posts()
-            .chain(model.beams())
-            .any(|post| post.id == id && matches!(post.ends, SecondaryMemberEnds::Supported(_))),
-    }
-}
-
-/// 支持部材が主架構の場合に材端節点がちょうど 2 つであるか。二次部材は節点ではなく
-/// アンカーで材軸を表すため常に真。
-///
-/// 荷重解決（`sepika-load`）は 3 節点以上の主架構部材を支持部材として扱わず荷重を
-/// 落とすため、`Model::validate` の段階で弾く。
-fn support_has_two_nodes(model: &Model, support: SupportMemberId) -> bool {
-    match support {
-        SupportMemberId::Primary(elem) => model
-            .element(elem)
-            .is_some_and(|element| element.nodes.len() == 2),
-        SupportMemberId::Secondary(_) => true,
-    }
-}
-
-/// 床板割当領域の支持部材の検証（実在・種別・材軸解決・材端節点が 2 つ）。失敗理由を返す。
-fn validate_floor_support(model: &Model, support: SupportMemberId) -> Result<(), &'static str> {
-    if !floor_support_is_valid(model, support) {
-        return Err("存在しないか種別が適合しない");
-    }
-    if model.support_member_axis(support).is_none() {
-        return Err("材軸を解決できない");
-    }
-    if !support_has_two_nodes(model, support) {
-        return Err("材端節点が 2 つでない");
-    }
-    Ok(())
-}
-
-/// 壁版割当領域の支持部材の検証（実在・種別・材軸解決・材端節点が 2 つ）。失敗理由を返す。
-fn validate_wall_support(model: &Model, support: SupportMemberId) -> Result<(), &'static str> {
-    if !wall_support_is_valid(model, support) {
-        return Err("存在しないか種別が適合しない");
-    }
-    if model.support_member_axis(support).is_none() {
-        return Err("材軸を解決できない");
-    }
-    if !support_has_two_nodes(model, support) {
-        return Err("材端節点が 2 つでない");
-    }
-    Ok(())
-}
-
-fn validate_regions<T>(
-    regions: &[T],
-    id: impl Fn(&T) -> u32,
-    boundary: impl Fn(&T) -> &[SupportBoundary],
-    plate: impl Fn(&T) -> Option<(usize, u32)>,
-    plate_count: usize,
-    labels: RegionLabels,
-    support_is_valid: impl Fn(SupportMemberId) -> Result<(), &'static str>,
-) -> Result<(), CoreError> {
-    let region_name = labels.region;
-    let plate_name = labels.plate;
-    let mut ids = HashSet::new();
-    let mut plates = HashSet::new();
-    let mut boundaries = HashSet::new();
-    for region in regions {
-        let raw = id(region);
+/// 版 ID の添字順に、割り当てられた支持境界を返す。未割当は None。
+fn validate_regions<'a>(
+    model: &Model,
+    kind: PlateKind,
+    regions: impl ExactSizeIterator<Item = (u32, &'a [SupportBoundary], Option<u32>)>,
+) -> Result<Vec<Option<&'a [SupportBoundary]>>, CoreError> {
+    let (region_name, plate_name, plate_count) = match kind {
+        PlateKind::Floor => ("FloorPlateAssignmentRegion", "Slab", model.slabs.len()),
+        PlateKind::Wall => (
+            "WallPlateAssignmentRegion",
+            "WallPlate",
+            model.wall_plates.len(),
+        ),
+    };
+    let mut ids = HashSet::with_capacity(regions.len());
+    let mut boundaries = HashSet::with_capacity(regions.len());
+    let mut assigned = vec![None; plate_count];
+    let mut axes = SupportAxes::new(model);
+    for (raw, boundary, plate) in regions {
         if !ids.insert(raw) {
             return Err(CoreError::DuplicateId(format!("{region_name}Id({raw})")));
         }
-        if boundary(region).len() < 3 || boundary(region).iter().any(|edge| !valid_span(edge.span))
-        {
-            let bad = boundary(region)
-                .iter()
-                .find(|edge| !valid_span(edge.span))
+        let invalid = boundary.iter().find(|edge| !valid_span(edge.span));
+        if boundary.len() < 3 || invalid.is_some() {
+            let bad = invalid
                 .map(|edge| format!("{:?} {:?}", edge.support, edge.span))
                 .unwrap_or_default();
             return Err(CoreError::DanglingRef(format!(
                 "{region_name} {raw} の支持部材境界が不正（辺数 {} {bad}）",
-                boundary(region).len()
+                boundary.len()
             )));
         }
-        if let Some((edge, reason)) = boundary(region).iter().find_map(|edge| {
-            support_is_valid(edge.support)
-                .err()
-                .map(|reason| (edge, reason))
-        }) {
+        for edge in boundary {
+            let reason = if !kind.accepts_support(model, edge.support) {
+                "存在しないか種別が適合しない"
+            } else if axes.axis(edge.support).is_none() {
+                "材軸を解決できない"
+            } else {
+                continue;
+            };
             return Err(CoreError::DanglingRef(format!(
                 "{region_name} {raw} の支持部材 {:?} が{reason}",
                 edge.support
             )));
         }
-        if !boundaries.insert(boundary_key(boundary(region))) {
+        if !boundaries.insert(boundary_key(boundary)) {
             return Err(CoreError::DuplicateId(format!(
                 "{region_name} {raw} は他の割当領域と同じ境界を持つ"
             )));
         }
-        if let Some((index, plate_id)) = plate(region) {
-            if index >= plate_count {
+        if let Some(plate_id) = plate {
+            let Some(slot) = assigned.get_mut(plate_id as usize) else {
                 return Err(CoreError::DanglingRef(format!(
                     "{region_name} {raw} -> {plate_name} {plate_id}"
                 )));
-            }
-            if !plates.insert(plate_id) {
+            };
+            if slot.replace(boundary).is_some() {
                 return Err(CoreError::DuplicateId(format!(
                     "{plate_name} {plate_id} は複数の割当領域から参照されている"
                 )));
             }
         }
     }
-    Ok(())
+    Ok(assigned)
 }
 
 fn valid_span(span: [f64; 2]) -> bool {
@@ -709,8 +641,8 @@ fn scan_bounded_regions<'a>(
     // 小さな構面では索引の構築よりも全点の照合が速い。
     let indexed = endpoints.len() >= 96;
     let mut by_x_mm = indexed.then(BTreeMap::new);
-    let mut points = Vec::new();
-    let mut around: Vec<Vec<HalfEdge>> = Vec::new();
+    let mut points = Vec::with_capacity(endpoints.len());
+    let mut around: Vec<smallvec::SmallVec<[HalfEdge; 4]>> = Vec::with_capacity(endpoints.len());
     let mut cuts = Vec::new();
     for segment in &segments {
         cuts.clear();
@@ -736,7 +668,7 @@ fn scan_bounded_regions<'a>(
                 interpolate_scalar(segment.axis_span, interval[0]),
                 interpolate_scalar(segment.axis_span, interval[1]),
             ];
-            around.resize_with(points.len(), Vec::new);
+            around.resize_with(points.len(), Default::default);
             around[a].push(HalfEdge {
                 to: b,
                 edge: Some(SupportBoundary {
@@ -753,19 +685,20 @@ fn scan_bounded_regions<'a>(
             });
         }
     }
-    let mut starts = Vec::new();
+    let mut starts = Vec::with_capacity(segments.len() * 2);
     for (from, edges) in around.iter_mut().enumerate() {
-        let origin = points[from];
-        edges.sort_by(|a, b| angle(origin, points[a.to]).total_cmp(&angle(origin, points[b.to])));
+        crate::region_gen::sort_outgoing_by_angle(edges, points[from], |e| Some(points[e.to]));
         starts.extend(edges.iter().map(|edge| (from, edge.to)));
     }
     starts.sort_unstable();
     let mut regions = Vec::new();
     let mut unclosed = 0;
+    let mut boundary = Vec::new();
+    let mut vertices = Vec::new();
     for start in starts {
         let mut current = start;
-        let mut boundary = Vec::new();
-        let mut vertices = Vec::new();
+        boundary.clear();
+        vertices.clear();
         let closed = loop {
             let (from, to) = current;
             let Some(edge) = around[from]
@@ -792,7 +725,7 @@ fn scan_bounded_regions<'a>(
         if !closed {
             unclosed += 1;
         } else if boundary.len() >= 3 && crate::geom::polygon::signed_area(&vertices) > 0.0 {
-            let boundary = normalize_boundary(boundary);
+            let boundary = normalize_boundary(&boundary);
             regions.push((boundary_key(&boundary), boundary));
         }
     }
@@ -891,13 +824,9 @@ fn point_index(
     })
 }
 
-fn angle(origin: [f64; 2], point: [f64; 2]) -> f64 {
-    (point[1] - origin[1]).atan2(point[0] - origin[0])
-}
-
-fn normalize_boundary(boundary: Vec<SupportBoundary>) -> Vec<SupportBoundary> {
+fn normalize_boundary(boundary: &[SupportBoundary]) -> Vec<SupportBoundary> {
     let mut normalized: Vec<SupportBoundary> = Vec::with_capacity(boundary.len());
-    for edge in boundary {
+    for &edge in boundary {
         if let Some(previous) = normalized.last_mut() {
             if previous.support == edge.support && previous.span[1] == edge.span[0] {
                 let merged = [previous.span[0], edge.span[1]];
@@ -987,13 +916,14 @@ fn floor_support_segments_at_level(
             end: [b.coord[0], b.coord[1]],
         });
     }
+    let mut axes = SupportAxes::new(model);
     let mut beams = Vec::new();
     for sm in model.beams() {
-        let id = sm.id;
         if !matches!(sm.ends, SecondaryMemberEnds::Supported(_)) {
             continue;
         }
-        let Some((a, b)) = model.support_member_axis(SupportMemberId::Secondary(id)) else {
+        let support = SupportMemberId::Secondary(sm.id);
+        let Some((a, b)) = axes.axis(support) else {
             continue;
         };
         if (a[2] - b[2]).abs() > crate::geom::LEVEL_TOL_MM
@@ -1002,7 +932,7 @@ fn floor_support_segments_at_level(
             continue;
         }
         beams.push(SupportMemberSegment {
-            support: SupportMemberId::Secondary(id),
+            support,
             axis_span: [0.0, 1.0],
             start: [a[0], a[1]],
             end: [b[0], b[1]],
@@ -1023,12 +953,13 @@ fn wall_support_segments_by_plane(
         let b = model.node(e.nodes[1])?.coord;
         Some((SupportMemberId::Primary(e.id), a, b))
     }));
+    let mut axes = SupportAxes::new(model);
     let secondary = WallMembers::new(model.posts().chain(model.beams()).filter_map(|member| {
         if !matches!(member.ends, SecondaryMemberEnds::Supported(_)) {
             return None;
         }
         let support = SupportMemberId::Secondary(member.id);
-        let (a, b) = model.support_member_axis(support)?;
+        let (a, b) = axes.axis(support)?;
         Some((support, a, b))
     }));
     wall_planes(model)
@@ -1058,10 +989,11 @@ fn push_same_kind_overlaps(
     if segments.len() < 2 {
         return;
     }
+    let mut resolver = SupportAxes::new(model);
     let axes: Vec<_> = segments
         .iter()
         .filter_map(|s| {
-            let (a, b) = model.support_member_axis(s.support)?;
+            let (a, b) = resolver.axis(s.support)?;
             Some((s.support, a, b))
         })
         .collect();
@@ -1078,9 +1010,8 @@ fn push_same_kind_overlaps(
     }
 }
 
-/// 2 線分が同一材軸上で正の長さにわたって重なるなら、重なり区間の中点 [mm] を返す。
-/// 平行に並ぶだけ（同一材軸でない）場合と、端点で接するだけ（重なり長さ 0）の場合は
-/// `None`。
+/// 2 線分が同一材軸上で重なる区間の中点 [mm]。材軸からの距離が許容差を超えるか、
+/// 重なりが 0.000001 mm 以下の場合は `None`。
 pub fn collinear_overlap_midpoint(
     a0: [f64; 3],
     a1: [f64; 3],
@@ -1089,7 +1020,7 @@ pub fn collinear_overlap_midpoint(
 ) -> Option<[f64; 3]> {
     use crate::geom::vec3;
     let tol = crate::geom::MEMBER_AXIS_TOL_MM;
-    let u = vec3::unit(vec3::sub(a1, a0))?;
+    let u = vec3::unit_from(a0, a1)?;
     let perpendicular = |p: [f64; 3]| {
         let v = vec3::sub(p, a0);
         vec3::norm(vec3::sub(v, vec3::scale(u, vec3::dot(v, u))))
@@ -1140,14 +1071,12 @@ impl Model {
         overlaps
     }
 
-    /// 水平な大梁と、同じレベルにある二次部材小梁の線分から床板割当領域を再構築する。
-    ///
-    /// レベルごとに面走査する（異なる階の重なりを混ぜない）。同じ支持部材境界の
-    /// 領域は ID と割当状態を維持し、境界が変わった領域は新しい ID の未設定とする。
-    /// 面走査へ入れる小梁は両端が支持された [`SecondaryMemberEnds::Supported`] だけとする
-    /// （片持ちの自由端は閉領域の辺にならず、`Detached` は荷重の伝達経路を持たない）。
-    /// 同じ位置に主架構と小梁が重なる場合は主架構を支持部材に選ぶ。
+    /// 水平な大梁と両端支持の小梁からレベルごとに床板割当領域を再構築する。重なる辺は主架構を優先する。
+    /// 同じ境界の ID と割当を維持し、新しい境界は未設定とする。衝突や孤立床板が生じる場合は更新しない。
     pub fn rebuild_floor_assignment_regions(&mut self) -> PlateAssignmentRegionRebuildReport {
+        if self.slabs.is_empty() {
+            return self.scan_floor_assignment_regions();
+        }
         let old = self.floor_assignment_regions.clone();
         let mut report = self.scan_floor_assignment_regions();
         if report.rejection.is_none() {
@@ -1178,8 +1107,9 @@ impl Model {
 
     fn scan_floor_assignment_regions(&mut self) -> PlateAssignmentRegionRebuildReport {
         let (mut boundaries, unclosed) = self.floor_assignment_candidates();
+        let mut axes = SupportAxes::new(self);
         for region in &self.floor_assignment_regions.regions {
-            let Some(segments) = self.support_boundary_segments(&region.boundary) else {
+            let Some(segments) = axes.boundary_segments(&region.boundary) else {
                 continue;
             };
             let Some(first) = segments.first() else {
@@ -1191,11 +1121,7 @@ impl Model {
             }) {
                 continue;
             }
-            let tol = crate::geom::MEMBER_AXIS_TOL_MM;
-            if !segments.iter().enumerate().all(|(i, (_, b))| {
-                let a = segments[(i + 1) % segments.len()].0;
-                (a[0] - b[0]).abs() <= tol && (a[1] - b[1]).abs() <= tol
-            }) {
+            if !super::support_axis::closed_in_xy(&segments) {
                 continue;
             }
             let mut projected: Vec<_> = region
@@ -1222,7 +1148,7 @@ impl Model {
                     {
                         continue;
                     }
-                    let Some((a, b)) = self.support_member_axis(support) else {
+                    let Some((a, b)) = axes.axis(support) else {
                         continue;
                     };
                     projected.push(SupportMemberSegment {
@@ -1272,14 +1198,12 @@ impl Model {
         levels
     }
 
-    /// 柱・梁と支持された間柱の線分から壁版割当領域を再構築する。
-    ///
-    /// 構面（柱脚位置から検出する鉛直平面）ごとに局所座標 `(s, z)` で面走査する。
-    /// 同じ支持部材境界の領域は ID と割当状態を維持し、境界が変わった領域は新しい ID の
-    /// 未設定とする。面走査へ入れる間柱は両端が支持された [`SecondaryMemberEnds::Supported`]
-    /// だけとする（片持ちの自由端は閉領域の辺にならず、`Detached` は荷重の伝達経路を持たない）。
-    /// 同じ位置に主架構と間柱が重なる場合は主架構を支持部材に選ぶ。
+    /// 柱・梁と両端支持の間柱・小梁から構面ごとに壁版割当領域を再構築する。重なる辺は主架構を優先する。
+    /// 同じ境界の ID と割当を維持し、新しい境界は未設定とする。衝突や孤立壁版が生じる場合は更新しない。
     pub fn rebuild_wall_assignment_regions(&mut self) -> PlateAssignmentRegionRebuildReport {
+        if self.wall_plates.is_empty() {
+            return self.scan_wall_assignment_regions();
+        }
         let old = self.wall_assignment_regions.clone();
         let mut report = self.scan_wall_assignment_regions();
         if report.rejection.is_none() {
@@ -1567,9 +1491,10 @@ impl Model {
         if boundary.is_empty() {
             return None;
         }
-        let mut coords = Vec::with_capacity(boundary.len());
+        let mut axes = SupportAxes::new(self);
+        let mut coords = Vec::with_capacity(boundary.len() + 1);
         for edge in boundary {
-            let (a, b) = self.support_member_axis(edge.support)?;
+            let (a, b) = axes.axis(edge.support)?;
             let at = |t| crate::geom::vec3::lerp(a, b, t);
             if coords.is_empty() {
                 coords.push(at(edge.span[0]));
@@ -1603,8 +1528,7 @@ impl Model {
         &self,
         id: FloorPlateAssignmentRegionId,
     ) -> Option<Vec<NodeId>> {
-        let coords = self.floor_assignment_region_coords(id)?;
-        self.assignment_boundary_nodes(&coords)
+        self.assignment_boundary_nodes(&self.floor_assignment_region(id)?.boundary)
     }
 
     /// 壁版割当領域 ID から境界の頂点座標 `[mm]` を解決する。領域が無ければ `None`。
@@ -1622,19 +1546,17 @@ impl Model {
         &self,
         id: WallPlateAssignmentRegionId,
     ) -> Option<Vec<NodeId>> {
-        let coords = self.wall_assignment_region_coords(id)?;
-        self.assignment_boundary_nodes(&coords)
+        self.assignment_boundary_nodes(&self.wall_assignment_region(id)?.boundary)
     }
 
-    fn assignment_boundary_nodes(&self, coords: &[[f64; 3]]) -> Option<Vec<NodeId>> {
-        let mut nodes = Vec::with_capacity(coords.len());
-        for &coord in coords {
-            let node = self.nodes.iter().find(|n| {
-                crate::geom::vec3::dist(n.coord, coord) <= crate::geom::MEMBER_AXIS_TOL_MM
-            })?;
-            nodes.push(node.id);
-        }
-        Some(nodes)
+    pub(super) fn assignment_boundary_nodes(
+        &self,
+        boundary: &[SupportBoundary],
+    ) -> Option<Vec<NodeId>> {
+        self.assignment_region_boundary_coords(boundary)?
+            .into_iter()
+            .map(|coord| self.node_at_boundary_point(coord))
+            .collect()
     }
 }
 
@@ -1642,6 +1564,7 @@ impl Model {
 mod tests {
     use super::*;
     use crate::ids::NodeId;
+    use crate::model::assignment_fixture::{beam_element, model_with_nodes};
     use crate::model::{validate_secondary_members, SecondaryMember, SecondaryMemberKind};
 
     fn segment(id: u32, start: [f64; 2], end: [f64; 2]) -> SupportMemberSegment {
@@ -1660,27 +1583,6 @@ mod tests {
             segment(2, [4.0, 4.0], [0.0, 4.0]),
             segment(3, [0.0, 4.0], [0.0, 0.0]),
         ]
-    }
-
-    fn beam_element(id: u32, a: u32, b: u32) -> crate::model::ElementData {
-        crate::model::ElementData {
-            id: ElemId(id),
-            kind: crate::model::ElementKind::Beam,
-            nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
-            section: None,
-            local_axis: crate::model::LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [
-                crate::model::EndCondition::Fixed,
-                crate::model::EndCondition::Fixed,
-            ],
-            force_regime: crate::model::ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
     }
 
     #[test]
@@ -1824,50 +1726,51 @@ mod tests {
         assert_eq!(report.created_unset, 2);
     }
 
+    fn primary_anchor(elem: u32, position: f64) -> SecondaryMemberAnchor {
+        SecondaryMemberAnchor {
+            support: SupportMemberId::Primary(ElemId(elem)),
+            position,
+        }
+    }
+
+    fn beam_anchor(beam: u32, position: f64) -> SecondaryMemberAnchor {
+        SecondaryMemberAnchor {
+            support: SupportMemberId::Secondary(SecondaryMemberId(beam)),
+            position,
+        }
+    }
+
+    fn cantilever(id: u32, support: SecondaryMemberAnchor) -> SecondaryMember {
+        member(
+            id,
+            SecondaryMemberEnds::Cantilever {
+                support,
+                free_end_vector: [2000.0, 0.0],
+            },
+        )
+    }
+
     #[test]
-    fn 二次部材の取付きと片持ち自由端を検証する() {
+    fn 二次部材は欠番を許し重複と不正な支持先を区別する() {
         let supported = member(
             0,
-            SecondaryMemberEnds::Supported([
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(0)),
-                    position: 0.25,
-                },
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(1)),
-                    position: 0.75,
-                },
-            ]),
+            SecondaryMemberEnds::Supported([primary_anchor(0, 0.25), primary_anchor(1, 0.75)]),
         );
-        let cantilever = member(
-            1,
-            SecondaryMemberEnds::Cantilever {
-                support: SecondaryMemberAnchor {
-                    support: SupportMemberId::Secondary(SecondaryMemberId(0)),
-                    position: 0.5,
-                },
-                free_end_vector: [0.0, 1500.0],
-            },
-        );
+        let beam = cantilever(7, beam_anchor(0, 0.5));
+        assert_eq!(validate_secondary_members(&[&beam, &supported]), Ok(()));
         assert_eq!(
-            validate_secondary_members(&[&supported, &cantilever]),
-            Ok(())
+            validate_secondary_members(&[&supported, &beam, &beam]),
+            Err(CoreError::DuplicateId("SecondaryMemberId(7)".into()))
         );
-
-        let invalid = member(
-            1,
-            SecondaryMemberEnds::Cantilever {
-                support: SecondaryMemberAnchor {
-                    support: SupportMemberId::Secondary(SecondaryMemberId(99)),
-                    position: 0.5,
-                },
-                free_end_vector: [0.0, 1500.0],
-            },
-        );
-        assert!(matches!(
-            validate_secondary_members(&[&supported, &invalid]),
-            Err(CoreError::DanglingRef(_))
-        ));
+        for target in [7, 99] {
+            let invalid = cantilever(7, beam_anchor(target, 0.5));
+            assert_eq!(
+                validate_secondary_members(&[&supported, &invalid]),
+                Err(CoreError::DanglingRef(format!(
+                    "SecondaryMember 7 -> SecondaryMember {target}"
+                )))
+            );
+        }
     }
 
     #[test]
@@ -1917,26 +1820,15 @@ mod tests {
         model.rebuild_floor_assignment_regions();
         assert_eq!(model.validate(), Ok(()));
 
-        model.elements.push(crate::model::ElementData {
-            id: ElemId(4),
-            kind: crate::model::ElementKind::Beam,
-            nodes: [NodeId(0), NodeId(1), NodeId(2)].into_iter().collect(),
-            section: None,
-            local_axis: crate::model::LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [
-                crate::model::EndCondition::Fixed,
-                crate::model::EndCondition::Fixed,
-            ],
-            force_regime: crate::model::ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        });
+        let mut beam = beam_element(4, 0, 1);
+        beam.nodes.push(NodeId(2));
+        model.elements.push(beam);
         model.floor_assignment_regions.regions[0].boundary[0].support =
             SupportMemberId::Primary(ElemId(4));
+        assert!(matches!(
+            model.floor_assignment_regions.validate(&model),
+            Err(CoreError::DanglingRef(reason)) if reason.contains("材軸を解決できない")
+        ));
         assert!(
             matches!(model.validate(), Err(CoreError::InvalidInput(reason)) if reason.contains("ElemId(4)") && reason.contains("実節点数=3")),
             "3 節点以上の支持部材を派生領域の検査より前に拒否する"
@@ -1968,14 +1860,8 @@ mod tests {
             id: SecondaryMemberId(7),
             kind: SecondaryMemberKind::Post,
             ends: SecondaryMemberEnds::Supported([
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(0)),
-                    position: 0.25,
-                },
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(2)),
-                    position: 0.25,
-                },
+                primary_anchor(0, 0.25),
+                primary_anchor(2, 0.25),
             ]),
             ..Default::default()
         });
@@ -2012,6 +1898,19 @@ mod tests {
     /// `square_model_with_beam` と同じ構成を実寸の mm スケール（4000 mm 角）で作る。
     /// 重なりの許容差 [`crate::geom::MEMBER_AXIS_TOL_MM`]（10 mm）が効く座標系で
     /// 検出を確かめるため、テスト用の小さい座標系とは分ける。
+    #[test]
+    fn 支持部材の重なりは両端の軸からの距離と重なり長さで判定する() {
+        let midpoint =
+            |start, end| collinear_overlap_midpoint([0.; 3], [4000., 0., 0.], start, end);
+        let start = [5000., 6., 8.];
+        assert_eq!(midpoint(start, [1000., 10., 0.]), Some([2500., 0., 0.]));
+        assert_eq!(midpoint(start, [1000., 10.0_f64.next_up(), 0.]), None);
+        assert_eq!(midpoint([5000., 8., 8.], [1000., 0., 0.]), None);
+        assert_eq!(midpoint([4000., 0., 0.], [5000., 0., 0.]), None);
+        assert_eq!(midpoint([0.; 3], [1e-6, 0., 0.]), None);
+        assert!(midpoint([0.; 3], [1e-6_f64.next_up(), 0., 0.]).is_some());
+    }
+
     #[test]
     fn 同じ材軸に重なった同種の支持部材を検出する() {
         let mut model = square_model_with_beam(4000.0);
@@ -2051,16 +1950,7 @@ mod tests {
         let mut model = square_model_with_beam(4000.0);
         model.unassigned_beams.push(member(
             1,
-            SecondaryMemberEnds::Supported([
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(0)),
-                    position: 0.5,
-                },
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(2)),
-                    position: 0.5,
-                },
-            ]),
+            SecondaryMemberEnds::Supported([primary_anchor(0, 0.5), primary_anchor(2, 0.5)]),
         ));
         let overlaps = model.same_kind_support_overlaps();
         assert_eq!(overlaps.len(), 1, "{overlaps:?}");
@@ -2079,16 +1969,7 @@ mod tests {
         let mut model = square_model_with_beam(4000.0);
         model.unassigned_beams.push(member(
             1,
-            SecondaryMemberEnds::Supported([
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(0)),
-                    position: 0.0,
-                },
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(0)),
-                    position: 1.0,
-                },
-            ]),
+            SecondaryMemberEnds::Supported([primary_anchor(0, 0.0), primary_anchor(0, 1.0)]),
         ));
         model.rebuild_floor_assignment_regions();
 
@@ -2117,23 +1998,48 @@ mod tests {
     }
 
     #[test]
-    fn 二次部材の支持グラフの循環を拒否する() {
-        let cantilever = |id: u32, support: u32| {
+    fn 二次部材の支持グラフの循環は無関係な材軸の解決を妨げない() {
+        let mut model = square_model_with_beam(4000.0);
+        let first = cantilever(7, beam_anchor(8, 0.5));
+        let second = cantilever(8, beam_anchor(7, 0.5));
+        assert_eq!(
+            validate_secondary_members(&[&first, &second]),
+            Err(CoreError::DanglingRef(
+                "二次部材の支持グラフが循環しています（SecondaryMemberId(7)）".into()
+            ))
+        );
+        model.unassigned_beams.extend([first, second]);
+        assert_eq!(model.anchor_point(beam_anchor(7, 0.5)), None);
+        let axes = model.secondary_beam_axes();
+        assert_eq!(axes.len(), 1);
+        assert_eq!(axes[0].member, SecondaryMemberId(0));
+    }
+
+    #[test]
+    fn 支持先を共有する小梁は入力中の端部と支持先の変更を反映する() {
+        let mut model = square_model_with_beam(4000.0);
+        model.unassigned_beams.extend([
+            cantilever(7, beam_anchor(0, 0.25)),
+            cantilever(8, beam_anchor(0, 0.75)),
             member(
-                id,
-                SecondaryMemberEnds::Cantilever {
-                    support: SecondaryMemberAnchor {
-                        support: SupportMemberId::Secondary(SecondaryMemberId(support)),
-                        position: 0.5,
-                    },
-                    free_end_vector: [0.0, 1000.0],
-                },
-            )
-        };
-        assert!(matches!(
-            validate_secondary_members(&[&cantilever(0, 1), &cantilever(1, 0)]),
-            Err(CoreError::DanglingRef(_))
-        ));
+                9,
+                SecondaryMemberEnds::Supported([beam_anchor(7, 0.5), beam_anchor(8, 0.25)]),
+            ),
+        ]);
+        let mid = beam_anchor(9, 0.5);
+        assert_eq!(
+            model.support_member_axis(mid.support),
+            Some(([3000.0, 1000.0, 0.0], [2500.0, 3000.0, 0.0]))
+        );
+        assert_eq!(model.anchor_point(mid), Some([2750.0, 2000.0, 0.0]));
+
+        let edited = cantilever(7, beam_anchor(0, 0.0));
+        assert_eq!(
+            model.secondary_member_end_points(&edited),
+            Some(([2000.0, 0.0, 0.0], [4000.0, 0.0, 0.0]))
+        );
+        model.unassigned_beams[1] = edited;
+        assert_eq!(model.anchor_point(mid), Some([2750.0, 1500.0, 0.0]));
     }
 
     fn member(id: u32, ends: SecondaryMemberEnds) -> SecondaryMember {
@@ -2150,16 +2056,7 @@ mod tests {
         add_rectangular_grid(&mut model, 0.0, 0.0, side_mm, 0.0, side_mm, 0);
         model.unassigned_beams.push(member(
             0,
-            SecondaryMemberEnds::Supported([
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(0)),
-                    position: 0.5,
-                },
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(2)),
-                    position: 0.5,
-                },
-            ]),
+            SecondaryMemberEnds::Supported([primary_anchor(0, 0.5), primary_anchor(2, 0.5)]),
         ));
         model
     }
@@ -2293,55 +2190,24 @@ mod tests {
     #[test]
     fn 取付き位置表現の二次部材を検証する() {
         let mut model = square_model_with_beam(4.0);
-        let sm = SecondaryMember {
-            id: SecondaryMemberId(100),
-            kind: SecondaryMemberKind::Beam,
-            ends: SecondaryMemberEnds::Supported([
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(0)),
-                    position: 0.25,
-                },
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(2)),
-                    position: 0.75,
-                },
-            ]),
-            ..Default::default()
-        };
-        model.unassigned_beams.push(sm);
+        model.unassigned_beams.push(member(
+            100,
+            SecondaryMemberEnds::Supported([primary_anchor(0, 0.25), primary_anchor(2, 0.75)]),
+        ));
         assert_eq!(model.validate(), Ok(()));
 
-        model.unassigned_beams[0].ends = SecondaryMemberEnds::Supported([
-            SecondaryMemberAnchor {
-                support: SupportMemberId::Primary(ElemId(99)),
-                position: 0.25,
-            },
-            SecondaryMemberAnchor {
-                support: SupportMemberId::Primary(ElemId(2)),
-                position: 0.75,
-            },
-        ]);
+        model.unassigned_beams[0].ends =
+            SecondaryMemberEnds::Supported([primary_anchor(99, 0.25), primary_anchor(2, 0.75)]);
         assert!(matches!(model.validate(), Err(CoreError::DanglingRef(_))));
     }
 
     #[test]
     fn 取付き位置表現から材軸と材軸長を解決する() {
         let mut model = square_model_with_beam(4.0);
-        let sm = SecondaryMember {
-            id: SecondaryMemberId(100),
-            kind: SecondaryMemberKind::Beam,
-            ends: SecondaryMemberEnds::Supported([
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(0)),
-                    position: 0.5,
-                },
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(2)),
-                    position: 0.5,
-                },
-            ]),
-            ..Default::default()
-        };
+        let sm = member(
+            100,
+            SecondaryMemberEnds::Supported([primary_anchor(0, 0.5), primary_anchor(2, 0.5)]),
+        );
         let (a, b, len) = model.secondary_member_axis(&sm).expect("材軸を解決できる");
         assert!((a[0] - 2.0).abs() < 1e-9 && a[1].abs() < 1e-9);
         assert!((b[0] - 2.0).abs() < 1e-9 && (b[1] - 4.0).abs() < 1e-9);
@@ -2356,20 +2222,12 @@ mod tests {
 
     /// 柱2本・梁2本で閉じた 4m×3m の壁構面（Y=0）を持つ最小モデル。
     fn wall_model() -> Model {
-        let mut model = Model::default();
-        for (i, (x, z)) in [(0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0), (0.0, 3000.0)]
-            .into_iter()
-            .enumerate()
-        {
-            model.nodes.push(crate::model::Node {
-                id: NodeId(i as u32),
-                coord: [x, 0.0, z],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            });
-        }
+        let mut model = model_with_nodes(&[
+            [0.0, 0.0, 0.0],
+            [4000.0, 0.0, 0.0],
+            [4000.0, 0.0, 3000.0],
+            [0.0, 0.0, 3000.0],
+        ]);
         for (i, (a, b)) in [(0, 3), (1, 2), (3, 2), (0, 1)].into_iter().enumerate() {
             model.elements.push(beam_element(i as u32, a, b));
         }
@@ -2405,16 +2263,7 @@ mod tests {
         model.unassigned_posts.push(SecondaryMember {
             id: SecondaryMemberId(0),
             kind: SecondaryMemberKind::Post,
-            ends: SecondaryMemberEnds::Supported([
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(3)),
-                    position: 0.5,
-                },
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(2)),
-                    position: 0.5,
-                },
-            ]),
+            ends: SecondaryMemberEnds::Supported([primary_anchor(3, 0.5), primary_anchor(2, 0.5)]),
             ..Default::default()
         });
         let report = model.rebuild_wall_assignment_regions();

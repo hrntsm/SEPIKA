@@ -1,10 +1,11 @@
+use super::assignment_fixture::{beam_element, model_with_nodes};
 use super::*;
 use crate::dof::Dof6Mask;
 use crate::model::MaterialCategory;
 
 fn member_end_section_model() -> Model {
     use crate::section_shape::*;
-    let mut model = two_node_model(&[
+    let mut model = model_with_nodes(&[
         [0.; 3],
         [6000., 0., 0.],
         [0., 0., 3500.],
@@ -38,7 +39,7 @@ fn member_end_section_model() -> Model {
     column.frame_use = Some(FrameSectionUse::Column);
     model.sections.push(column);
     for (id, i, j, section) in [(0, 2, 3, 0), (1, 0, 1, 0), (2, 0, 2, 3), (3, 1, 3, 3)] {
-        push_element_beam(&mut model, id, i, j);
+        model.elements.push(beam_element(id, i, j));
         model.elements[id as usize].section = Some(SectionId(section));
     }
     model
@@ -236,8 +237,8 @@ fn member_end_sections_follow_element_and_section_id_changes() {
 
 #[test]
 fn element_section_uses_canonical_id_then_first_matching_id() {
-    let mut model = two_node_model(&[[0.; 3], [1000., 0., 0.]]);
-    push_element_beam(&mut model, 0, 0, 1);
+    let mut model = model_with_nodes(&[[0.; 3], [1000., 0., 0.]]);
+    model.elements.push(beam_element(0, 0, 1));
     for (ids, reference, expected) in [
         (vec![0], Some(0), Some(0)),
         (vec![7], Some(7), Some(0)),
@@ -345,7 +346,7 @@ fn test_secondary(kind: SecondaryMemberKind, id: u32, name: &str) -> SecondaryMe
 
 #[test]
 fn test_validate_node_index_mismatch() {
-    let mut model = two_node_model(&[[0.0; 3], [1.0; 3]]);
+    let mut model = model_with_nodes(&[[0.0; 3], [1.0; 3]]);
     model.validate().unwrap();
     for id in [0, 5] {
         model.nodes[1].id = NodeId(id);
@@ -357,61 +358,28 @@ fn test_validate_node_index_mismatch() {
 }
 
 #[test]
-fn test_validate_dangling_elem_node() {
-    let model = Model {
-        nodes: vec![Node {
-            id: NodeId(0),
-            coord: [0.0; 3],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        }],
-        elements: vec![ElementData {
-            id: ElemId(0),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(5)],
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [1.0, 0.0, 0.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }],
-        ..Default::default()
+fn 部材と床領域と壁領域の境界に記録した存在しない節点を参照元付きで拒否する() {
+    let mut model = model_with_nodes(&[[0.; 3]]);
+    model.elements.push(beam_element(0, 0, 5));
+    let check = |model: &Model, owner: &str| {
+        let error = crate::error::CoreError::DanglingRef(format!("{owner} 0 -> Node 5"));
+        assert_eq!(model.validate_reference_ids(), Err(error.clone()));
+        assert_eq!(model.validate(), Err(error));
     };
-    assert!(model.validate().is_err());
-}
+    check(&model, "Elem");
 
-#[test]
-fn test_validate_dangling_slab_boundary() {
-    use crate::model::FloorRegion;
-    let model = Model {
-        nodes: vec![Node {
-            id: NodeId(0),
-            coord: [0.0; 3],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        }],
-        floor_regions: vec![FloorRegion {
-            id: FloorRegionId(0),
-            name: String::new(),
-            boundary: vec![NodeId(0), NodeId(5)],
-            secondary_beams: vec![],
-            slab_ids: vec![],
-        }],
-        ..Default::default()
-    };
-    assert!(
-        model.validate().is_err(),
-        "存在しない節点を参照する床領域の境界は検出されるはず"
-    );
+    model.elements.clear();
+    let boundary = vec![NodeId(0), NodeId(5)];
+    model
+        .floor_regions
+        .push(FloorRegion::new(FloorRegionId(0), boundary.clone()));
+    check(&model, "FloorRegion");
+
+    model.floor_regions.clear();
+    model
+        .wall_regions
+        .push(WallRegion::new(WallRegionId(0), boundary));
+    check(&model, "WallRegion");
 }
 
 #[test]
@@ -474,7 +442,7 @@ fn test_validate_rejects_duplicate_secondary_member_ids() {
                 slab_ids: vec![],
             },
         ],
-        ..two_node_model(&[[0.0; 3], [1000.0, 0.0, 0.0]])
+        ..model_with_nodes(&[[0.0; 3], [1000.0, 0.0, 0.0]])
     };
     assert!(
         matches!(model.validate(), Err(crate::error::CoreError::DanglingRef(reason))
@@ -778,8 +746,8 @@ fn time_history_defaults_independently_for_steel_nm_end_springs() {
     use crate::section_shape::SectionShape;
     use HysteresisModel::{Auto, Standard, SteelBuckling};
 
-    let mut model = two_node_model(&[[0.; 3], [1000., 0., 0.]]);
-    push_element_beam(&mut model, 0, 0, 1);
+    let mut model = model_with_nodes(&[[0.; 3], [1000., 0., 0.]]);
+    model.elements.push(beam_element(0, 0, 1));
     let id = ElemId(0);
     model.elements[0].section = Some(SectionId(0));
     model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
@@ -1195,90 +1163,57 @@ fn test_validate_rejects_stories_out_of_elevation_order() {
 }
 
 #[test]
-fn test_validate_duplicate_floor_region_boundary() {
-    let mut model = Model::default();
-    for i in 0..4u32 {
-        model.nodes.push(Node {
-            id: NodeId(i),
-            coord: [i as f64 * 1000.0, 0.0, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
+fn 床領域と壁領域は節点順や始点の繰返しが異なっても同じ境界を拒否する() {
+    use crate::error::CoreError;
+    let mut model = model_with_nodes(&[
+        [0.; 3],
+        [1000., 0., 0.],
+        [1000., 1000., 0.],
+        [0., 1000., 0.],
+    ]);
     let boundary = vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
+    let reversed = vec![NodeId(3), NodeId(2), NodeId(1), NodeId(0), NodeId(3)];
     model
         .floor_regions
         .push(FloorRegion::new(FloorRegionId(0), boundary.clone()));
-    assert!(model.validate().is_ok());
     model
-        .floor_regions
-        .push(FloorRegion::new(FloorRegionId(1), boundary));
-    assert!(
-        model.validate().is_err(),
-        "同じ境界の床領域が 2 つある状態は検出されるはず"
-    );
-}
+        .wall_regions
+        .push(WallRegion::new(WallRegionId(0), boundary.clone()));
+    model.validate().unwrap();
 
-#[test]
-fn test_validate_duplicate_floor_assignment_region_boundary() {
-    use crate::model::Slab;
-    let mut model = Model::default();
-    for (i, (x, y)) in [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)]
-        .into_iter()
-        .enumerate()
-    {
-        model.nodes.push(Node {
-            id: NodeId(i as u32),
-            coord: [x, y, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
+    for other in [boundary, reversed] {
+        model
+            .floor_regions
+            .push(FloorRegion::new(FloorRegionId(1), other.clone()));
+        assert_eq!(
+            model.validate(),
+            Err(CoreError::DuplicateId(
+                "FloorRegion 1 は他の領域と同じ境界を持つ".into()
+            ))
+        );
+        model.floor_regions.pop();
+
+        model
+            .wall_regions
+            .push(WallRegion::new(WallRegionId(1), other));
+        assert_eq!(
+            model.validate(),
+            Err(CoreError::DuplicateId(
+                "WallRegion 1 は他の領域と同じ境界を持つ".into()
+            ))
+        );
+        model.wall_regions.pop();
     }
-    let boundary = vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
-    model.add_enclosed_slab_from_nodes(&boundary, SlabPlate::default());
-    assert!(model.validate().is_ok());
-    let duplicate = model.floor_assignment_regions.regions[0].boundary.clone();
-    model
-        .floor_assignment_regions
-        .regions
-        .push(crate::model::FloorPlateAssignmentRegion {
-            id: crate::model::FloorPlateAssignmentRegionId(99),
-            boundary: duplicate,
-            assignment: crate::model::PlateAssignment::Plate(SlabId(1)),
-        });
-    model.slabs.push(Slab {
-        id: SlabId(1),
-        plate: SlabPlate::default(),
-        reference_story: None,
-        vertical_eccentricity_mm: None,
-    });
-    assert!(
-        model.validate().is_err(),
-        "同じ境界の割当領域が 2 つある状態は検出されるはず"
-    );
 }
 
 #[test]
 fn test_add_enclosed_slab_reuses_no_plate_region() {
-    use crate::model::{PlateAssignment, SlabPlate};
-    let mut model = Model::default();
-    for (i, (x, y)) in [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)]
-        .into_iter()
-        .enumerate()
-    {
-        model.nodes.push(Node {
-            id: NodeId(i as u32),
-            coord: [x, y, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
+    let mut model = model_with_nodes(&[
+        [0.; 3],
+        [1000., 0., 0.],
+        [1000., 1000., 0.],
+        [0., 1000., 0.],
+    ]);
     let boundary = vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
     let first = model.add_enclosed_slab_from_nodes(&boundary, SlabPlate::default());
     assert_eq!(model.floor_assignment_regions.regions.len(), 1);
@@ -1305,154 +1240,18 @@ fn test_add_enclosed_slab_reuses_no_plate_region() {
             .assignment,
         PlateAssignment::Plate(slab)
     );
-    assert!(model.validate().is_ok(), "{:?}", model.validate());
-}
-
-#[test]
-fn test_validate_enclosed_wall_plate_requires_assignment_region() {
-    use crate::model::WallPlate;
-    let model = Model {
-        nodes: vec![Node {
-            id: NodeId(0),
-            coord: [0.0; 3],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        }],
-        wall_plates: vec![WallPlate {
-            opening_height_uses_beam_tops: false,
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: WallPlateId(0),
-            section: None,
-            opening_weight: 0.0,
-            openings: vec![],
-            loads: vec![],
-            slit: Default::default(),
-        }],
-        ..Default::default()
-    };
-    assert!(
-        model.validate().is_err(),
-        "割当領域に割り当てられていない囲まれた壁版は検出されるはず"
-    );
-}
-
-#[test]
-fn test_validate_duplicate_enclosed_wall_plate_boundary() {
-    use crate::model::WallPlate;
-    let mut model = Model::default();
-    for i in 0..4u32 {
-        model.nodes.push(Node {
-            id: NodeId(i),
-            coord: [i as f64 * 1000.0, 0.0, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    let boundary = vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
-    let empty = WallPlate {
-        opening_height_uses_beam_tops: false,
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(0),
-        section: None,
-        opening_weight: 0.0,
-        openings: vec![],
-        loads: vec![],
-        slit: Default::default(),
-    };
-    model.add_enclosed_wall_plate_from_nodes(&boundary, empty.clone());
-    assert!(model.validate().is_ok(), "{:?}", model.validate().err());
-    model.add_enclosed_wall_plate_from_nodes(&boundary, empty);
-    assert!(
-        model.validate().is_err(),
-        "同じ境界の壁版が 2 つある状態は検出されるはず"
-    );
-}
-
-#[test]
-fn test_validate_duplicate_wall_region_boundary() {
-    use crate::model::WallRegion;
-    let mut model = Model::default();
-    for i in 0..4u32 {
-        model.nodes.push(Node {
-            id: NodeId(i),
-            coord: [i as f64 * 1000.0, 0.0, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    let boundary = vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
-    model.wall_regions = vec![WallRegion::new(WallRegionId(0), boundary.clone())];
-    assert!(model.validate().is_ok());
-    model
-        .wall_regions
-        .push(WallRegion::new(WallRegionId(1), boundary));
-    assert!(
-        model.validate().is_err(),
-        "同じ境界の壁領域が 2 つある状態は検出されるはず"
-    );
-}
-
-#[test]
-fn test_validate_wall_plate_shared_by_two_wall_regions() {
-    use crate::model::{WallPlate, WallRegion};
-    let mut model = Model::default();
-    for i in 0..4u32 {
-        model.nodes.push(Node {
-            id: NodeId(i),
-            coord: [i as f64 * 1000.0, 0.0, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    model.add_enclosed_wall_plate_from_nodes(
-        &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        WallPlate {
-            opening_height_uses_beam_tops: false,
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: WallPlateId(0),
-            section: None,
-            opening_weight: 0.0,
-            openings: vec![],
-            loads: vec![],
-            slit: Default::default(),
-        },
-    );
-    model.wall_regions = vec![
-        WallRegion {
-            wall_plate_ids: vec![WallPlateId(0)],
-            ..WallRegion::new(WallRegionId(0), vec![])
-        },
-        WallRegion {
-            wall_plate_ids: vec![WallPlateId(0)],
-            ..WallRegion::new(WallRegionId(1), vec![])
-        },
-    ];
-    assert!(
-        model.validate().is_err(),
-        "壁版が複数の壁領域から参照されている状態は検出されるはず"
-    );
+    model.validate().unwrap();
 }
 
 #[test]
 fn infer_free_end_for_cantilever_beam() {
-    let mut model = two_node_model(&[
+    let mut model = model_with_nodes(&[
         [0.0, 0.0, 0.0],
         [6000.0, 0.0, 0.0],
         [3000.0, 0.0, 0.0],
         [3000.0, 3000.0, 0.0],
     ]);
-    push_element_beam(&mut model, 0, 0, 1);
+    model.elements.push(beam_element(0, 0, 1));
     model.unassigned_beams.push(SecondaryMember {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
@@ -1473,7 +1272,7 @@ fn infer_free_end_for_cantilever_beam() {
 
 #[test]
 fn infer_free_end_for_tip_rib_on_cantilevers() {
-    let mut model = two_node_model(&[
+    let mut model = model_with_nodes(&[
         [0.0, 0.0, 0.0],
         [6000.0, 0.0, 0.0],
         [1000.0, 0.0, 0.0],
@@ -1481,7 +1280,7 @@ fn infer_free_end_for_tip_rib_on_cantilevers() {
         [5000.0, 0.0, 0.0],
         [5000.0, 3000.0, 0.0],
     ]);
-    push_element_beam(&mut model, 0, 0, 1);
+    model.elements.push(beam_element(0, 0, 1));
     for (nodes, name) in [([2u32, 3u32], "CA"), ([4, 5], "CB"), ([3, 5], "RIB")] {
         push_secondary_beam(&mut model, nodes, name);
     }
@@ -1504,39 +1303,6 @@ fn infer_free_end_for_tip_rib_on_cantilevers() {
     assert!(!by_name("RIB").is_cantilever());
 }
 
-fn two_node_model(coords: &[[f64; 3]]) -> Model {
-    let mut model = Model::default();
-    for (i, c) in coords.iter().enumerate() {
-        model.nodes.push(Node {
-            id: NodeId(i as u32),
-            coord: *c,
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    model
-}
-
-fn push_element_beam(model: &mut Model, id: u32, i: u32, j: u32) {
-    model.elements.push(ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes: smallvec::smallvec![NodeId(i), NodeId(j)],
-        section: None,
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    });
-}
-
 fn push_secondary_beam(model: &mut Model, nodes: [u32; 2], name: &str) {
     let coord = |i: u32| model.node(NodeId(i)).map(|n| n.coord).unwrap_or([0.0; 3]);
     let (a, b) = (coord(nodes[0]), coord(nodes[1]));
@@ -1557,15 +1323,15 @@ fn push_secondary_beam(model: &mut Model, nodes: [u32; 2], name: &str) {
 
 #[test]
 fn infer_does_not_free_collinear_spliced_beams() {
-    let mut model = two_node_model(&[
+    let mut model = model_with_nodes(&[
         [-1000.0, 0.0, 0.0],
         [0.0, 0.0, 0.0],
         [6000.0, 0.0, 0.0],
         [7000.0, 0.0, 0.0],
         [3000.0, 0.0, 0.0],
     ]);
-    push_element_beam(&mut model, 0, 0, 1);
-    push_element_beam(&mut model, 1, 2, 3);
+    model.elements.push(beam_element(0, 0, 1));
+    model.elements.push(beam_element(1, 2, 3));
     push_secondary_beam(&mut model, [1, 4], "A");
     push_secondary_beam(&mut model, [4, 2], "B");
 
@@ -1582,15 +1348,15 @@ fn infer_does_not_free_collinear_spliced_beams() {
 
 #[test]
 fn infer_treats_small_offset_splice_as_continuous() {
-    let mut model = two_node_model(&[
+    let mut model = model_with_nodes(&[
         [-1000.0, 0.0, 0.0],
         [0.0, 0.0, 0.0],
         [6000.0, 3.0, 0.0],
         [7000.0, 3.0, 0.0],
         [3000.0, 0.0, 0.0],
     ]);
-    push_element_beam(&mut model, 0, 0, 1);
-    push_element_beam(&mut model, 1, 2, 3);
+    model.elements.push(beam_element(0, 0, 1));
+    model.elements.push(beam_element(1, 2, 3));
     push_secondary_beam(&mut model, [1, 4], "A");
     push_secondary_beam(&mut model, [4, 2], "B");
 
@@ -1604,14 +1370,14 @@ fn infer_treats_small_offset_splice_as_continuous() {
 
 #[test]
 fn infer_frees_cantilever_tip_with_oblique_rib() {
-    let mut model = two_node_model(&[
+    let mut model = model_with_nodes(&[
         [0.0, 0.0, 0.0],
         [6000.0, 0.0, 0.0],
         [3000.0, 0.0, 0.0],
         [3000.0, 3000.0, 0.0],
         [3776.5, 5897.8, 0.0],
     ]);
-    push_element_beam(&mut model, 0, 0, 1);
+    model.elements.push(beam_element(0, 0, 1));
     push_secondary_beam(&mut model, [2, 3], "CA");
     push_secondary_beam(&mut model, [3, 4], "RIB");
 
@@ -1635,7 +1401,7 @@ fn infer_frees_cantilever_tip_with_oblique_rib() {
 
 #[test]
 fn infer_does_not_free_floating_beam() {
-    let mut model = two_node_model(&[[0.0, 0.0, 0.0], [3000.0, 0.0, 0.0]]);
+    let mut model = model_with_nodes(&[[0.0, 0.0, 0.0], [3000.0, 0.0, 0.0]]);
     push_secondary_beam(&mut model, [0, 1], "FL");
 
     let report = model.anchorize_secondary_members();
@@ -1649,8 +1415,8 @@ fn infer_does_not_free_floating_beam() {
 
 #[test]
 fn infer_free_end_for_cantilever_post() {
-    let mut model = two_node_model(&[[0.0, 0.0, 0.0], [6000.0, 0.0, 0.0], [0.0, 0.0, 3000.0]]);
-    push_element_beam(&mut model, 0, 0, 1);
+    let mut model = model_with_nodes(&[[0.0, 0.0, 0.0], [6000.0, 0.0, 0.0], [0.0, 0.0, 3000.0]]);
+    model.elements.push(beam_element(0, 0, 1));
     model.unassigned_posts.push(SecondaryMember {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
@@ -1804,13 +1570,13 @@ fn seismic_generation_snapshot_id_visits_keep_keys_stale_and_drop_deleted_node_o
 #[test]
 fn frame_node_count_matrix_and_support_axes() {
     for kind in [ElementKind::Beam, ElementKind::Brace] {
-        let mut model = two_node_model(&[
+        let mut model = model_with_nodes(&[
             [0.0, 0.0, 0.0],
             [3000.0, 0.0, 0.0],
             [6000.0, 0.0, 0.0],
             [9000.0, 0.0, 0.0],
         ]);
-        push_element_beam(&mut model, 0, 0, 1);
+        model.elements.push(beam_element(0, 0, 1));
         model.elements[0].kind = kind;
         for count in 0..=4 {
             model.elements[0].nodes = (0..count).map(NodeId).collect();
@@ -2225,7 +1991,7 @@ fn model_equality_distinguishes_each_multi_opening_mode() {
 
 #[test]
 fn model_equality_ignores_only_temporary_analysis_fields() {
-    let model = two_node_model(&[[0.; 3], [1000., 0., 0.]]);
+    let model = model_with_nodes(&[[0.; 3], [1000., 0., 0.]]);
     let mut derived = model.clone();
     derived.dof_map = crate::dof::DofMap::build(&model);
     derived

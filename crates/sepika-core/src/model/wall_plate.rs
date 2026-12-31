@@ -1,5 +1,6 @@
 //! 壁版の仕様と割当領域による境界。
 
+use super::plate_boundary::{matching_region, PlateKind};
 use super::*;
 
 /// 壁版割当領域に割り当てる壁版。
@@ -194,81 +195,57 @@ impl Model {
         }
     }
 
-    /// 境界節点で囲まれた壁版を 1 枚追加し、境界辺を支持部材とする壁版割当領域へ
-    /// 割り当てる。渡した `plate` の `id` と `shape` は無視し、`Enclosed` とする。
-    ///
-    /// 境界辺ごとに、既存の 2 節点梁または既存の二次部材を支持部材として使い、
-    /// どちらも無ければ 2 節点梁を追加する。テスト・フィクスチャで支持部材を
-    /// 明示せずに囲まれた壁版を作るための補助。
+    /// 壁版と新しい割当領域を追加し、不足する梁を作る。壁版 ID は採番し、開口高さの梁上端基準は解除する。
+    /// 境界節点が 3 個未満ならパニックする。
     pub fn add_enclosed_wall_plate_from_nodes(
         &mut self,
         boundary: &[NodeId],
         plate: WallPlate,
     ) -> WallPlateId {
         assert!(boundary.len() >= 3, "境界は 3 節点以上");
-        let mut support_boundary = Vec::with_capacity(boundary.len());
-        for i in 0..boundary.len() {
-            let a = boundary[i];
-            let b = boundary[(i + 1) % boundary.len()];
-            let support = self.resolve_boundary_support(a, b, BoundarySecondaryKind::Post);
-            let span = match self.support_member_nodes(support) {
-                Some([n0, n1]) if n0 == b && n1 == a => [1.0, 0.0],
-                _ => [0.0, 1.0],
-            };
-            support_boundary.push(SupportBoundary { support, span });
-        }
-        let plate_id = WallPlateId(self.wall_plates.len() as u32);
-        self.wall_plates.push(WallPlate {
-            opening_height_uses_beam_tops: false,
-            id: plate_id,
-            ..plate
-        });
+        let boundary = self.support_boundary_from_nodes(boundary, PlateKind::Wall);
+        let id = self.push_enclosed_wall_plate(plate);
         let region_id = WallPlateAssignmentRegionId(self.wall_assignment_regions.next_free_id());
         self.wall_assignment_regions
             .regions
             .push(WallPlateAssignmentRegion {
                 id: region_id,
-                boundary: support_boundary,
-                assignment: PlateAssignment::Plate(plate_id),
+                boundary,
+                assignment: PlateAssignment::Plate(id),
             });
-        plate_id
+        id
     }
 
-    /// 境界節点に一致する未設定の壁版割当領域へ壁版を割り当てる。一致が無ければ `None`。
-    /// 間柱などで分割済みの割当領域へ壁版を作るテスト・フィクスチャ用の補助。
+    /// 境界節点に一致する未設定の壁版割当領域へ壁版を割り当てる。一致がなければ None。
     pub fn assign_enclosed_wall_plate_to_matching_region(
         &mut self,
         boundary: &[NodeId],
         plate: WallPlate,
     ) -> Option<WallPlateId> {
-        let mut key: Vec<u32> = boundary.iter().map(|n| n.0).collect();
-        key.sort_unstable();
-        let region_id = self
-            .wall_assignment_regions
-            .regions
-            .iter()
-            .find(|region| {
-                region.assignment.is_unset()
-                    && self
-                        .wall_assignment_region_nodes(region.id)
-                        .is_some_and(|nodes| {
-                            let mut k: Vec<u32> = nodes.iter().map(|n| n.0).collect();
-                            k.sort_unstable();
-                            k == key
-                        })
-            })
-            .map(|region| region.id)?;
-        let plate_id = WallPlateId(self.wall_plates.len() as u32);
-        self.wall_plates.push(WallPlate {
-            opening_height_uses_beam_tops: false,
-            id: plate_id,
-            ..plate
-        });
+        let region_id = matching_region(
+            boundary,
+            self.wall_assignment_regions
+                .regions
+                .iter()
+                .filter(|r| r.assignment.is_unset())
+                .map(|r| (r.id, self.wall_assignment_region_nodes(r.id))),
+        )?;
+        let id = self.push_enclosed_wall_plate(plate);
         self.wall_assignment_regions
             .get_mut(region_id)
-            .expect("直前に確保した割当領域")
-            .assignment = PlateAssignment::Plate(plate_id);
-        Some(plate_id)
+            .expect("直前に照合した割当領域")
+            .assignment = PlateAssignment::Plate(id);
+        Some(id)
+    }
+
+    fn push_enclosed_wall_plate(&mut self, plate: WallPlate) -> WallPlateId {
+        let id = WallPlateId(self.wall_plates.len() as u32);
+        self.wall_plates.push(WallPlate {
+            opening_height_uses_beam_tops: false,
+            id,
+            ..plate
+        });
+        id
     }
 
     /// 壁版が**壁領域全体を覆う 4 節点の壁版**か。
@@ -379,20 +356,7 @@ mod tests {
     use super::*;
     use crate::ids::{MaterialId, NodeId, SectionId, WallPlateId};
 
-    fn model_with_nodes(pts: &[[f64; 3]]) -> Model {
-        let mut m = Model::default();
-        for (i, p) in pts.iter().enumerate() {
-            m.nodes.push(Node {
-                id: NodeId(i as u32),
-                coord: *p,
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            });
-        }
-        m
-    }
+    use crate::model::assignment_fixture::model_with_nodes;
 
     // 独立面積fixtureの境界は、寸法ゼロを明示した支持材である。
     fn assign_zero_boundary_dimensions(m: &mut Model) {

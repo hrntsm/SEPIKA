@@ -2,37 +2,48 @@ use super::core_fixture_api as sepika_core;
 use sepika_core::ids::{ElemId, NodeId, SecondaryMemberId, SlabId, WallPlateId};
 use sepika_core::model::*;
 
-pub fn rectangle(wall: bool) -> Model {
-    let mut model = Model::default();
-    for (i, [x, y]) in [[0., 0.], [4000., 0.], [4000., 3000.], [0., 3000.]]
-        .into_iter()
-        .enumerate()
-    {
-        model.nodes.push(Node {
-            id: NodeId(i as u32),
-            coord: if wall { [x, 0., y] } else { [x, y, 0.] },
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
+pub fn model_with_nodes(coords_mm: &[[f64; 3]]) -> Model {
+    Model {
+        nodes: coords_mm
+            .iter()
+            .enumerate()
+            .map(|(i, &coord)| Node {
+                id: NodeId(i as u32),
+                coord,
+                restraint: Default::default(),
+                mass: None,
+                story: None,
+                support_spring: None,
+            })
+            .collect(),
+        ..Default::default()
     }
+}
+
+pub fn beam_element(id: u32, a: u32, b: u32) -> ElementData {
+    ElementData {
+        id: ElemId(id),
+        kind: ElementKind::Beam,
+        nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
+        section: None,
+        local_axis: LocalAxis {
+            ref_vector: [0., 0., 1.],
+        },
+        end_cond: [EndCondition::Fixed; 2],
+        force_regime: ForceRegime::default(),
+        rigid_zone: Default::default(),
+        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
+        plastic_zone: None,
+        spring: None,
+    }
+}
+
+pub fn rectangle(wall: bool) -> Model {
+    let corners_mm = [[0., 0.], [4000., 0.], [4000., 3000.], [0., 3000.]];
+    let mut model =
+        model_with_nodes(&corners_mm.map(|[x, y]| if wall { [x, 0., y] } else { [x, y, 0.] }));
     for (i, [a, b]) in [[0, 1], [1, 2], [2, 3], [3, 0]].into_iter().enumerate() {
-        model.elements.push(ElementData {
-            id: ElemId(i as u32),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0., 0., 1.],
-            },
-            end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        });
+        model.elements.push(beam_element(i as u32, a, b));
     }
     if wall {
         model.rebuild_wall_assignment_regions();

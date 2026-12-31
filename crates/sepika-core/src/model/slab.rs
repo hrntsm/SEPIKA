@@ -1,5 +1,6 @@
 //! 床板（スラブ）の仕様と割当領域による境界。
 
+use super::plate_boundary::{matching_region, PlateKind};
 use super::*;
 
 /// 床板の曲げ検定で指定する引張筋の並び。
@@ -292,15 +293,6 @@ impl Slab {
     }
 }
 
-/// 境界辺から二次部材の支持部材を選ぶときの期待種別。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BoundarySecondaryKind {
-    /// 床領域の境界辺。両端支持の小梁（[`Model::beams`]）だけを選ぶ。
-    Beam,
-    /// 壁領域の境界辺。両端支持の間柱（[`Model::posts`]）だけを選ぶ。
-    Post,
-}
-
 impl Model {
     /// 厚さを持つ床板が部材の両端に対応するかを返す。
     pub fn beam_has_slab(&self, elem: &super::ElementData) -> bool {
@@ -441,163 +433,67 @@ impl Model {
         self.slab_dead_intensity(slab) + slab.plate.live_intensity(purpose)
     }
 
-    /// 境界節点で囲まれた床板を 1 枚追加し、境界辺を支持部材とする床板割当領域へ割り当てる。
-    ///
-    /// 同じ境界でまだ版が割り当たっていない（未設定または版なし）床板割当領域が既にあれば
-    /// それを再利用し、境界が重複する領域を増やさない。一致が無ければ境界辺ごとに、
-    /// 既存の 2 節点梁または既存の二次部材を支持部材として使い、
-    /// どちらも無ければ 2 節点梁を追加して新しい領域を作る。テスト・フィクスチャで
-    /// 支持部材を明示せずに囲まれた床板を作るための補助。
+    /// 同じ境界の未設定・版なしの領域に床板を追加する。該当がなければ領域と不足する梁を作る。
+    /// 境界節点が 3 個未満ならパニックする。
     pub fn add_enclosed_slab_from_nodes(
         &mut self,
         boundary: &[NodeId],
         plate: SlabPlate,
     ) -> SlabId {
         assert!(boundary.len() >= 3, "境界は 3 節点以上");
-        if let Some(id) = self.assign_enclosed_slab_to_matching_region(boundary, plate.clone()) {
-            return id;
+        if let Some(region_id) = self.matching_slab_region(boundary) {
+            return self.assign_slab(region_id, plate);
         }
-        let mut support_boundary = Vec::with_capacity(boundary.len());
-        for i in 0..boundary.len() {
-            let a = boundary[i];
-            let b = boundary[(i + 1) % boundary.len()];
-            let support = self.resolve_boundary_support(a, b, BoundarySecondaryKind::Beam);
-            let span = match self.support_member_nodes(support) {
-                Some([n0, n1]) if n0 == b && n1 == a => [1.0, 0.0],
-                _ => [0.0, 1.0],
-            };
-            support_boundary.push(SupportBoundary { support, span });
-        }
-        let slab_id = SlabId(self.slabs.len() as u32);
-        self.slabs.push(Slab {
-            id: slab_id,
-            plate,
-            reference_story: None,
-            vertical_eccentricity_mm: None,
-        });
+        let boundary = self.support_boundary_from_nodes(boundary, PlateKind::Floor);
+        let id = self.push_enclosed_slab(plate);
         let region_id = FloorPlateAssignmentRegionId(self.floor_assignment_regions.next_free_id());
         self.floor_assignment_regions
             .regions
             .push(FloorPlateAssignmentRegion {
                 id: region_id,
-                boundary: support_boundary,
-                assignment: PlateAssignment::Plate(slab_id),
+                boundary,
+                assignment: PlateAssignment::Plate(id),
             });
-        slab_id
+        id
     }
 
-    /// 境界節点に一致する、まだ版が割り当たっていない（未設定または版なし）床板割当領域へ
-    /// 床板を割り当てる。一致が無ければ `None`。
-    ///
-    /// 版なし（利用者が明示的に版を置かないと決めた状態）の領域も対象に含めるのは、
-    /// 同じ境界の領域が既にあるのに新しい領域を追加すると境界が重複して `validate` に
-    /// 落ちるためである。小梁などで分割済みの割当領域へ床板を作るテスト・フィクスチャ用の補助。
+    /// 境界節点に一致する未設定・版なしの床板割当領域に床板を割り当てる。一致がなければ None。
     pub fn assign_enclosed_slab_to_matching_region(
         &mut self,
         boundary: &[NodeId],
         plate: SlabPlate,
     ) -> Option<SlabId> {
-        let mut key: Vec<u32> = boundary.iter().map(|n| n.0).collect();
-        key.sort_unstable();
-        let region_id = self
-            .floor_assignment_regions
-            .regions
-            .iter()
-            .find(|region| {
-                region.assignment.plate().is_none()
-                    && self
-                        .floor_assignment_region_nodes(region.id)
-                        .is_some_and(|nodes| {
-                            let mut k: Vec<u32> = nodes.iter().map(|n| n.0).collect();
-                            k.sort_unstable();
-                            k == key
-                        })
-            })
-            .map(|region| region.id)?;
-        let slab_id = SlabId(self.slabs.len() as u32);
+        let region_id = self.matching_slab_region(boundary)?;
+        Some(self.assign_slab(region_id, plate))
+    }
+
+    fn matching_slab_region(&self, boundary: &[NodeId]) -> Option<FloorPlateAssignmentRegionId> {
+        matching_region(
+            boundary,
+            self.floor_assignment_regions
+                .regions
+                .iter()
+                .filter(|r| r.assignment.plate().is_none())
+                .map(|r| (r.id, self.floor_assignment_region_nodes(r.id))),
+        )
+    }
+
+    fn assign_slab(&mut self, region_id: FloorPlateAssignmentRegionId, plate: SlabPlate) -> SlabId {
+        let id = self.push_enclosed_slab(plate);
+        self.floor_assignment_regions
+            .get_mut(region_id)
+            .expect("直前に照合した割当領域")
+            .assignment = PlateAssignment::Plate(id);
+        id
+    }
+
+    fn push_enclosed_slab(&mut self, plate: SlabPlate) -> SlabId {
+        let id = SlabId(self.slabs.len() as u32);
         self.slabs.push(Slab {
-            id: slab_id,
+            id,
             plate,
             reference_story: None,
             vertical_eccentricity_mm: None,
-        });
-        self.floor_assignment_regions
-            .get_mut(region_id)
-            .expect("直前に確保した割当領域")
-            .assignment = PlateAssignment::Plate(slab_id);
-        Some(slab_id)
-    }
-
-    /// 境界辺の両端節点に対応する支持部材を返す。既存の梁 → 既存の二次部材 →
-    /// 2 節点梁の新設、の順に解決する。二次部材は `kind` の種別かつ両端支持
-    /// [`SecondaryMemberEnds::Supported`] のものだけを支持部材にし、荷重の伝達経路を
-    /// 持たない `Detached` と片持ちの `Cantilever` は支持部材にしない。
-    pub(crate) fn resolve_boundary_support(
-        &mut self,
-        a: NodeId,
-        b: NodeId,
-        kind: BoundarySecondaryKind,
-    ) -> SupportMemberId {
-        let same_pair = |nodes: &[NodeId]| {
-            nodes.len() == 2
-                && ((nodes[0] == a && nodes[1] == b) || (nodes[0] == b && nodes[1] == a))
-        };
-        if let Some(e) = self
-            .elements
-            .iter()
-            .find(|e| e.kind == ElementKind::Beam && same_pair(&e.nodes))
-        {
-            return SupportMemberId::Primary(e.id);
-        }
-        let tol = crate::geom::MEMBER_AXIS_TOL_MM;
-        let secondary = match (self.node(a).map(|n| n.coord), self.node(b).map(|n| n.coord)) {
-            (Some(ca), Some(cb)) => {
-                let near = |p: [f64; 3], q: [f64; 3]| crate::geom::vec3::dist(p, q) <= tol;
-                let supported_near = |m: &SecondaryMember| {
-                    matches!(m.ends, SecondaryMemberEnds::Supported(_))
-                        && self.secondary_member_end_points(m).is_some_and(|(p0, p1)| {
-                            (near(p0, ca) && near(p1, cb)) || (near(p0, cb) && near(p1, ca))
-                        })
-                };
-                match kind {
-                    BoundarySecondaryKind::Beam => self.beams().find(|m| supported_near(m)),
-                    BoundarySecondaryKind::Post => {
-                        self.posts().chain(self.beams()).find(|m| supported_near(m))
-                    }
-                }
-                .map(|m| m.id)
-            }
-            _ => None,
-        };
-        if let Some(id) = secondary {
-            return SupportMemberId::Secondary(id);
-        }
-        SupportMemberId::Primary(self.push_boundary_beam(a, b))
-    }
-
-    /// 境界辺の支持部材が無いときに 2 節点梁を新設して返す。
-    fn push_boundary_beam(&mut self, a: NodeId, b: NodeId) -> ElemId {
-        let id = ElemId(
-            self.elements
-                .iter()
-                .map(|e| e.id.0)
-                .max()
-                .map_or(0, |m| m + 1),
-        );
-        self.elements.push(ElementData {
-            id,
-            kind: ElementKind::Beam,
-            nodes: [a, b].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
         });
         id
     }
