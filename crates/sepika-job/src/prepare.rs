@@ -416,14 +416,11 @@ pub fn load_sync_hash(
     settings: &AnalysisSettings,
     design_period_s: impl FnOnce() -> Option<f64>,
 ) -> u64 {
-    use crate::weight_preparation::{weight_input_key, weight_output_key, weights_are_current};
     use sepika_solver::statics::analysis::AiMode;
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     let mut hasher = DefaultHasher::new();
-    weight_input_key(model, settings.mass_method).hash(&mut hasher);
-    weight_output_key(model).hash(&mut hasher);
-    weights_are_current(model, settings.mass_method).hash(&mut hasher);
+    crate::weight_preparation::weight_sync_state(model, settings.mass_method).hash(&mut hasher);
     for case in &model.load_cases {
         let generated = (
             case.id,

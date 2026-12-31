@@ -131,15 +131,27 @@ pub fn weight_output_key(model: &Model) -> Vec<u8> {
     .expect("重量生成出力の直列化")
 }
 
-/// 入力一致に加え、保存・編集後の生成出力の改変も検出する。
-pub fn weights_are_current(model: &Model, mass_method: sepika_core::model::MassMethod) -> bool {
-    model
+/// 同期判定に用いる重量の入力・生成出力と、両者が生成記録に一致するかを返す。
+pub(crate) fn weight_sync_state(
+    model: &Model,
+    mass_method: sepika_core::model::MassMethod,
+) -> (Vec<u8>, Vec<u8>, bool) {
+    let input = weight_input_key(model, mass_method);
+    let output = weight_output_key(model);
+    let current = model
         .seismic_weight_generation
         .as_ref()
-        .is_some_and(|record| {
-            record.input_key == weight_input_key(model, mass_method)
-                && record.output_key == weight_output_key(model)
-        })
+        .is_some_and(|record| record.input_key == input && record.output_key == output);
+    (input, output, current)
+}
+
+/// 入力一致に加え、保存・編集後の生成出力の改変も検出する。
+pub fn weights_are_current(model: &Model, mass_method: sepika_core::model::MassMethod) -> bool {
+    if model.seismic_weight_generation.is_none() {
+        return false;
+    }
+    let (_, _, current) = weight_sync_state(model, mass_method);
+    current
 }
 
 /// 階生成結果を作業コピーへ反映する。非剛床拘束は保持する。
@@ -148,7 +160,6 @@ pub fn apply_generated_weights(
     generated: StoryGenResult,
     mass_method: sepika_core::model::MassMethod,
 ) {
-    let calculated_weights = generated.calculated_weights.clone();
     let automatic_diaphragms: Vec<Constraint> = generated
         .constraints
         .iter()
@@ -161,19 +172,14 @@ pub fn apply_generated_weights(
             else {
                 return false;
             };
-            let previous: Vec<_> = model
-                .constraints
-                .iter()
-                .filter(|old| {
-                    matches!(old,
-            Constraint::RigidDiaphragm { master: old_master, .. } if old_master == master)
-                })
-                .collect();
             ci_override.is_none()
-                && (previous.is_empty()
-                    || previous
-                        .iter()
-                        .all(|old| model.is_automatic_seismic_diaphragm(old)))
+                && model
+                    .constraints
+                    .iter()
+                    .filter(|old| {
+                        matches!(old, Constraint::RigidDiaphragm { master: id, .. } if id == master)
+                    })
+                    .all(|old| model.is_automatic_seismic_diaphragm(old))
         })
         .cloned()
         .collect();
@@ -223,7 +229,7 @@ pub fn apply_generated_weights(
     model.seismic_weight_generation = Some(SeismicWeightGeneration {
         input_key: Vec::new(),
         output_key: Vec::new(),
-        calculated_weights,
+        calculated_weights: generated.calculated_weights,
         released_nodes: generated.released_nodes,
         automatic_node_stories,
         automatic_diaphragms,
