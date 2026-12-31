@@ -20,7 +20,7 @@ use sepika_core::ids::{ElemId, FloorRegionId, MaterialId, NodeId, SectionId, Sto
 use sepika_core::model::{
     AreaLoad, DistributionMethod, ElementData, ElementKind, EndCondition, FloorRegion, ForceRegime,
     FrameSectionUse, LoadCaseKind, LocalAxis, Material, MaterialCategory, Model, Node,
-    PlateAssignment, SlabPlate, Story, DL_CASE_NAME,
+    PlateAssignment, SlabPlate, Story, DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME,
 };
 use sepika_core::section_shape::{
     BeamStirrup, RcBeamRebar, RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape,
@@ -305,6 +305,29 @@ fn fmt_ms(d: std::time::Duration) -> String {
     format!("{:>9.3} ms", d.as_secs_f64() * 1000.0)
 }
 
+fn assert_generated_loads(model: &Model) {
+    for (name, kind) in [
+        (DL_CASE_NAME, LoadCaseKind::Dead),
+        (EX_CASE_NAME, LoadCaseKind::Seismic),
+        (EY_CASE_NAME, LoadCaseKind::Seismic),
+    ] {
+        assert!(
+            model.load_cases.iter().any(|case| case.name == name
+                && case.kind == kind
+                && (!case.nodal.is_empty() || !case.member.is_empty())),
+            "{name} の荷重がありません"
+        );
+    }
+    assert_eq!(
+        model
+            .load_cases
+            .iter()
+            .filter(|case| case.kind == LoadCaseKind::Seismic)
+            .count(),
+        2
+    );
+}
+
 fn run_case(label: &str, nx: usize, ny: usize, n_stories: usize, with_slabs: bool) {
     println!(">>> {label} grid {nx}x{ny} x {n_stories} (slabs={with_slabs})");
     let model = build_grid_model(nx, ny, n_stories, with_slabs);
@@ -323,6 +346,7 @@ fn run_case(label: &str, nx: usize, ny: usize, n_stories: usize, with_slabs: boo
     let t_load = t_load0.elapsed();
 
     let stages = timed_generate_stories(&mut app);
+    assert_generated_loads(&app.core.model);
     drop(app);
 
     let mut app2 = App::default();
@@ -339,21 +363,7 @@ fn run_case(label: &str, nx: usize, ny: usize, n_stories: usize, with_slabs: boo
         "階生成の一括実行失敗 {:?}",
         app2.core.scoped.last_error
     );
-    assert!(app2
-        .core
-        .model
-        .load_cases
-        .iter()
-        .any(|case| case.kind == LoadCaseKind::Dead));
-    assert_eq!(
-        app2.core
-            .model
-            .load_cases
-            .iter()
-            .filter(|case| case.kind == LoadCaseKind::Seismic)
-            .count(),
-        2
-    );
+    assert_generated_loads(&app2.core.model);
 
     let sum: std::time::Duration = stages.iter().sum();
 
