@@ -76,7 +76,12 @@ impl Shell {
         let start = &self.start;
         let choices = self.choices();
         let focus = choices.get(start.focus % choices.len().max(1)).copied();
-        let width = (w - 54.).clamp(670., 1080.);
+        let narrow = w < 724.;
+        let width = if narrow {
+            (w - 24.).max(0.)
+        } else {
+            (w - 54.).min(1080.)
+        };
         let panel = || {
             div()
                 .flex()
@@ -151,16 +156,20 @@ impl Shell {
                 ),
             )
             .child(bold("S E P I K A").text_size(px(18.)))
-            .child("　│　スタート")
+            .when(!narrow, |d| d.child("　│　スタート"))
             .child(spacer())
-            .child(button(Contact, "お問い合わせ").text_color(rgb(c.bar)))
+            .when(!narrow, |d| {
+                d.child(button(Contact, "お問い合わせ").text_color(rgb(c.bar)))
+            })
             .when(start.returning && start.page == Page::Home, |d| {
                 d.child(button(Back, "作業に戻る").text_color(rgb(c.bar)))
             })
-            .child(
-                button(Theme, &format!("配色　{}", THEMES[self.state.theme]))
-                    .text_color(rgb(c.bar)),
-            );
+            .when(!narrow, |d| {
+                d.child(
+                    button(Theme, &format!("配色　{}", THEMES[self.state.theme]))
+                        .text_color(rgb(c.bar)),
+                )
+            });
         let mut body = div().flex().flex_col().gap(px(18.)).w(px(width));
         #[cfg(windows)]
         if let Some(Guard::Recover(copy)) = &self.editor.guard {
@@ -187,12 +196,13 @@ impl Shell {
         }
         let compact = width < 920.;
         let menu = |b: bool| {
-            let mut items =
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .w(px(if b || compact { 226. } else { 322. }));
+            let mut items = div().flex().flex_col().gap(px(12.)).w(px(if narrow {
+                width
+            } else if b || compact {
+                226.
+            } else {
+                322.
+            }));
             for (action, image, name, detail) in [
                 (New, "plus", "新規作成", "階と通り芯から入力"),
                 (Open, "folder", "物件を開く", "OVIKA ファイルを選択"),
@@ -205,7 +215,7 @@ impl Shell {
                 let on = b && action == New;
                 items = items.child(
                     hit(action)
-                        .h(px(if b {
+                        .h(px(if b || narrow {
                             54.
                         } else if compact {
                             84.
@@ -239,6 +249,53 @@ impl Shell {
             items
         };
         let contents = match start.page {
+            Page::Home if narrow => {
+                let mut stack = div().flex().flex_col().gap(px(12.)).child(
+                    row()
+                        .justify_between()
+                        .p(px(14.))
+                        .rounded(px(14.))
+                        .bg(rgb(c.paper))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.))
+                                .child(bold("青葉事務所").text_size(px(21.)))
+                                .child("S造　地上3階")
+                                .child(primary(Sample, "例題を開く").h(px(44.))),
+                        )
+                        .child(frame_art(c, (width * 0.44).min(220.))),
+                );
+                if !start.recent.is_empty() {
+                    stack = stack.child(
+                        row()
+                            .child(bold("最近の物件"))
+                            .child(field("物件名で検索"))
+                            .child(button(Clear, "消去")),
+                    );
+                    for &choice in &choices {
+                        if let File(i) = choice {
+                            let item = &start.recent[i];
+                            stack = stack.child(
+                                hit(choice).h(px(54.)).child(icon("report", 19.)).child(
+                                    div()
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .child(bold(item.name.clone()).truncate())
+                                        .child(div().truncate().child(item.detail.clone())),
+                                ),
+                            );
+                        }
+                    }
+                }
+                stack.child(menu(false)).child(
+                    row()
+                        .justify_between()
+                        .child(button(Theme, "配色"))
+                        .child(button(Contact, "お問い合わせ")),
+                )
+            }
             Page::Home if start.recent.is_empty() => {
                 let art = (width - if compact { 500. } else { 630. }).clamp(156., 388.);
                 let card = row()
@@ -356,8 +413,8 @@ impl Shell {
                 .gap(px(12.))
                 .child(
                     row()
-                        .gap(px(16.))
-                        .child(bold("操作ガイド").text_size(px(20.)))
+                        .gap(px(8.))
+                        .when(!narrow, |d| d.child(bold("操作ガイド").text_size(px(20.))))
                         .child(field("操作やコマンドを検索"))
                         .child(button(Back, "戻る")),
                 )
@@ -369,7 +426,7 @@ impl Shell {
                         .children(super::super::dock::guide(&self.command)),
                 ),
             Page::New(mode) => {
-                let mut modes = row().gap(px(12.));
+                let mut modes = row().flex_wrap().gap(px(8.));
                 for (i, name) in ["架構", "柱のみ", "通り芯のみ", "空の建物"]
                     .into_iter()
                     .enumerate()
@@ -381,15 +438,23 @@ impl Shell {
                     });
                 }
                 panel()
-                    .p(px(26.))
+                    .p(px(if narrow { 12. } else { 26. }))
                     .gap(px(18.))
                     .child(bold("新規物件").text_size(px(21.)))
                     .child(modes)
                     .child(
                         "X方向スパン / Y方向スパン / 階高 （mm）　複数の値はカンマで区切ります。",
                     )
-                    .child(row().child(field("例　6000,6000 / 6000 / 3600")))
-                    .child("Ctrl＋A で入力欄をクリア　　作成後に伏図で階・通り芯を編集できます。")
+                    .child(
+                        row()
+                            .child(field("例　6000,6000 / 6000 / 3600"))
+                            .when(narrow, |d| d.child(button(Clear, "消去"))),
+                    )
+                    .child(if narrow {
+                        "作成後に伏図で階・通り芯を編集できます。"
+                    } else {
+                        "Ctrl＋A で入力欄をクリア　　作成後に伏図で階・通り芯を編集できます。"
+                    })
                     .child(
                         row()
                             .child(spacer())
@@ -435,7 +500,9 @@ impl Shell {
                     .px(px(20.))
                     .h(px(39.))
                     .child(hint)
-                    .child("　　 Tab　選択　　 Enter　決定　　 F1　操作ガイド")
+                    .when(!narrow, |d| {
+                        d.child("　　 Tab　選択　　 Enter　決定　　 F1　操作ガイド")
+                    })
                     .child(spacer()),
             )
     }

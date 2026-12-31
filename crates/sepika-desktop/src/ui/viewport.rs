@@ -65,7 +65,7 @@ impl Controls<'_, '_> {
                         .bg(rgb(c.rail)),
                 );
         }
-        if r.w > 720. && !compare {
+        if !self.compact && r.w > 720. && !compare {
             for item in View::ALL {
                 bar = bar.child(self.button(item.title(), Action::View(item), view == item));
             }
@@ -166,6 +166,8 @@ impl Controls<'_, '_> {
                         start,
                         end: start,
                         mode: Selection::modifiers(e.modifiers.shift, e.modifiers.control),
+                        #[cfg(target_arch = "wasm32")]
+                        open_member: false,
                     });
                     cx.notify();
                 }),
@@ -307,7 +309,9 @@ impl Controls<'_, '_> {
                     .child("表示対象がありません"),
             );
         }
-        canvas = self.handles(view, sheet, canvas);
+        if !self.compact {
+            canvas = self.handles(view, sheet, canvas);
+        }
         if !self.editor.drawing() {
             canvas = canvas.child(at(10., r.h - 21., 165., 20.).text_size(px(11.)).child(
                 if s.through {
@@ -317,7 +321,7 @@ impl Controls<'_, '_> {
                 },
             ));
         }
-        at(r.x, HEADER, r.w, r.h + SHEET_HEADER)
+        at(r.x, r.y - SHEET_HEADER, r.w, r.h + SHEET_HEADER)
             .child(bar)
             .child(canvas)
     }

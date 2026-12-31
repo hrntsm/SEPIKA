@@ -2055,6 +2055,9 @@ impl Controls<'_, '_> {
             Tool::Wall => {
                 "軸組図で壁領域を選択。EW は耐震壁、W は雑壁等の想定です。配置後は壁を選択して自重支持・開口・スリットを設定します。"
             }
+            Tool::Resize if self.compact => {
+                "符号を保って変更します。下の欄に寸法を mm で入力し、対象と変更案を確認して確定します。"
+            }
             Tool::Resize => {
                 "符号を保って寸法を変更します。Ctrl＋A で寸法を消去し、下のコマンド欄に mm で入力。"
             }
@@ -2900,7 +2903,11 @@ impl Controls<'_, '_> {
         } else if e.draft.ops.is_empty() {
             "プレビュー"
         } else {
-            "確定　Enter"
+            if self.compact {
+                "確定"
+            } else {
+                "確定　Enter"
+            }
         };
         box_ = box_.child(btn(caption, Apply, true).w_full().h(px(32.)).my(px(5.)));
         if let Some(u) = e.usage(s)

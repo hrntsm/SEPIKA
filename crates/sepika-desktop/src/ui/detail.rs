@@ -374,9 +374,20 @@ impl Controls<'_, '_> {
                     .into_any_element();
             }
         };
+        let tap_stops = stops.clone();
         let snap_stops = stops.clone();
         let mut graphs = at(0., 106., f.inspector, step * 3.)
             .cursor(gpui::CursorStyle::Crosshair)
+            .on_mouse_down(
+                MouseButton::Left,
+                self.cx.listener(move |shell, e: &MouseDownEvent, _, cx| {
+                    let x = xy(e.position)[0] - left - MARGIN;
+                    shell.run(
+                        Action::Station(read_position(&tap_stops, x, width, e.modifiers.alt)),
+                        cx,
+                    );
+                }),
+            )
             .on_mouse_move(self.cx.listener(move |shell, e: &MouseMoveEvent, _, cx| {
                 if e.pressed_button.is_some() {
                     return;

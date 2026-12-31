@@ -3,9 +3,10 @@ use super::*;
 impl Form {
     pub(in crate::ui) fn view(&self, shell: &Shell, w: f32, h: f32, cx: &Context<Shell>) -> Div {
         let c = Colors::new(&shell.state);
+        let narrow = w < 920.;
         let button = |title: &str, op: Op, active: bool| {
             row()
-                .px(px(12.))
+                .px(px(if narrow { 6. } else { 12. }))
                 .h(px(32.))
                 .rounded(px(8.))
                 .cursor_pointer()
@@ -18,7 +19,11 @@ impl Form {
                 )
                 .child(bold(title))
         };
-        let width = (w - 48.).clamp(872., 1080.);
+        let width = if narrow {
+            (w - 20.).max(0.)
+        } else {
+            (w - 48.).min(1080.)
+        };
         let card = || {
             div()
                 .flex()
@@ -28,9 +33,21 @@ impl Form {
                 .rounded(px(12.))
                 .bg(rgb(c.paper))
         };
-        let side_width = width * 0.39;
-        let content = || card().w(px(width - side_width - 16.)).min_w(px(0.));
-        let mut main = row().w_full().items_start().gap(px(16.));
+        let side_width = if narrow { width } else { width * 0.39 };
+        let content = || {
+            card()
+                .w(px(if narrow {
+                    width
+                } else {
+                    width - side_width - 16.
+                }))
+                .min_w(px(0.))
+        };
+        let mut main = row()
+            .when(narrow, |d| d.flex_col())
+            .w_full()
+            .items_start()
+            .gap(px(16.));
         let mut footer = row().w(px(width)).gap(px(9.));
         if self.preview {
             let issue = self.draft.issue();
@@ -46,7 +63,11 @@ impl Form {
                     .child(div().child(issue.body)),
             );
             footer = footer
-                .child(button("編集に戻る", Op::Preview, false))
+                .child(button(
+                    if narrow { "戻る" } else { "編集に戻る" },
+                    Op::Preview,
+                    false,
+                ))
                 .child(spacer())
                 .child(button(
                     if long {
@@ -58,7 +79,9 @@ impl Form {
                     false,
                 ))
                 .child(button(
-                    if long {
+                    if narrow {
+                        "GitHub へ"
+                    } else if long {
                         "本文をコピーして GitHub を開く"
                     } else {
                         "GitHub で確認"
@@ -221,7 +244,14 @@ impl Form {
                     .px(px(24.))
                     .bg(rgb(c.bar))
                     .text_color(rgb(WHITE))
-                    .child(bold("S E P I K A　│　ご意見・お問い合わせ").text_size(px(17.)))
+                    .child(
+                        bold(if narrow {
+                            "お問い合わせ"
+                        } else {
+                            "S E P I K A　│　ご意見・お問い合わせ"
+                        })
+                        .text_size(px(17.)),
+                    )
                     .child(spacer())
                     .child(if self.preview {
                         "2 / 2　公開前の確認"
@@ -236,7 +266,7 @@ impl Form {
                     } else {
                         "contact-edit"
                     })
-                    .h(px(h - 144.))
+                    .h(px((h - 144.).max(0.)))
                     .w_full()
                     .overflow_y_scroll()
                     .child(

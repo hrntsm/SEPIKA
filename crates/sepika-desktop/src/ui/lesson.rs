@@ -108,8 +108,17 @@ impl Controls<'_, '_> {
         let p = &self.s.project;
         let mut line = row()
             .gap(px(7.))
+            .flex_wrap()
             .child(bold("例題　2階 Y1通り"))
-            .child(self.button("G1 を三図で確認", Action::Lesson(Step::Locate), false));
+            .child(self.button(
+                if self.compact {
+                    "G1 を選択"
+                } else {
+                    "G1 を三図で確認"
+                },
+                Action::Lesson(Step::Locate),
+                false,
+            ));
         if lesson.before.is_some() {
             line = line
                 .child(self.button("② 2階の断面を変更", Action::Lesson(Step::Change), false))

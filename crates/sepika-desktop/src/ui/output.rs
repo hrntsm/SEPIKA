@@ -280,6 +280,7 @@ impl Controls<'_, '_> {
         let o = cfg.options;
         let btn = |label: &str, cmd, on| self.button(label.to_owned(), Action::Output(cmd), on);
         let mut top = row()
+            .flex_wrap()
             .child(bold(p.title.clone()).truncate().flex_1())
             .child(btn(
                 "計算書",
@@ -308,6 +309,7 @@ impl Controls<'_, '_> {
             body = body
                 .child(
                     row()
+                        .flex_wrap()
                         .child(bold("収録する結果図"))
                         .child(btn("応力解析", Cmd::Analysis, o.analysis))
                         .child(btn("断面検定・床", Cmd::Checks, o.checks)),
@@ -323,6 +325,7 @@ impl Controls<'_, '_> {
             #[cfg(windows)]
             let forms = {
                 let mut forms = row()
+                    .flex_wrap()
                     .child(bold("計算書抜粋"))
                     .child(btn(
                         "電子版",
@@ -343,11 +346,12 @@ impl Controls<'_, '_> {
                 forms
             };
             #[cfg(target_arch = "wasm32")]
-            let forms = row().child(bold("計算書抜粋　HTML（ZIP）"));
+            let forms = row().flex_wrap().child(bold("計算書抜粋　HTML（ZIP）"));
             body = body
                 .child(forms)
                 .child(
                     row()
+                        .flex_wrap()
                         .child(bold("収録する章"))
                         .child(btn("応力解析", Cmd::Analysis, o.analysis))
                         .child(btn("断面検定・床", Cmd::Checks, o.checks))
@@ -357,6 +361,7 @@ impl Controls<'_, '_> {
                 )
                 .child(
                     row()
+                        .flex_wrap()
                         .child(bold("記載事項の照合ルート"))
                         .child(btn(
                             &format!("X {}", o.route_x.label()),

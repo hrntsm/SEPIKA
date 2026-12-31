@@ -158,6 +158,8 @@ struct WindowPick {
     start: [f32; 2],
     end: [f32; 2],
     mode: Selection,
+    #[cfg(target_arch = "wasm32")]
+    open_member: bool,
 }
 impl WindowPick {
     fn moved(&self) -> bool {
@@ -181,6 +183,8 @@ pub struct Shell {
     recovery: Option<sepika_app::app::Recovery>,
     #[cfg(target_arch = "wasm32")]
     waiting: Option<(u64, WindowPick)>,
+    #[cfg(target_arch = "wasm32")]
+    mobile: mobile::Mobile,
     #[cfg(target_arch = "wasm32")]
     hover_wait: Option<(u64, [f32; 2])>,
     picking: Option<WindowPick>,
@@ -238,6 +242,8 @@ impl Shell {
             #[cfg(target_arch = "wasm32")]
             waiting: None,
             #[cfg(target_arch = "wasm32")]
+            mobile: Default::default(),
+            #[cfg(target_arch = "wasm32")]
             hover_wait: None,
             picking: None,
             calculation: Default::default(),
@@ -270,7 +276,10 @@ impl Shell {
             shell.offer_recovery(cx);
         }
         #[cfg(target_arch = "wasm32")]
-        shell.listen_storage(cx);
+        {
+            shell.listen_storage(cx);
+            shell.listen_gestures(cx);
+        }
         shell
     }
     fn install_project(&mut self, p: Project, origin: ProjectOrigin) {
@@ -279,6 +288,12 @@ impl Shell {
         }
         self.drag = None;
         self.picking = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.mobile = Default::default();
+            self.waiting = None;
+            self.hover_wait = None;
+        }
         self.command.clear();
         self.previous.clear();
         self.repeat_tool = None;
@@ -424,6 +439,10 @@ impl Shell {
             drag.mode
         };
         self.state.select(ids, mode);
+        #[cfg(target_arch = "wasm32")]
+        if drag.open_member {
+            self.mobile.member();
+        }
         if self.state.selection.len() == 1
             && matches!(mode, Selection::Replace | Selection::Segment(_))
             && let Some(i) = self.state.selected
@@ -498,8 +517,25 @@ impl Shell {
         .detach();
         cx.notify();
     }
+    fn compact(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.mobile.active
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            false
+        }
+    }
     fn run(&mut self, a: Action, cx: &mut Context<Self>) {
         if self.contact.is_some() {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.mobile.active && a == Action::Inspector {
+            self.mobile.close();
+            self.dirty = true;
+            cx.notify();
             return;
         }
         let navigation = self.calculation.running.is_some()
@@ -778,6 +814,10 @@ impl Shell {
                 }
             }
             Action::Detail(show) => {
+                #[cfg(target_arch = "wasm32")]
+                if self.mobile.active {
+                    self.mobile.member();
+                }
                 s.detail = show;
                 if show {
                     "部材詳細図"
@@ -1482,6 +1522,8 @@ mod files;
 mod floor_checks;
 mod ime;
 mod lesson;
+#[cfg(target_arch = "wasm32")]
+mod mobile;
 mod mpc;
 mod output;
 mod ratios;
@@ -1495,6 +1537,7 @@ mod start;
 mod table;
 mod viewport;
 struct Controls<'a, 'b> {
+    compact: bool,
     c: Colors,
     s: &'a State,
     editor: &'a Editor,
@@ -1538,7 +1581,12 @@ impl Render for Shell {
         let w = f32::from(size.width);
         let h = f32::from(size.height);
         let scale = window.scale_factor();
+        if w < 1. || h < 1. {
+            return div().into_any_element();
+        }
         if self.start.visible || self.contact.is_some() {
+            #[cfg(target_arch = "wasm32")]
+            mobile::clear_bounds();
             if self.started
                 && self.dirty
                 && let Ok(gpu) = &mut self.renderer
@@ -1566,6 +1614,8 @@ impl Render for Shell {
             f.reserve_dock(h, 124.);
         }
         batch::layout(&mut f, w, h, table, comparison.is_some());
+        #[cfg(target_arch = "wasm32")]
+        let panel = self.mobile_layout(&mut f, w, h);
         let c = Colors::new(&self.state);
         if !self.started {
             self.started = true;
@@ -1766,11 +1816,18 @@ impl Render for Shell {
                 }),
             );
         let controls = Controls {
+            compact: self.compact(),
             c,
             s: &self.state,
             editor: &self.editor,
             cx,
         };
+        #[cfg(target_arch = "wasm32")]
+        if let Some(panel) = panel {
+            return controls
+                .mobile_view(root, self, &f, panel, w)
+                .into_any_element();
+        }
         root = root
             .child(controls.header(w, &self.autosave))
             .child(controls.dock(self, &f, w, h));

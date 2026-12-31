@@ -1,0 +1,298 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+enum Toggle {
+    Page(Page),
+    Pair,
+    Rectangle,
+    Selection(Selection),
+    Erase,
+}
+
+impl Controls<'_, '_> {
+    fn toggle(&self, label: &str, op: Toggle, on: bool) -> Div {
+        let c = self.c;
+        row()
+            .h(px(42.))
+            .px(px(6.))
+            .rounded(px(9.))
+            .cursor_pointer()
+            .justify_center()
+            .bg(rgb(if on { c.accent } else { c.rail }))
+            .text_color(rgb(if on { WHITE } else { c.ink }))
+            .child(bold(label))
+            .on_mouse_down(
+                MouseButton::Left,
+                self.cx.listener(move |sh, _: &MouseDownEvent, _, cx| {
+                    let m = &mut sh.mobile;
+                    match op {
+                        Toggle::Page(p) => m.page = if m.page == p { Page::Closed } else { p },
+                        Toggle::Pair => m.single = !m.single,
+                        Toggle::Rectangle => m.rectangle = !m.rectangle,
+                        Toggle::Selection(mode) => m.selection = (!on).then_some(mode),
+                        Toggle::Erase => {
+                            if sh.preedit.is_none() {
+                                sh.command.pop();
+                            }
+                        }
+                    }
+                    sh.dirty = true;
+                    cx.notify();
+                }),
+            )
+    }
+    fn key_button(&self, label: &str, a: Action, on: bool) -> Div {
+        self.button(label, a, on)
+            .h(px(42.))
+            .when(!on, |d| d.bg(rgb(self.c.rail)))
+    }
+    pub(in crate::ui) fn mobile_view(
+        &self,
+        mut root: Div,
+        sh: &Shell,
+        f: &Frame,
+        panel: Panel,
+        w: f32,
+    ) -> Div {
+        let c = self.c;
+        let s = self.s;
+        let m = &sh.mobile;
+        let mut top = at(0., 0., w, TOP)
+            .flex()
+            .items_center()
+            .px(px(6.))
+            .gap(px(4.))
+            .bg(rgb(c.bar))
+            .child(
+                svg()
+                    .size(px(27.))
+                    .data(crate::icons::squid())
+                    .text_color(rgb(WHITE)),
+            );
+        if w > 610. {
+            top = top.child(
+                bold(s.project.title.clone())
+                    .text_color(rgb(WHITE))
+                    .truncate()
+                    .flex_1(),
+            );
+        }
+        for v in View::ALL {
+            top = top.child(
+                self.key_button(v.title(), Action::View(v), s.view == v)
+                    .when(w <= 610., |d| d.flex_1()),
+            );
+        }
+        if w >= 700. {
+            top = top.child(self.toggle("二図", Toggle::Pair, !m.single));
+        }
+        top = top.child(self.key_button("全体", Action::Fit, false));
+        root = root.child(top);
+        for ((v, _), sheet) in f.panes.iter().zip(&sh.sheets) {
+            root = root.child(self.plane(*v, sheet, sh.picking.as_ref()));
+        }
+        let status = if let Err(err) = &sh.renderer {
+            format!("Error　{err}")
+        } else if sh.loading {
+            "処理中…".to_string()
+        } else if m.rectangle {
+            "矩形選択　右へ 完全包含 ／ 左へ 交差".into()
+        } else {
+            sh.history.first().cloned().unwrap_or_else(|| s.summary())
+        };
+        root = root.child(
+            at(0., f.bottom, w, STATUS)
+                .px(px(8.))
+                .py(px(3.))
+                .bg(rgb(c.mint))
+                .text_color(rgb(
+                    if status.starts_with("Error") || status.starts_with("Warn") {
+                        HOT
+                    } else {
+                        c.ink
+                    },
+                ))
+                .truncate()
+                .child(status),
+        );
+        let mut bar = at(0., f.bottom + STATUS, w, BAR)
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(4.))
+            .bg(rgb(c.paper));
+        if panel.page == Page::Edit {
+            if sh.editor.guard.is_none() {
+                bar = bar
+                    .child(
+                        row()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h(px(40.))
+                            .bg(rgb(c.mint))
+                            .px(px(6.))
+                            .child(sh.command_input(self.cx))
+                            .child(div().truncate().child(format!(
+                                "{}{}│",
+                                sh.command,
+                                sh.preedit.as_deref().unwrap_or("")
+                            ))),
+                    )
+                    .child(self.toggle("一字消去", Toggle::Erase, false))
+                    .child(self.key_button("消去", Action::Build(Build::Clear), false))
+                    .child(self.key_button(
+                        if sh.editor.in_progress() {
+                            "確定"
+                        } else {
+                            "確認"
+                        },
+                        Action::Submit,
+                        true,
+                    ));
+            }
+            bar = bar.child(self.key_button("戻る", Action::Build(Build::Cancel), false));
+        } else {
+            for (label, page) in [
+                ("図面", Page::Closed),
+                ("部材", Page::Member),
+                ("計算", Page::Results),
+                ("履歴", Page::Log),
+                ("物件", Page::Project),
+            ] {
+                bar = bar.child(
+                    self.toggle(label, Toggle::Page(page), panel.page == page)
+                        .flex_1(),
+                );
+            }
+        }
+        root = root.child(bar);
+        let a = panel.area;
+        match panel.page {
+            Page::Closed => root,
+            Page::Member => root.child(self.detail(&a, w)),
+            Page::Edit => root.child(self.build_panel(&a, w, &sh.command)),
+            page => {
+                let content = match page {
+                    Page::Results => self.results(sh),
+                    Page::Project => self.project_menu(sh),
+                    Page::Run => self.calculation_rows(sh),
+                    Page::Report => self.output_rows(),
+                    Page::Log => div().children(sh.history.iter().map(|t| {
+                        div()
+                            .py(px(6.))
+                            .border_b_1()
+                            .border_color(rgb(c.line))
+                            .child(t.clone())
+                    })),
+                    _ => unreachable!(),
+                };
+                root.child(
+                    at(w - a.inspector, a.top, a.inspector, a.bottom - a.top)
+                        .id(("mobile-panel", page as usize))
+                        .overflow_y_scroll()
+                        .bg(rgb(c.paper))
+                        .p(px(10.))
+                        .child(content),
+                )
+            }
+        }
+    }
+
+    fn results(&self, sh: &Shell) -> Div {
+        let s = self.s;
+        let line = || row().flex_wrap();
+        let mut plots = line().child(self.key_button("DLを計算", Action::Tool("応力解析"), false));
+        use ForceComponent::{My, Mz, N, Qy, Qz};
+        for plot in [
+            Plot::Force(Mz),
+            Plot::Force(Qy),
+            Plot::Force(My),
+            Plot::Force(Qz),
+            Plot::Force(N),
+            Plot::Deformation,
+            Plot::Reaction(2),
+        ] {
+            plots = plots.child(self.key_button(
+                plot.label(),
+                Action::Plot(plot),
+                s.stage == 3 && s.plot == plot,
+            ));
+        }
+        let period = line()
+            .child(self.key_button("一括検定", Action::Check, true))
+            .child(self.key_button(
+                "長期",
+                Action::Period(false),
+                s.stage == 4 && !s.short_checks,
+            ))
+            .child(self.key_button("短期", Action::Period(true), s.stage == 4 && s.short_checks))
+            .child(self.key_button("詳細図", Action::Detail(true), s.detail));
+        let records = line()
+            .child(self.toggle("計算実行・記録", Toggle::Page(Page::Run), false))
+            .child(self.toggle("計算書・図面", Toggle::Page(Page::Report), false));
+        let note = "表示用の検定比図と応力図は計算書に収録されません。記録の更新は「計算実行・記録」から行います。";
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .child(bold("検定比図"))
+            .child(period)
+            .children(self.lesson_rows(sh))
+            .child(bold("応力・変形・反力図"))
+            .child(plots)
+            .child(records)
+            .child(note)
+            .when(s.stage == 3, |d| d.children(self.source_list()))
+    }
+
+    fn project_menu(&self, sh: &Shell) -> Div {
+        let s = self.s;
+        let m = &sh.mobile;
+        let line = || row().flex_wrap();
+        let files = line()
+            .child(self.key_button("スタート", Action::Home, false))
+            .child(self.key_button("OVIKA保存", Action::Build(Build::Save(false)), true))
+            .child(self.key_button(
+                "お問い合わせ",
+                Action::Contact(contact::Source::Screen),
+                false,
+            ));
+        let select = line()
+            .child(self.toggle("矩形", Toggle::Rectangle, m.rectangle))
+            .child(self.key_button("貫通", Action::Through, s.through))
+            .child(self.toggle(
+                "追加",
+                Toggle::Selection(Selection::Add),
+                matches!(m.selection, Some(Selection::Add)),
+            ))
+            .child(self.toggle(
+                "除外",
+                Toggle::Selection(Selection::Remove),
+                matches!(m.selection, Some(Selection::Remove)),
+            ));
+        let layers = line()
+            .child(self.key_button("建物入力", Action::Stage(0), s.stage == 0))
+            .child(self.key_button("寸法線", Action::Dimensions, s.dimensions))
+            .child(self.key_button("符号", Action::Labels, s.labels));
+        let guide = "タップで選択、長押しで部材情報。1本指で移動・立体図の回転、2本指で移動・拡大縮小。ダブルタップで拡大。";
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .child(bold(s.project.title.clone()))
+            .child(files)
+            .child(bold("選択"))
+            .child(select)
+            .child(guide)
+            .child(layers)
+            .child(bold(s.summary()))
+            .when(s.selected.is_some(), |d| {
+                d.child(self.key_button(
+                    "断面寸法を変更",
+                    Action::Build(Build::Begin(Tool::Resize)),
+                    false,
+                ))
+            })
+    }
+}
