@@ -219,7 +219,7 @@ impl Controls<'_, '_> {
             ),
         };
         let condition = format!(
-            "{}　荷重 {}ケース　組合せ {}組（検定対象 {}組）　Z {}　C₀ {}",
+            "{}　荷重 {}ケース　組合せ {}組（検定対象 {}組）　Z {}　C0 {}",
             p.title,
             m.load_cases.len(),
             m.combinations.len(),

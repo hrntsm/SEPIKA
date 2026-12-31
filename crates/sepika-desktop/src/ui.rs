@@ -678,7 +678,11 @@ impl Shell {
                 Action::Submit
                     | Action::Cancel
                     | Action::Build(
-                        Build::Library(_) | Build::Clear | Build::Cancel | Build::Apply
+                        Build::Library(_)
+                            | Build::Clear
+                            | Build::Revise
+                            | Build::Cancel
+                            | Build::Apply
                     )
             )
         {

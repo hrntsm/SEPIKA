@@ -1,8 +1,10 @@
 use super::*;
 
+mod grid;
 mod lists;
 mod results;
 mod tools;
+pub(super) use grid::GridView;
 
 #[derive(Clone, Copy)]
 enum Toggle {
@@ -13,6 +15,7 @@ enum Toggle {
     Erase,
     Keypad,
     Settings,
+    Grid(grid::Nav),
     Digit(&'static str),
     ClearSelection,
     Rank(RankFilter),
@@ -87,6 +90,7 @@ impl Controls<'_, '_> {
                             return;
                         }
                         Toggle::Selection(mode) => m.selection = (!on).then_some(mode),
+                        Toggle::Grid(nav) => m.grid.navigate(nav),
                         Toggle::Settings => {
                             m.settings = !m.settings && !m.keypad;
                             m.keypad = false;
@@ -98,10 +102,7 @@ impl Controls<'_, '_> {
                             }
                         }
                         Toggle::Digit(digit) => {
-                            if m.keypad
-                                && (sh.editor.tool == Some(Tool::Resize)
-                                    || sh.editor.drawing_tool().is_some())
-                            {
+                            if m.keypad && sh.keypad_available() {
                                 sh.commit_text(None, digit);
                             }
                         }
@@ -163,12 +164,38 @@ impl Controls<'_, '_> {
         }
         if sh.editor.tool.is_none() && sh.editor.guard.is_none() {
             top = top.child(self.toggle(
+                "編集",
+                Toggle::Page(Page::Details),
+                panel.page == Page::Details,
+            ));
+            top = top.child(self.toggle(
                 "作図",
                 Toggle::Page(Page::Tools),
                 panel.page == Page::Tools,
             ));
         }
         top = top.child(self.key_button("全体", Action::Fit, false));
+        if panel.page == Page::Conditions {
+            top = at(0., 0., w, TOP)
+                .flex()
+                .items_center()
+                .px(px(12.))
+                .bg(rgb(c.bar))
+                .text_color(rgb(WHITE))
+                .child(bold("地震力条件　標準 EX・EY 共通"));
+        } else if sh.editor.tool == Some(Tool::Grid) && sh.editor.guard.is_none() {
+            top = self.grid_toolbar(sh, w);
+        } else if sh.detail_editor() && w < SIDE_WIDTH && sh.editor.guard.is_none() {
+            top = at(0., 0., w, TOP)
+                .flex()
+                .items_center()
+                .px(px(12.))
+                .bg(rgb(c.bar))
+                .text_color(rgb(WHITE))
+                .child(bold(sh.editor.tool.unwrap().name()))
+                .child(spacer())
+                .child(div().truncate().child(s.summary()));
+        }
         root = root.child(top);
         for ((v, _), sheet) in f.panes.iter().zip(&sh.sheets) {
             root = root.child(self.plane(*v, sheet, sh.picking.as_ref()));
@@ -214,9 +241,17 @@ impl Controls<'_, '_> {
             .gap(px(4.))
             .px(px(4.))
             .bg(rgb(c.paper));
-        let numeric = (sh.editor.tool == Some(Tool::Resize) || panel.drawing.is_some())
-            && panel.area.bottom - panel.area.top >= 180.;
-        if matches!(panel.page, Page::Edit | Page::Drawing) {
+        let numeric = sh.keypad_available() && panel.area.bottom - panel.area.top >= 180.;
+        if panel.page == Page::Conditions {
+            bar = bar
+                .child(self.key_button("取消", Action::Cancel, false).flex_1())
+                .child(
+                    self.key_button("適用・再計算", Action::Submit, true)
+                        .flex_1(),
+                );
+        } else if panel.page == Page::Drawing && sh.editor.tool == Some(Tool::Grid) {
+            bar = bar.child(self.toggle("表に戻る", Toggle::Grid(grid::Nav::Diagram), true));
+        } else if matches!(panel.page, Page::Edit | Page::Drawing) {
             if sh.editor.guard.is_none() {
                 bar = bar
                     .child(
@@ -250,7 +285,11 @@ impl Controls<'_, '_> {
                         Toggle::Erase,
                         false,
                     ))
-                    .child(self.key_button("消去", Action::Build(Build::Clear), false))
+                    .child(if sh.detail_editor() && !sh.editor.draft.ops.is_empty() {
+                        self.key_button("修正", Action::Build(Build::Revise), false)
+                    } else {
+                        self.key_button("消去", Action::Build(Build::Clear), false)
+                    })
                     .child(self.key_button(
                         if panel.drawing.is_some_and(Tool::line) && !sh.command.is_empty() {
                             "入力"
@@ -296,7 +335,7 @@ impl Controls<'_, '_> {
         let mut a = panel.area;
         if panel.page == Page::Edit && numeric && m.keypad {
             a.bottom -= 144.;
-            root = root.child(self.numeric_pad(w, &a, panel.drawing.is_some_and(Tool::line)));
+            root = root.child(self.numeric_pad(w, &a, sh.editor.tool));
         }
         match panel.page {
             Page::Closed | Page::Drawing => root,
@@ -304,6 +343,9 @@ impl Controls<'_, '_> {
             Page::Sections => root.child(self.sections(sh, &a, w)),
             Page::Candidates => root.child(self.candidates(m, &a, w)),
             Page::Ranking => root.child(self.ranking(m, &a, w)),
+            Page::Edit if sh.editor.tool == Some(Tool::Grid) && sh.editor.guard.is_none() => {
+                root.child(self.touch_grid(sh, &a))
+            }
             Page::Edit => root.child(self.build_panel(&a, w, &sh.command)),
             page => {
                 let content = match page {
@@ -318,6 +360,8 @@ impl Controls<'_, '_> {
                         .children(self.source_list()),
                     Page::Project => self.project_menu(sh),
                     Page::Tools => self.drawing_tools(sh),
+                    Page::Details => self.detail_tools(sh),
+                    Page::Conditions => self.compact_review(sh, a.bottom - a.top),
                     Page::Run | Page::Report => div()
                         .child(self.toggle("計算に戻る", Toggle::Page(Page::Results), false))
                         .child(if page == Page::Run {
@@ -344,23 +388,28 @@ impl Controls<'_, '_> {
         }
     }
 
-    fn numeric_pad(&self, w: f32, a: &Frame, coordinates: bool) -> Div {
+    fn numeric_pad(&self, w: f32, a: &Frame, tool: Option<Tool>) -> Div {
         let mut pad = at(w - a.inspector, a.bottom, a.inspector, 144.)
             .flex()
             .flex_col()
             .gap(px(4.))
             .p(px(5.))
             .bg(rgb(self.c.paper));
-        for (keys, prefix) in [
-            (["7", "8", "9", "-", "/"], "@"),
-            (["4", "5", "6", ".", ","], "#"),
-            (["1", "2", "3", "0", "00"], "uv "),
+        for (keys, prefix, operator) in [
+            (["7", "8", "9", "-", "/"], "@", "+="),
+            (["4", "5", "6", ".", ","], "#", "-="),
+            (["1", "2", "3", "0", "00"], "uv ", "*="),
         ] {
             let mut line = row().gap(px(4.));
             for key in keys {
                 line = line.child(self.toggle(key, Toggle::Digit(key), false).flex_1());
             }
-            if coordinates {
+            if tool == Some(Tool::Grid) {
+                line = line.child(
+                    self.toggle(operator, Toggle::Digit(operator), false)
+                        .flex_1(),
+                );
+            } else if tool.is_some_and(Tool::line) {
                 line = line.child(self.toggle(prefix, Toggle::Digit(prefix), false).flex_1());
             }
             pad = pad.child(line);

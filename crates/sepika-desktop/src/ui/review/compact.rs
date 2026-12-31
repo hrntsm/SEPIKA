@@ -28,6 +28,9 @@ impl Controls<'_, '_> {
         if sh.loading {
             return area.child("処理中…");
         }
+        if let Some(form) = &panel.conditions {
+            return self.condition_rows(form);
+        }
         if let Some(index) = &panel.weights
             && let Some(result) = report.and_then(|r| r.weights.as_ref())
         {
@@ -36,7 +39,12 @@ impl Controls<'_, '_> {
         if let Some(dir) = panel.seismic
             && let Some(result) = report.and_then(|r| r.seismic.as_ref())
         {
-            area = area.child(self.review_button("診断に戻る", Cmd::Seismic(None), false));
+            area = area.child(
+                row()
+                    .gap(px(6.))
+                    .child(self.review_button("診断に戻る", Cmd::Seismic(None), false))
+                    .child(self.review_button("地震力条件", Cmd::Conditions, false)),
+            );
             return match result {
                 Ok(data) => area.child(self.compact_stories(data, panel, dir)),
                 Err(reason) => area

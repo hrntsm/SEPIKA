@@ -40,6 +40,8 @@ enum Page {
     Sections,
     Candidates,
     Tools,
+    Details,
+    Conditions,
     Drawing,
     Edit,
 }
@@ -53,6 +55,7 @@ pub(super) struct Mobile {
     selection: Option<Selection>,
     keypad: bool,
     settings: bool,
+    grid: view::GridView,
     pub(super) free_readout: bool,
     ranking: Option<ratios::Ranking>,
     filter: RankFilter,
@@ -83,12 +86,17 @@ pub(super) fn nearby(sheet: &Sheet, [x, y]: [f32; 2]) -> Vec<usize> {
 }
 
 impl Mobile {
+    pub(super) fn show_review(&mut self) {
+        self.invalidate_results();
+        self.page = Page::Review;
+    }
     pub(super) fn begin_tool(&mut self) {
+        self.grid = Default::default();
         self.settings = false;
         self.keypad = false;
         self.rectangle = false;
         self.selection = None;
-        if self.page == Page::Tools {
+        if matches!(self.page, Page::Tools | Page::Details) {
             self.close();
         }
     }
@@ -131,12 +139,39 @@ pub(super) struct Panel {
 }
 
 impl Shell {
+    fn detail_editor(&self) -> bool {
+        matches!(
+            self.editor.tool,
+            Some(
+                Tool::Sections
+                    | Tool::Materials
+                    | Tool::Frame(_)
+                    | Tool::Grid
+                    | Tool::Profile
+                    | Tool::Splice
+                    | Tool::Ends
+                    | Tool::Offset
+                    | Tool::Assign
+                    | Tool::Duplicate
+            )
+        )
+    }
+
+    fn keypad_available(&self) -> bool {
+        self.editor.guard.is_none()
+            && (self.detail_editor()
+                || self.editor.tool == Some(Tool::Resize)
+                || self.editor.drawing_tool().is_some())
+    }
+
     pub(super) fn mobile_layout(&mut self, f: &mut Frame, w: f32, h: f32) -> Option<Panel> {
+        let conditions = self.review.editing_conditions() && self.editor.guard.is_none();
+        let detail = self.detail_editor() || conditions;
+        let grid = self.editor.tool == Some(Tool::Grid) && self.editor.guard.is_none();
+        let keypad = self.keypad_available();
         let m = &mut self.mobile;
         let drawing = self.editor.drawing_tool();
-        if (self.editor.tool != Some(Tool::Resize) && drawing.is_none())
-            || self.editor.guard.is_some()
-        {
+        if !keypad {
             m.keypad = false;
         }
         m.active = w < 1080. || h < 600. || coarse();
@@ -148,7 +183,14 @@ impl Shell {
             }
             return None;
         }
-        let page = if drawing.is_some() && w < SIDE_WIDTH && !m.settings && !m.keypad {
+        if grid && !self.editor.draft.ops.is_empty() {
+            m.grid.diagram = false;
+        }
+        let page = if conditions {
+            Page::Conditions
+        } else if (grid && m.grid.diagram)
+            || (drawing.is_some() && w < SIDE_WIDTH && !m.settings && !m.keypad)
+        {
             Page::Drawing
         } else if self.editor.guard.is_some() || self.editor.tool.is_some() {
             Page::Edit
@@ -158,9 +200,9 @@ impl Shell {
         let extra = if drawing.is_some() { DRAW_BAR } else { 0. };
         let bottom = (h - BAR - STORAGE - STATUS - extra).max(TOP);
         let open = !matches!(page, Page::Closed | Page::Drawing);
-        let side = open && w >= SIDE_WIDTH;
+        let side = open && w >= SIDE_WIDTH && !grid;
         let width = if side { (w * 0.4).clamp(350., 430.) } else { w };
-        let top = if side || h < 530. {
+        let top = if side || h < 530. || detail {
             TOP
         } else {
             TOP + (bottom - TOP) * 0.44

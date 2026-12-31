@@ -56,6 +56,7 @@ impl Shell {
             return;
         }
         if !self.mobile.active
+            || self.review.editing_conditions()
             || self.loading
             || self.start.visible
             || self.contact.is_some()

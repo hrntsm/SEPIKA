@@ -7,6 +7,7 @@ pub(in crate::ui) enum Change {
     C0,
     Soil(SoilClass),
     Period(AiMode),
+    Input(&'static str),
     Apply,
     Cancel,
 }
@@ -65,7 +66,7 @@ impl Form {
         };
         Ok(AnalysisSettings {
             z: value(&self.z, "地域係数 Z", 0.7)?,
-            c0: value(&self.c0, "標準せん断力係数 C₀", 0.05)?,
+            c0: value(&self.c0, "標準せん断力係数 C0", 0.05)?,
             ai_mode: self.mode,
             soil: self.soil,
             ..current
@@ -136,7 +137,12 @@ impl Shell {
         self.state.sources_open = false;
         self.review.conditions = Some(Form::new(self.state.project.session.state().analysis_cfg));
         self.log(
-            "地震力条件　数値を入力し Tab で項目切替、Enter で適用・再計算、Esc で取消".into(),
+            if self.compact() {
+                "地域係数と標準せん断力係数は入力欄を選んで数字キーで変更します。"
+            } else {
+                "地震力条件　数値を入力し Tab で項目切替、Enter で適用・再計算、Esc で取消"
+            }
+            .into(),
         );
     }
 
@@ -151,6 +157,7 @@ impl Shell {
                 form.replace = true;
             }
             Change::Soil(v) => form.soil = v,
+            Change::Input(text) => form.input(text),
             Change::Period(v) => form.mode = v,
             Change::Cancel => {
                 self.review.conditions = None;
@@ -169,6 +176,10 @@ impl Shell {
                         let dir = self.review.seismic.unwrap_or(SeismicDir::X);
                         let before = if changed { prior } else { None };
                         self.review = Panel::default();
+                        #[cfg(target_arch = "wasm32")]
+                        if self.mobile.active {
+                            self.mobile.show_review();
+                        }
                         s.stage = 2;
                         s.layer = Layer::Building;
                         s.cursor_mm = None;
@@ -186,8 +197,9 @@ impl Shell {
 
 impl Controls<'_, '_> {
     pub(super) fn condition_rows(&self, form: &Form) -> Div {
-        let button =
-            |label: &str, change, on| self.button(label, Action::Review(Cmd::Change(change)), on);
+        let button = |label: &str, change, on| {
+            self.panel_button(label, Action::Review(Cmd::Change(change)), on)
+        };
         let field = |name: &str, value: &str, focus| {
             let active = form.focus == focus;
             let caret = if active && !form.replace { "│" } else { "" };
@@ -199,7 +211,9 @@ impl Controls<'_, '_> {
                     .border_color(rgb(self.c.line)),
             )
         };
-        let mut soils = row().h(px(30.)).child("地盤種別");
+        let mut soils = row()
+            .when(!self.compact, |d| d.h(px(30.)))
+            .child("地盤種別");
         for (name, soil) in [
             ("第1種", SoilClass::I),
             ("第2種", SoilClass::II),
@@ -209,30 +223,34 @@ impl Controls<'_, '_> {
         }
         let approx = form.mode == AiMode::Approx;
         let detail = if approx {
-            "地域係数と地盤種別は建設地に合わせてください。通常の地震力で C₀ が 0.2 未満の場合は未算定です。"
+            "地域係数と地盤種別は建設地に合わせてください。通常の地震力で C0 が 0.2 未満の場合は未算定です。"
         } else {
             "固有値周期による標準 EX・EY は未対応です。適用すると地震力は未算定になります。"
         };
         let mut area = div()
             .text_size(px(12.))
+            .when(!self.compact, |d| {
+                d.child(
+                    row()
+                        .h(px(30.))
+                        .child(bold("地震力条件　標準 EX・EY 共通"))
+                        .child(spacer())
+                        .child(button("取消", Change::Cancel, false))
+                        .child(button("適用・再計算", Change::Apply, true)),
+                )
+            })
             .child(
                 row()
-                    .h(px(30.))
-                    .child(bold("地震力条件　標準 EX・EY 共通"))
-                    .child(spacer())
-                    .child(button("取消", Change::Cancel, false))
-                    .child(button("適用・再計算", Change::Apply, true)),
-            )
-            .child(
-                row()
-                    .h(px(32.))
+                    .when(!self.compact, |d| d.h(px(32.)))
+                    .when(self.compact, |d| d.flex_wrap().gap(px(6.)))
                     .child(field("地域係数 Z", &form.z, Change::Z))
-                    .child(field("標準せん断力係数 C₀", &form.c0, Change::C0))
+                    .child(field("標準せん断力係数 C0", &form.c0, Change::C0))
                     .child(soils),
             )
             .child(
                 row()
-                    .h(px(30.))
+                    .when(!self.compact, |d| d.h(px(30.)))
+                    .when(self.compact, |d| d.flex_wrap().my(px(6.)))
                     .child("周期 T")
                     .child(button("略算", Change::Period(AiMode::Approx), approx))
                     .child(button(
@@ -243,11 +261,30 @@ impl Controls<'_, '_> {
             )
             .child(
                 div()
-                    .h(px(23.))
+                    .when(!self.compact, |d| d.h(px(23.)))
                     .text_color(rgb(if approx { self.c.bar } else { HOT }))
                     .child(detail),
             )
-            .child("数値を選んで入力　Tab で切替　Enter で適用・再計算　Esc で取消");
+            .when(!self.compact, |d| {
+                d.child("数値を選んで入力　Tab で切替　Enter で適用・再計算　Esc で取消")
+            });
+        if self.compact {
+            for keys in [
+                ["7", "8", "9", ""],
+                ["4", "5", "6", "."],
+                ["1", "2", "3", "0"],
+            ] {
+                area = area.child(row().mt(px(5.)).gap(px(5.)).children(keys.map(|key| {
+                    button(
+                        if key.is_empty() { "一字消去" } else { key },
+                        Change::Input(key),
+                        false,
+                    )
+                    .flex_1()
+                    .bg(rgb(self.c.rail))
+                })));
+            }
+        }
         if let Some(error) = &form.error {
             area = area.child(bold(error.clone()).text_color(rgb(HOT)));
         }

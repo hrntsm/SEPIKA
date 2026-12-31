@@ -99,7 +99,7 @@ impl Shell {
             .ok_or_else(|| anyhow!("断面編集を開き直してください"))?;
         if self.editor.draft.ops.is_empty() {
             let d = f.prepare(&self.state, &self.command)?;
-            let message = format!("{}　Enter で確定", d.text);
+            let message = format!("{}　内容を確認して確定してください", d.text);
             self.editor.draft = d;
             self.sheets.clear();
             return Ok(message);
@@ -176,7 +176,7 @@ impl Controls<'_, '_> {
     pub(super) fn section_fields(&self, f: &Form, input: &str) -> Div {
         use FrameSectionUse as U;
         let button = |text: String, p, on| {
-            self.button(text, Action::Build(Command::Library(p)), on)
+            self.panel_button(text, Action::Build(Command::Library(p)), on)
                 .px(px(5.))
                 .min_h(px(26.))
         };
@@ -212,7 +212,11 @@ impl Controls<'_, '_> {
                     } else {
                         "断面登録"
                     }))
-                    .child(button("戻る Esc".into(), Pick::Back, false)),
+                    .child(button(
+                        if self.compact { "戻る" } else { "戻る Esc" }.into(),
+                        Pick::Back,
+                        false,
+                    )),
             );
         if let Some(sec) = old {
             panel = panel.child(bold(format!("{}　{}", f.usage.label(), sec.display_name())));
@@ -370,6 +374,16 @@ impl Controls<'_, '_> {
             panel = panel.child(figure(&sh, self.c));
         }
         if let Some(sec) = &f.preview {
+            if self.compact {
+                panel = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .child(bold("断面の変更案"));
+                if let Some(shape) = &sec.shape {
+                    panel = panel.child(figure(shape, self.c));
+                }
+            }
             panel = panel.child(bold(self.editor.draft.text.clone()));
             if let Some(before) = old {
                 panel = panel.child(bold("変更前")).child(properties(before));
@@ -421,11 +435,19 @@ impl Controls<'_, '_> {
             }
         }
         panel = panel.child(
-            self.button(
+            self.panel_button(
                 if f.preview.is_some() {
-                    "確定　Enter"
+                    if self.compact {
+                        "確定"
+                    } else {
+                        "確定　Enter"
+                    }
                 } else {
-                    "内容を確認　Enter"
+                    if self.compact {
+                        "内容を確認"
+                    } else {
+                        "内容を確認　Enter"
+                    }
                 },
                 Action::Build(Command::Apply),
                 true,
@@ -433,7 +455,10 @@ impl Controls<'_, '_> {
             .w_full()
             .min_h(px(28.)),
         );
-        if !f.locked_use {
+        if f.preview.is_some() && !self.compact {
+            panel = panel.child(self.button("入力を修正", Action::Build(Command::Revise), false));
+        }
+        if !(f.locked_use || self.compact && f.preview.is_some()) {
             panel = panel
                 .child(bold("登録済み断面を編集（共有先すべて）"))
                 .children(

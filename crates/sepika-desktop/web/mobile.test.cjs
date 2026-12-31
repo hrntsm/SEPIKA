@@ -39,6 +39,112 @@ module.exports = async function mobile(browser, url) {
     });
   const diagram = () =>
     page.screenshot({ clip: { x: 10, y: 120, width: 370, height: 470 }, scale: "css" });
+  async function checkEditors() {
+    const edit = () => tap(276, 25);
+    const preview = () => tap(318, 780);
+    const cancel = () => tap(363, 780);
+    const revise = () => tap(270, 780);
+    const header = () =>
+      page.screenshot({ clip: { x: 10, y: 100, width: 370, height: 70 }, scale: "css" });
+    await edit();
+    await tap(48, 508); // 選択した G1 の断面詳細
+    const original = await diagram();
+    await tap(185, 780);
+    await tap(109, 656);
+    await tap(109, 656);
+    await tap(260, 706);
+    await tap(185, 780);
+    const deeper = await diagram();
+    assert(!original.equals(deeper), "数字キーで梁せいを変更できません");
+    await preview();
+    assert(!deeper.equals(await diagram()), "断面の変更案を表示できません");
+    await revise();
+    assert(deeper.equals(await diagram()), "修正に戻ると断面の入力値が消えました");
+    await cancel();
+    await tap(107, 405); // 材料
+    await tap(181, 397); // SN400
+    const material = await header();
+    await preview();
+    assert(!material.equals(await header()), "断面材料の変更案が表示されません");
+    await revise();
+    assert(material.equals(await header()), "材料の修正で選択した鋼種が変わりました");
+    await cancel();
+    await edit();
+    await tap(164, 405); // 解析条件
+    await tap(96, 405); // i 端ねじりを保持
+    const condition = await header();
+    await preview();
+    assert(!condition.equals(await header()), "解析条件の変更案が表示されません");
+    await revise();
+    assert(condition.equals(await header()), "解析条件の修正に戻れません");
+    await cancel();
+    await edit();
+    await tap(232, 405); // 選択部材の表入力
+    await tap(30, 24);
+    await tap(228, 78); // 部材剛性
+    await cancel();
+    await edit();
+    await tap(307, 405); // 地震力条件
+    const keys = () =>
+      page.screenshot({ clip: { x: 10, y: 285, width: 370, height: 130 }, scale: "css" });
+    const pad = await keys();
+    await tap(337, 394); // Z = 0 は範囲外
+    const invalid = await diagram();
+    await tap(290, 780);
+    assert(!invalid.equals(await diagram()), "地域係数の入力エラーが表示されません");
+    assert(pad.equals(await keys()), "入力エラーで数字キーの位置が変わりました");
+    await tap(92, 780);
+    await tap(43, 780);
+  }
+
+  async function checkGrid() {
+    await tap(276, 25);
+    await tap(232, 405);
+    await tap(30, 24);
+    await tap(228, 78);
+    const table = () =>
+      page.screenshot({ clip: { x: 6, y: 52, width: 378, height: 160 }, scale: "css" });
+    const first = await table();
+    await tap(165, 25); // 図面
+    assert(!first.equals(await table()), "表入力から図面を確認できません");
+    await tap(32, 25);
+    assert(first.equals(await table()), "図面の確認後に表が戻りません");
+    await tap(365, 25); // せん断の列
+    assert(!first.equals(await table()), "表の列を切り替えられません");
+    await tap(320, 25);
+    assert(first.equals(await table()), "曲げの列に戻れません");
+    await tap(195, 145);
+    await tap(78, 24); // 範囲
+    await tap(325, 145);
+    const range = await table();
+    assert(!first.equals(range), "2列目まで選択を延ばせません");
+    await tap(185, 780);
+    await tap(222, 705); // 0 倍は採用不可
+    await tap(185, 780);
+    await tap(318, 780);
+    assert(range.equals(await table()), "剛性倍率 0 が変更案になりました");
+    await tap(270, 780); // 消去
+    await tap(185, 780);
+    await tap(99, 705); // 2 倍
+    await tap(185, 780);
+    await tap(318, 780);
+    const changes = await table();
+    assert(!range.equals(changes), "表の変更前後を確認できません");
+    await tap(270, 780); // 修正
+    assert(range.equals(await table()), "修正時に範囲が変わりました");
+    await tap(318, 780);
+    assert(changes.equals(await table()), "変更案を再確認できません");
+    await tap(318, 780);
+    const edited = await table();
+    assert(!changes.equals(edited) && !first.equals(edited), "表の変更を確定できません");
+    await rotate(1024, 768);
+    await rotate(390, 844);
+    assert(edited.equals(await table()), "回転後に表の値または選択が変わりました");
+    await tap(362, 780);
+    await tap(315, 25);
+    await tap(100, 546); // 一括変更を元に戻す
+    await tap(43, 780);
+  }
   async function checkDrawing(cleared) {
     // 青葉事務所の X2・Y1 から X3・Y2 へ水平ブレース。交点の選択色が入らない中央部で比較する。
     const center = () =>
@@ -112,6 +218,8 @@ module.exports = async function mobile(browser, url) {
     await mark("new");
     assert.match(await page.locator("#status").innerText(), /青葉事務所/);
     const initial = await diagram();
+    await checkEditors();
+    assert(initial.equals(await diagram()), "未確定の詳細編集で図面が変化しました");
     for (let i = 0; i < 2; ++i) {
       await input("touchStart", [[195, 409]]);
       await input("touchEnd", []);
@@ -160,6 +268,8 @@ module.exports = async function mobile(browser, url) {
     const cleared = await diagram();
     assert(!cleared.equals(column), "部材の選択を解除できません");
     await checkDrawing(cleared);
+    await checkGrid();
+    assert(cleared.equals(await diagram()), "表の変更を取り消した後に図面が戻りません");
     await tap(350, 780);
     await tap(27, 482); // 矩形
     await input("touchStart", [[126, 396]]);

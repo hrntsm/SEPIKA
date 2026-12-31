@@ -79,6 +79,7 @@ impl Controls<'_, '_> {
                     .h(px(48.))
                     .child(bold("断面リスト"))
                     .child(spacer())
+                    .child(self.toggle("編集", Toggle::Page(Page::Details), false))
                     .child(self.toggle("部材情報", Toggle::Page(Page::Member), false)),
             )
             .child(

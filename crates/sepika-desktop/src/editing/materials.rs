@@ -98,7 +98,7 @@ impl Form {
         match p {
             Pick::Page(page) => {
                 self.page = page;
-                if page == Page::Library {
+                if page == Page::Library && !cfg!(target_arch = "wasm32") {
                     self.users.clear();
                     self.library_error = match sepika_app::app::App::user_materials() {
                         Ok(v) => {

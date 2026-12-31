@@ -41,6 +41,7 @@ pub(super) enum Command {
     Reselect,
     PickPlane,
     BackPoint,
+    Revise,
     PickFace(&'static str),
     Recall(usize),
     Begin(Tool),
@@ -154,6 +155,28 @@ pub(super) struct Editor {
     fields: Fields,
 }
 impl Editor {
+    pub(super) fn numeric_input(&self) -> bool {
+        use editing::batch::Page;
+        match self.tool {
+            Some(Tool::Resize | Tool::Profile | Tool::Frame(_)) => true,
+            Some(Tool::Sections) => self
+                .library
+                .as_ref()
+                .is_some_and(|form| matches!(form.focus, sections::Field::Value(_))),
+            Some(Tool::Grid) => match self.sheet.page {
+                Page::Nodes
+                | Page::Factors
+                | Page::Ends
+                | Page::Point
+                | Page::Distributed
+                | Page::Nodal => true,
+                Page::Properties => self.sheet.grid.rect().c0 > 0,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn edge_fields(&mut self, form: editing::edge::Form) -> String {
         self.edge_row = form.row;
         self.edge_whole = false;
@@ -1152,6 +1175,10 @@ impl Shell {
             RepairRow(i) => {
                 self.editor.repairs[i].checked = !self.editor.repairs[i].checked;
             }
+            Revise => {
+                self.editor.reset_draft();
+                return Ok("変更案を取り下げました。入力を修正してください".into());
+            }
             BackPoint => {
                 self.editor.back_point();
                 return Ok("直前の指定を戻しました".into());
@@ -1448,7 +1475,15 @@ impl Shell {
             } else {
                 editing::selected(&self.state, t, e.section, e.mode, &self.command)?
             };
-            let msg = format!("{}　確認後に Enter で確定", draft.text);
+            let msg = format!(
+                "{}　{}",
+                draft.text,
+                if self.compact() {
+                    "変更案を確認して確定してください"
+                } else {
+                    "確認後に Enter で確定"
+                }
+            );
             self.editor.draft = draft;
             return Ok(msg);
         }
@@ -1503,6 +1538,8 @@ impl Shell {
             sheet.reset(&self.state, page, filtered);
             sheet.end = end;
             sheet.grid.click(pos, false);
+            #[cfg(target_arch = "wasm32")]
+            self.mobile.follow_column(sheet.grid.anchor.col);
             self.table_scroll
                 .scroll_to_item(sheet.grid.anchor.row, gpui::ScrollStrategy::Center);
         } else if let Tool::Frame(page) = t {
@@ -1946,7 +1983,11 @@ impl Controls<'_, '_> {
                 .child(text.to_owned())
         };
         let mut box_ = at(w - f.inspector, f.top, f.inspector, f.bottom - f.top)
-            .id("build-panel")
+            .id(if self.compact && !e.draft.ops.is_empty() {
+                "build-confirm"
+            } else {
+                "build-panel"
+            })
             .overflow_y_scroll()
             .bg(rgb(WHITE))
             .border_l_1()
@@ -2050,6 +2091,10 @@ impl Controls<'_, '_> {
             }
             Tool::Attachment(_) => {
                 "i2400、j900、1/3、mid（中央）、X2、@補助レベル名、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
+            }
+            Tool::Frame(_) if self.compact => "条件を1項目選び、変更内容を確認して確定します。",
+            Tool::Materials if self.compact => {
+                "物件材料を登録し、断面や標準・階別の材料に指定します。"
             }
             Tool::Frame(_) => "1項目ずつ変更します。Enter で確認し、もう一度 Enter で確定します。",
             Tool::Materials => {
@@ -2802,7 +2847,7 @@ impl Controls<'_, '_> {
                     "端部断面長　ハンチ長　寸法（省略で割当断面）"
                 }))
                 .child(tip(
-                    "各欄をクリックして入力。Tab で次の欄へ。長さは mm・1/6・15% など。比率は全長基準。",
+                    "各欄を選択して入力。長さは mm・1/6・15% など。比率は全長基準。",
                 ))
                 .child(tip(if e.target == 3 {
                     "例　900 600 -75"

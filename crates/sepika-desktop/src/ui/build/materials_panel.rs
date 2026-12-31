@@ -10,7 +10,7 @@ impl Controls<'_, '_> {
         let f = &self.editor.materials;
         let m = self.s.project.model();
         let btn = |label: &str, pick, on| {
-            self.button(label, Action::Build(Command::Materials(pick)), on)
+            self.panel_button(label, Action::Build(Command::Materials(pick)), on)
                 .min_h(px(26.))
                 .px(px(6.))
                 .my(px(2.))
@@ -63,14 +63,16 @@ impl Controls<'_, '_> {
                             ));
                         }
                     }
-                    if !f.users.iter().any(|u| u.name == v.name) {
+                    if !cfg!(target_arch = "wasm32") && !f.users.iter().any(|u| u.name == v.name) {
                         p = p.child(btn("ユーザー標準に保存", P::Save(v.id), false));
                     }
                 }
                 if let Some(error) = &f.library_error {
                     p = p.child(tip(format!("ユーザー標準の読込エラー　{error}")));
                 }
-                p = p.child(bold("ユーザー標準から登録"));
+                if !cfg!(target_arch = "wasm32") {
+                    p = p.child(bold("ユーザー標準から登録"));
+                }
                 let mut users = row().flex_wrap();
                 for (i, v) in f
                     .users

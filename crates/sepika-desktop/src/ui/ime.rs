@@ -144,7 +144,7 @@ impl Shell {
             return;
         }
         let digits;
-        let text = if self.new_dimensions() || self.editor.tool == Some(Tool::Resize) {
+        let text = if self.new_dimensions() || self.editor.numeric_input() {
             digits = dimension_input(text);
             &digits
         } else {
@@ -187,6 +187,8 @@ fn dimension_input(text: &str) -> String {
             '．' => '.',
             '－' | '−' => '-',
             '＋' => '+',
+            '＝' => '=',
+            '＊' => '*',
             '／' => '/',
             '　' => ' ',
             _ => ch,
@@ -212,6 +214,7 @@ mod tests {
             "6000,5200 /3500/4000.5"
         );
         assert_eq!(dimension_input("－９，＋８,−3 梁Ａ"), "-9,+8,-3 梁Ａ");
+        assert_eq!(dimension_input("＊＝０．９"), "*=0.9");
     }
     #[test]
     fn 日本語の再変換はutf16単位で置換しサロゲートの分断を拒む() {
