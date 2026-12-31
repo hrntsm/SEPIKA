@@ -5,15 +5,111 @@
 //! 物理質量へ置換する `generate_stories_with_synced_self_weight` を使う
 //! （密度から直接算入すると二重計上になる）。
 
-use sepika_core::model::{LoadCfg, MemberLoad, MemberLoadKind, Model, NodalLoad};
+use std::cell::OnceCell;
+use std::collections::HashMap;
+
+use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::ids::SlabId;
+use sepika_core::model::{
+    ElementData, FloorPlateAssignmentRegion, LoadCfg, MemberLoad, MemberLoadKind, Model, NodalLoad,
+    PlateAssignment, ResolvedSlabPlacement, SupportBoundary, SupportMemberId,
+};
 
 use crate::story_gen::{enumerate_self_weight, SelfWeightItem};
 
 mod beam_upstand;
 mod girder_overlap;
+pub(crate) use beam_upstand::indexed_upstand_segments;
 pub use beam_upstand::{all_beam_upstand_segments, beam_upstand_segments, BeamUpstandSegment};
-pub(crate) use girder_overlap::secondary_design_loads;
 pub use girder_overlap::{girder_self_weight_breakdown, GirderSelfWeightBreakdown};
+pub(crate) use girder_overlap::{indexed_girder_weight, secondary_design_loads};
+
+pub(crate) struct BeamWeightIndex<'a> {
+    model: &'a Model,
+    pub(crate) adjacency: NodeAdjacency,
+    contacts: HashMap<SupportMemberId, Vec<(&'a FloorPlateAssignmentRegion, &'a SupportBoundary)>>,
+    placements: HashMap<SlabId, OnceCell<Result<ResolvedSlabPlacement, String>>>,
+    intervals_mm: Vec<OnceCell<Result<[f64; 2], String>>>,
+}
+
+impl<'a> BeamWeightIndex<'a> {
+    pub(crate) fn new(model: &'a Model) -> Self {
+        let mut contacts = HashMap::new();
+        let mut placements = HashMap::new();
+        for region in &model.floor_assignment_regions.regions {
+            if let PlateAssignment::Plate(id) = region.assignment {
+                placements.entry(id).or_default();
+            }
+            for edge in &region.boundary {
+                contacts
+                    .entry(edge.support)
+                    .or_insert_with(Vec::new)
+                    .push((region, edge));
+            }
+        }
+        Self {
+            model,
+            adjacency: NodeAdjacency::self_weight(model),
+            contacts,
+            placements,
+            intervals_mm: vec![OnceCell::new(); model.elements.len()],
+        }
+    }
+
+    fn contacts(
+        &self,
+        member: SupportMemberId,
+    ) -> &[(&FloorPlateAssignmentRegion, &SupportBoundary)] {
+        self.contacts
+            .get(&member)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    // 未使用の床板の入力不備を、先に検査する部材のエラーより先に返さない。
+    fn placement(&self, id: SlabId) -> Result<&ResolvedSlabPlacement, String> {
+        self.placements[&id]
+            .get_or_init(|| self.model.resolved_slab_placement(id))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    pub(crate) fn girder_interval_mm(&self, elem: &ElementData) -> Result<[f64; 2], String> {
+        let resolve = || {
+            sepika_core::face_distance::girder_self_weight_interval_with_adjacency(
+                self.model,
+                elem,
+                &self.adjacency,
+            )
+        };
+        let i = elem.id.index();
+        if self
+            .model
+            .elements
+            .get(i)
+            .is_some_and(|e| std::ptr::eq(e, elem))
+        {
+            self.intervals_mm[i].get_or_init(resolve).clone()
+        } else {
+            resolve()
+        }
+    }
+}
+
+/// 同じモデルの嵩上げ区間と大梁自重内訳をこの順に求める。
+pub fn beam_weight_details(
+    model: &Model,
+) -> Result<(Vec<BeamUpstandSegment>, Vec<GirderSelfWeightBreakdown>), String> {
+    let weights = BeamWeightIndex::new(model);
+    let upstands = beam_upstand::all_indexed_upstands(&weights)?;
+    let girders = model
+        .elements
+        .iter()
+        .filter(|e| !model.uses_damper_total_weight(e))
+        .filter_map(|e| indexed_girder_weight(&weights, e).transpose())
+        .collect::<Result<_, _>>()?;
+    Ok((upstands, girders))
+}
 
 /// 重力方向（全体座標系 −Z）。
 const DIR_DOWN: [f64; 3] = [0.0, 0.0, -1.0];

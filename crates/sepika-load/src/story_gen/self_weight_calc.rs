@@ -4,30 +4,11 @@
 //! - [`enumerate_self_weight`] — モデル全要素の自重を列挙する
 //! - [`finish_perimeter`] — 仕上げ周長 φ
 
-use std::collections::HashMap;
-
 use sepika_core::model::{GirderProfileSpan, MemberLoadKind};
 use sepika_core::section_shape::SectionShape;
 
 use super::geom::{dist3, is_vertical_pair};
 use super::*;
-
-/// 節点 → その節点に取り付く線材（Beam/Brace、2 節点以上）の `model.elements`
-/// 添字一覧。`has_column_below`/`max_depth`（柱脚に接続する部材の探索）を
-/// O(柱数×要素数) から O(1) 参照へ落とすための事前索引（`enumerate_self_weight`
-/// の主ループ前に 1 回だけ構築する）。
-fn node_adjacency(model: &Model) -> HashMap<NodeId, Vec<usize>> {
-    let mut adj: HashMap<NodeId, Vec<usize>> = HashMap::new();
-    for (idx, e) in model.elements.iter().enumerate() {
-        if (e.kind.is_weight_frame() || matches!(e.kind, ElementKind::Brace)) && e.nodes.len() >= 2
-        {
-            for &n in &e.nodes {
-                adj.entry(n).or_default().push(idx);
-            }
-        }
-    }
-    adj
-}
 
 /// 解析の質量行列が線材へ与える単位長さ当たり質量 [t/mm]。
 /// 質量行列の組み立てと同じ [`Model::analysis_element_mass_properties`] から求める。
@@ -158,7 +139,7 @@ pub(crate) fn enumerate_self_weight(
             });
         }
     }
-    let node_adj = node_adjacency(model);
+    let weights = crate::self_weight::BeamWeightIndex::new(model);
     let story_spans = model.story_spans();
     for (elem_idx, elem) in model.elements.iter().enumerate() {
         if let Some(damper) = load_cfg.dampers.iter().find(|d| d.elem == elem.id) {
@@ -179,7 +160,7 @@ pub(crate) fn enumerate_self_weight(
                 .map_err(|e| e.to_string())?;
         }
         let coating_per_length = crate::fireproof::primary_line_weight(model, elem)?;
-        let girder_weight = crate::self_weight::girder_self_weight_breakdown(model, elem)?;
+        let girder_weight = crate::self_weight::indexed_girder_weight(&weights, elem)?;
 
         let (Some(sec), Some(mat)) = (model.element_section(elem), model.element_material(elem))
         else {
@@ -217,8 +198,7 @@ pub(crate) fn enumerate_self_weight(
                     && mat.category == sepika_core::model::MaterialCategory::Concrete
                     && sec.frame_use == Some(sepika_core::model::FrameSectionUse::Girder)
                 {
-                    let [a, b] =
-                        sepika_core::face_distance::girder_self_weight_interval(model, elem)?;
+                    let [a, b] = weights.girder_interval_mm(elem)?;
                     b - a
                 } else {
                     len
@@ -248,10 +228,7 @@ pub(crate) fn enumerate_self_weight(
                     let bottom_local = if ci[2] <= cj[2] { 0 } else { 1 };
                     let bottom_id = elem.nodes[bottom_local];
                     let bottom_z = model.nodes[bottom_id.index()].coord[2];
-                    let adj_at_bottom = node_adj
-                        .get(&bottom_id)
-                        .map(|v| v.as_slice())
-                        .unwrap_or(&[]);
+                    let adj_at_bottom = weights.adjacency.indices_at(bottom_id);
                     let has_column_below = adj_at_bottom.iter().any(|&idx| {
                         let e2 = &model.elements[idx];
                         e2.id != elem.id
@@ -384,8 +361,8 @@ pub(crate) fn enumerate_self_weight(
                         is_column,
                     });
                 }
-                let segments = crate::self_weight::beam_upstand_segments(
-                    model,
+                let segments = crate::self_weight::indexed_upstand_segments(
+                    &weights,
                     sepika_core::model::SupportMemberId::Primary(elem.id),
                 )?;
                 if !segments.is_empty() {

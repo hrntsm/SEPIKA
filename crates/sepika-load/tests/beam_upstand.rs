@@ -1,5 +1,7 @@
 use sepika_core::{dof::Dof6Mask, ids::*, model::*, section_shape::*};
-use sepika_load::self_weight::{beam_upstand_segments, self_weight_case_content};
+use sepika_load::self_weight::{
+    beam_upstand_segments, beam_weight_details, self_weight_case_content,
+};
 
 fn model() -> Model {
     let shape = SectionShape::RcBeamRect {
@@ -237,12 +239,7 @@ fn assert_dynamic_increment(
     }
 }
 
-#[test]
-fn 実高さと左右材料から独立期待重量を得る() {
-    let mut m = model();
-    assert!((weight(&m) - 2880.).abs() < 1e-7);
-    m.slabs[0].vertical_eccentricity_mm = Some(50.);
-    assert!((weight(&m) - 4320.).abs() < 1e-7);
+fn use_lighter_right_slab(m: &mut Model) {
     let mut material = m.materials[1].clone();
     material.id = MaterialId(2);
     material.density = 18e-6 / sepika_core::units::GRAVITY_MM_S2;
@@ -252,6 +249,15 @@ fn 実高さと左右材料から独立期待重量を得る() {
     section.material = Some(MaterialId(2));
     m.sections.push(section);
     m.slabs[1].plate.section = Some(SectionId(2));
+}
+
+#[test]
+fn 実高さと左右材料から独立期待重量を得る() {
+    let mut m = model();
+    assert!((weight(&m) - 2880.).abs() < 1e-7);
+    m.slabs[0].vertical_eccentricity_mm = Some(50.);
+    assert!((weight(&m) - 4320.).abs() < 1e-7);
+    use_lighter_right_slab(&mut m);
     assert!((weight(&m) - 3960.).abs() < 1e-7);
     m.slabs[1].vertical_eccentricity_mm = Some(-50.);
     assert!((weight(&m) - 2880.).abs() < 1e-7);
@@ -262,6 +268,43 @@ fn 実高さと左右材料から独立期待重量を得る() {
         beam_upstand_segments(&m, SupportMemberId::Primary(ElemId(0)))
             .unwrap_err()
             .contains("未設定")
+    );
+}
+
+#[test]
+fn 一括内訳は飛び番の床板も左右別に扱い支持辺順に不備を返す() {
+    let mut m = model();
+    m.slabs[1].id = SlabId(42);
+    m.floor_assignment_regions.regions[1].assignment = PlateAssignment::Plate(SlabId(42));
+    m.slabs[1].vertical_eccentricity_mm = Some(-100.);
+    let (upstands, girders) = beam_weight_details(&m).unwrap();
+    let mut segments = upstands
+        .iter()
+        .filter(|s| s.beam == SupportMemberId::Primary(ElemId(0)));
+    let left = segments.next().unwrap();
+    let right = segments.next().unwrap();
+    assert!(segments.next().is_none());
+    assert_eq!((left.slab, left.side), (SlabId(0), 0));
+    assert!((left.design_weight_n - 1440.).abs() < 1e-7);
+    assert_eq!((right.slab, right.side), (SlabId(42), 1));
+    assert_eq!(right.design_weight_n, 0.);
+    assert_eq!(girders.len(), 7);
+    assert_eq!(girders[0].element, ElemId(0));
+    assert!((girders[0].body_weight_n - 34560.).abs() < 1e-7);
+    assert!((girders[0].slab_overlap_weight_n - 1440.).abs() < 1e-7);
+
+    m.floor_assignment_regions.regions[0].assignment = PlateAssignment::Unset;
+    m.slabs[1].reference_story = None;
+    let error = beam_weight_details(&m).unwrap_err();
+    assert!(
+        error.contains("嵩上げ") && error.contains("未設定"),
+        "{error}"
+    );
+    m.floor_assignment_regions.regions.swap(0, 1);
+    let error = beam_weight_details(&m).unwrap_err();
+    assert!(
+        error.contains("床板 42") && error.contains("基準階"),
+        "{error}"
     );
 }
 
@@ -306,15 +349,7 @@ fn 鋼材床の設計重量と物理質量を独立にdlと層質量へ渡す() 
 fn 右前半床だけの区間分布と反力を保持し控除ゼロの部分床をdlへ渡す() {
     let mut m = model();
     m.slabs[0].vertical_eccentricity_mm = Some(50.);
-    let mut material = m.materials[1].clone();
-    material.id = MaterialId(2);
-    material.density = 18e-6 / sepika_core::units::GRAVITY_MM_S2;
-    m.materials.push(material);
-    let mut section = m.sections[1].clone();
-    section.id = SectionId(2);
-    section.material = Some(MaterialId(2));
-    m.sections.push(section);
-    m.slabs[1].plate.section = Some(SectionId(2));
+    use_lighter_right_slab(&mut m);
     for (id, coord) in [(7, [3000., 0., -500.]), (8, [3000., -2000., -500.])] {
         let mut node = m.nodes[0].clone();
         node.id = NodeId(id);

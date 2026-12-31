@@ -490,6 +490,8 @@ pub fn build_preparation_result(
     }
     let torsion_skipped = build_prep_torsion_skipped(model);
     use sepika_core::model::LoadPurpose;
+    let (beam_upstands, girder_self_weights) =
+        sepika_load::self_weight::beam_weight_details(model)?;
     Ok(PreparationResult {
         slab_loads: model
             .slabs
@@ -509,15 +511,8 @@ pub fn build_preparation_result(
                 }),
             })
             .collect(),
-        beam_upstands: sepika_load::self_weight::all_beam_upstand_segments(model)?,
-        girder_self_weights: model
-            .elements
-            .iter()
-            .filter(|e| !model.uses_damper_total_weight(e))
-            .filter_map(|e| {
-                sepika_load::self_weight::girder_self_weight_breakdown(model, e).transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()?,
+        beam_upstands,
+        girder_self_weights,
         analysis_contract_version: sepika_core::result_contract::ANALYSIS_CONTRACT_VERSION,
         computed_at: crate::record_time(),
         summary: build_prep_summary(model),
