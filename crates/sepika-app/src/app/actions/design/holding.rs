@@ -3446,6 +3446,90 @@ mod tests {
     }
 
     #[test]
+    fn 採用した別解析の増分と終局と保有水平耐力の診断が再保存後も一致する() {
+        use crate::app::diagnostics::{Stage, Status};
+        let mut app = wall_shear_app(500.);
+        app.set_ultimate_use_pushover(true);
+        app.core.analysis_cfg.push_use_max_disp = false;
+        app.core.analysis_cfg.push_use_drift_angle = true;
+        let first_drift_mm =
+            app.displayed_pushover().unwrap().capacity_curve[1].story_drift[0].abs();
+        let qu_denom = 5600. / first_drift_mm;
+        app.core.analysis_cfg.push_drift_denom = qu_denom;
+        app.run_pushover();
+        assert!(app.run_adopted_ultimate_review().is_err());
+        app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)
+            .unwrap();
+        app.core.analysis_cfg.push_drift_denom = 50.;
+        app.run_pushover();
+        app.start_holding_point(EvaluationPurpose::Ds);
+        app.use_holding_ds_resisting_forces(true);
+        app.set_holding_review_conditions(true, true);
+        app.set_holding_maximum_ds_layers(vec![0]);
+        app.core.design_rank_auto = true;
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        app.confirm_test_rc_bonds();
+        let holding = app.run_holding_review();
+        assert!(app.run_adopted_ultimate_review().is_err());
+        app.core.analysis_cfg.push_drift_denom = qu_denom;
+        app.run_adopted_ultimate_review().unwrap();
+        let rows = |app: &App| {
+            let relevant = |r: &crate::app::diagnostics::DiagnosticSection| {
+                matches!(
+                    r.scope,
+                    Some(
+                        DiagnosticScope::Pushover(SeismicDir::X, _)
+                            | DiagnosticScope::Ultimate(..)
+                            | DiagnosticScope::Holding(..)
+                    )
+                )
+            };
+            let current = app
+                .diagnostic_report()
+                .into_iter()
+                .filter(relevant)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                current,
+                app.recorded_diagnostics()
+                    .into_iter()
+                    .filter(relevant)
+                    .collect::<Vec<_>>()
+            );
+            current
+        };
+        let expected = rows(&app);
+        assert_eq!(expected.len(), 4);
+        for row in &expected {
+            assert_eq!(
+                row.status,
+                Status::Current,
+                "{} {:?}",
+                row.label,
+                holding.calculation.as_ref().err()
+            );
+        }
+        assert!(expected[0].label.contains("Ds判定用（第"));
+        assert!(expected[1].label.contains("保有耐力比較用（第1ステップ）"));
+        assert_eq!(expected[2].stage, Stage::Ultimate);
+        assert_eq!(expected[3].stage, Stage::Holding);
+        for name in ["採用点.ovika", "採用点再保存.ovika"] {
+            let path = crate::app::tests::test_tmp().join(name);
+            app.save_project_to(path.clone());
+            app = App::default();
+            app.open_project_from(path);
+            assert_eq!(rows(&app), expected);
+        }
+        app.core.model.nodes[2].coord[2] += 1.;
+        assert!(app.run_adopted_ultimate_review().is_err());
+        assert!(app
+            .diagnostic_report()
+            .iter()
+            .filter(|r| r.stage == Stage::Pushover && r.scope.is_some())
+            .all(|r| r.status == Status::Stale && r.rows.is_empty()));
+    }
+
+    #[test]
     fn 壁破壊より先に達した層間変形角でのquを同じ載荷条件で保持する() {
         let mut app = wall_shear_app(500.);
         app.core.analysis_cfg.push_use_max_disp = false;

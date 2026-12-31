@@ -21,11 +21,16 @@ pub struct CalculationRecords {
     pub(super) damping: Vec<(VibrationCaseId, sepika_core::diagnostic::Diagnostic)>,
     pub(super) drift: Vec<(SeismicDir, String, Vec<DriftRecord>)>,
     pub(super) design: Option<DesignRecord>,
-    pub(super) pushover: Vec<(
-        references::InputReference,
-        AnalysisSettings,
-        DiagnosticSection,
-    )>,
+    pub(super) pushover: Vec<PushoverRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct PushoverRecord {
+    pub input: references::InputReference,
+    pub settings: AnalysisSettings,
+    pub section: DiagnosticSection,
+    #[serde(default)]
+    pub run_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -61,7 +66,7 @@ impl CalculationRecords {
         }
         self.drift
             .retain(|(dir, _, _)| !remove(&ResultInputKey::Static(StaticCaseKey::Seismic(*dir))));
-        self.pushover.retain(|(_,_,s)| !matches!(s.scope, Some(DiagnosticScope::Pushover(dir,_)) if remove(&ResultInputKey::Pushover(dir))));
+        self.pushover.retain(|r| !matches!(r.section.scope, Some(DiagnosticScope::Pushover(dir,_)) if remove(&ResultInputKey::Pushover(dir))));
     }
 }
 
@@ -458,6 +463,15 @@ pub(super) struct HoldingRecord {
     pub details: HoldingDetails,
     pub reason: Option<String>,
     pub notes: Vec<String>,
+}
+
+impl HoldingRecord {
+    pub(super) fn matches_inputs(&self, app: &App, runs: &[String]) -> bool {
+        self.contract == DESIGN_CONTRACT_VERSION
+            && self.input.project == app.input_reference().project
+            && self.settings_id == app.holding_settings_id(self.direction, self.sign)
+            && self.sources == runs
+    }
 }
 
 impl ResultsBundle {

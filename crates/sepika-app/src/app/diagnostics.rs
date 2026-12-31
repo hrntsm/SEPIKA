@@ -145,10 +145,12 @@ pub fn rigid_zone_warning(ratio: f64) -> bool {
     ratio > 0.5
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Review {
     section: DiagnosticSection,
     settings: Vec<u8>,
     generation: u64,
+    source: Option<archive::ReviewSource>,
 }
 
 pub(super) struct Attempt {
@@ -175,7 +177,7 @@ impl Status {
             Self::Current => "実行済み",
             Self::Failed => "今回失敗",
             Self::Previous => "前回結果",
-            Self::Stale => "現在入力に無効",
+            Self::Stale => "現在の入力条件と不一致",
             Self::Excluded => "対象外",
         }
     }
@@ -429,31 +431,38 @@ impl App {
         }
     }
     pub(super) fn record_review(&mut self, section: DiagnosticSection) {
-        let generation = self.input_generation();
-        let settings = self.review_settings(section.scope.as_ref().expect("検定範囲"));
+        self.record_review_from(section, false);
+    }
+
+    pub(super) fn record_review_from(&mut self, mut section: DiagnosticSection, adopted_qu: bool) {
+        let scope = section.scope.as_ref().expect("検定範囲");
+        let source = self.review_source(scope, adopted_qu);
+        if let Some(archive::ReviewSource::Confirmed { step, .. }) = source {
+            if section.status == Status::Current {
+                section.label.push_str(&format!("（第{step}ステップ）"));
+            }
+        }
+        self.store_review(Review {
+            generation: self.input_generation(),
+            settings: self.review_settings(scope),
+            section,
+            source,
+        });
+    }
+
+    fn store_review(&mut self, review: Review) {
         let scoped = &mut self.core.scoped;
         if let Some(saved) = scoped
             .review_diagnostics
             .iter_mut()
-            .find(|r| r.section.scope == section.scope)
+            .find(|r| r.section.scope == review.section.scope)
         {
-            if saved.generation == generation
-                && saved.settings == settings
-                && saved.section == section
-            {
+            if *saved == review {
                 return;
             }
-            *saved = Review {
-                section,
-                generation,
-                settings,
-            };
+            *saved = review;
         } else {
-            scoped.review_diagnostics.push(Review {
-                section,
-                generation,
-                settings,
-            });
+            scoped.review_diagnostics.push(review);
         }
         scoped.diagnostic_revision += 1;
     }
@@ -621,71 +630,97 @@ impl App {
         prep
     }
 
-    fn pushover_sections(&self, b: &ResultsBundle, sections: &mut Vec<DiagnosticSection>) {
-        use DiagnosticScope as Scope;
-        let mut seen_runs = std::collections::HashSet::new();
-        for (ix, dir) in [SeismicDir::X, SeismicDir::Y].into_iter().enumerate() {
-            for run in b
-                .pushover_for_dir(dir)
-                .into_iter()
-                .chain(b.rc_beam_opposite_runs[ix].as_deref())
-            {
-                if let Some(r) = &run.wall_run {
-                    seen_runs.insert(&r.run_id);
-                }
-                let sign = holding_run_sign(run);
-                let scope = Scope::Pushover(dir, sign);
-                let valid = run.wall_run.as_ref().is_some_and(|r| {
-                    r.input_generation.is_some()
-                        && r.input_generation == self.diagnostic_input(&scope)
-                }) && b.analysis_contract_version
-                    == Some(sepika_core::result_contract::ANALYSIS_CONTRACT_VERSION);
-                let mut row = DiagnosticSection::new(
-                    scope,
-                    if valid {
-                        Status::Current
-                    } else {
-                        Status::Stale
-                    },
-                );
-                if valid {
-                    row.pushover(run, &self.core.model);
-                    if let Err(reason) = run.target_qu_evaluation(&self.core.model, dir) {
-                        row.add(Diagnostic::warning("D06051", reason));
-                    }
-                }
-                sections.push(row);
-            }
+    fn pushover_runs(b: &ResultsBundle) -> impl Iterator<Item = (SeismicDir, &PushoverResult)> {
+        let mut seen = std::collections::HashSet::new();
+        [SeismicDir::X, SeismicDir::Y]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(ix, dir)| {
+                b.pushover_for_dir(dir)
+                    .into_iter()
+                    .chain(b.rc_beam_opposite_runs[ix].as_deref())
+                    .map(move |run| (dir, run))
+            })
+            .chain(
+                b.holding_evaluations
+                    .iter()
+                    .map(|h| (h.point.direction, &h.run)),
+            )
+            .filter(move |(_, run)| run.wall_run.as_ref().is_none_or(|r| seen.insert(&r.run_id)))
+    }
+
+    fn pushover_row(&self, dir: SeismicDir, run: &PushoverResult) -> DiagnosticSection {
+        let scope = DiagnosticScope::Pushover(dir, holding_run_sign(run));
+        let mut row = DiagnosticSection::new(scope, Status::Current);
+        row.pushover(run, &self.core.model);
+        if let Err(reason) = run.target_qu_evaluation(&self.core.model, dir) {
+            row.add(Diagnostic::warning("D06051", reason));
         }
-        for held in &b.holding_evaluations {
-            let dir = held.point.direction;
-            let sign = holding_run_sign(&held.run);
-            if held
-                .run
-                .wall_run
-                .as_ref()
-                .is_some_and(|r| !seen_runs.insert(&r.run_id))
-            {
-                continue;
+        row
+    }
+
+    fn pushover_sections(
+        &self,
+        b: &ResultsBundle,
+        sections: &mut Vec<DiagnosticSection>,
+        recorded: bool,
+    ) {
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+        for (dir, run) in Self::pushover_runs(b) {
+            let sign = holding_run_sign(run);
+            let scope = DiagnosticScope::Pushover(dir, sign);
+            let identity = run.wall_run.as_ref();
+            let id = identity.map(|r| &r.run_id);
+            let mut cfg = self.core.analysis_cfg;
+            cfg.push_sign = sign;
+            let mut valid = b.analysis_contract_version
+                == Some(sepika_core::result_contract::ANALYSIS_CONTRACT_VERSION)
+                && identity.is_some_and(|r| r.input_generation.is_some());
+            let mut points = Vec::new();
+            for held in b.holding_evaluations.iter().filter(|h| {
+                h.point.direction == dir
+                    && h.conditions.push_sign == sign
+                    && Some(&h.point.run_id) == id
+                    && h.run
+                        .wall_run
+                        .as_ref()
+                        .is_some_and(|r| r.run_id == h.point.run_id)
+            }) {
+                cfg = held.conditions;
+                valid &= identity.and_then(|r| r.input_generation.as_ref())
+                    == Some(&held.point.input_generation)
+                    && holding_run_sign(&held.run) == sign
+                    && held.conditions.push_dir == dir;
+                let purpose = match held.point.purpose {
+                    EvaluationPurpose::Ds => "Ds判定用",
+                    EvaluationPurpose::HoldingCapacity => "保有耐力比較用",
+                };
+                points.push(format!("{purpose}（第{}ステップ）", held.point.step));
             }
-            let current = self.holding_evaluation_is_current(held);
-            let mut row = DiagnosticSection::new(
-                Scope::Pushover(dir, sign),
-                if current {
-                    Status::Current
-                } else {
-                    Status::Stale
-                },
-            );
-            row.label.push_str(&format!(
-                " 保持した評価点 {:?} step {}",
-                held.point.purpose, held.point.step
-            ));
-            if current {
-                row.pushover(&held.run, &self.core.model);
-                if let Err(reason) = held.run.target_qu_evaluation(&self.core.model, dir) {
-                    row.add(Diagnostic::warning("D06051", reason));
-                }
+            let settings = Self::relevant_settings(&ResultInputKey::Pushover(dir), cfg);
+            if !recorded {
+                valid &= identity.and_then(|r| r.input_generation.as_ref())
+                    == Some(&self.result_input_with_settings(&ResultInputKey::Pushover(dir), cfg));
+            }
+            let mut row = if !valid {
+                DiagnosticSection::new(scope, Status::Stale)
+            } else if recorded {
+                b.calculation_records
+                    .pushover
+                    .iter()
+                    .find(|r| {
+                        r.section.scope.as_ref() == Some(&scope)
+                            && r.run_id.as_ref() == id
+                            && r.input == self.input_reference_with_settings(settings)
+                    })
+                    .map(|r| r.section.clone())
+                    .unwrap_or_else(|| DiagnosticSection::new(scope, Status::Stale))
+            } else {
+                self.pushover_row(dir, run)
+            };
+            if !points.is_empty() {
+                row.label.push('　');
+                row.label.push_str(&points.join("・"));
             }
             sections.push(row);
         }
@@ -951,27 +986,33 @@ impl App {
     }
 
     pub(super) fn record_pushover_diagnostics(&mut self) {
-        let mut rows = Vec::new();
-        self.pushover_sections(self.core.scoped.results.as_ref().unwrap(), &mut rows);
-        let id = self.input_reference();
-        let cfg = self.core.analysis_cfg;
-        self.core
+        let b = self.core.scoped.results.as_ref().unwrap();
+        let dir = self.core.analysis_cfg.push_dir;
+        let run = b.pushover_for_dir(dir).unwrap();
+        let settings =
+            Self::relevant_settings(&ResultInputKey::Pushover(dir), self.core.analysis_cfg);
+        let record = calculation_records::PushoverRecord {
+            input: self.input_reference_with_settings(settings),
+            settings,
+            section: self.pushover_row(dir, run),
+            run_id: run.wall_run.as_ref().map(|r| r.run_id.clone()),
+        };
+        let kept: Vec<_> = Self::pushover_runs(b)
+            .filter_map(|(_, run)| run.wall_run.as_ref().map(|r| r.run_id.clone()))
+            .collect();
+        let records = &mut self
+            .core
             .scoped
             .results
             .as_mut()
             .unwrap()
             .calculation_records
-            .pushover = rows
-            .into_iter()
-            .filter_map(|row| {
-                let Some(DiagnosticScope::Pushover(dir, sign)) = row.scope else {
-                    return None;
-                };
-                let mut settings = Self::relevant_settings(&ResultInputKey::Pushover(dir), cfg);
-                settings.push_sign = sign;
-                Some((id.clone(), settings, row))
-            })
-            .collect();
+            .pushover;
+        records.retain(|r| {
+            r.run_id.as_ref().is_some_and(|id| kept.contains(id))
+                && (r.run_id != record.run_id || r.section.scope != record.section.scope)
+        });
+        records.push(record);
     }
 
     fn collect_diagnostics(&self, recorded: bool) -> Vec<DiagnosticSection> {
@@ -1032,25 +1073,8 @@ impl App {
                     self.require_result_input(ResultInputKey::Modal),
                 ));
             }
+            self.pushover_sections(b, &mut sections, recorded);
             if recorded {
-                for (input, settings, row) in &b.calculation_records.pushover {
-                    let Some(Scope::Pushover(dir, sign)) = row.scope else {
-                        continue;
-                    };
-                    let mut cfg = Self::relevant_settings(
-                        &ResultInputKey::Pushover(dir),
-                        self.core.analysis_cfg,
-                    );
-                    cfg.push_sign = sign;
-                    let mut row = row.clone();
-                    if *input != self.input_reference()
-                        || rmp_serde::to_vec(&cfg).ok() != rmp_serde::to_vec(settings).ok()
-                    {
-                        row.status = Status::Stale;
-                        row.rows.clear();
-                    }
-                    sections.push(row);
-                }
                 if b.has_design_results() {
                     match self.recorded_design(b) {
                         Ok(record) => sections.extend(record.diagnostics.iter().cloned()),
@@ -1060,7 +1084,6 @@ impl App {
                     }
                 }
             } else {
-                self.pushover_sections(b, &mut sections);
                 self.design_sections(b, &mut sections);
             }
             self.dynamic_sections(b, &mut sections, recorded);
