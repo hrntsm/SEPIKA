@@ -478,6 +478,7 @@ mod tests {
             element_beam(6, 6, 7),
             element_beam(7, 7, 4),
         ]);
+        assert_eq!(generate_region_boundaries(&model).len(), 2);
         let slab = push_enclosed(&mut model, &[4, 5, 6, 7], plate(None, vec![]));
         model.unassigned_beams.push(secondary_beam(
             0,
@@ -485,6 +486,7 @@ mod tests {
         ));
 
         let first = rebuild_floor_regions(&mut model);
+        assert_eq!(model.floor_regions.len(), 2);
         assert_eq!((first.regions, first.new_regions), (2, 2));
         assert_eq!((first.slabs_assigned, first.unassigned_beams), (1, 1));
         assert!(model.floor_regions[0].boundary.contains(&NodeId(0)));
