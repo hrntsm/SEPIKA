@@ -40,6 +40,8 @@ pub(super) enum Command {
     ArrayCount(usize, i32),
     Reselect,
     PickPlane,
+    BackPoint,
+    Revise,
     PickFace(&'static str),
     Recall(usize),
     Begin(Tool),
@@ -153,6 +155,28 @@ pub(super) struct Editor {
     fields: Fields,
 }
 impl Editor {
+    pub(super) fn numeric_input(&self) -> bool {
+        use editing::batch::Page;
+        match self.tool {
+            Some(Tool::Resize | Tool::Profile | Tool::Frame(_)) => true,
+            Some(Tool::Sections) => self
+                .library
+                .as_ref()
+                .is_some_and(|form| matches!(form.focus, sections::Field::Value(_))),
+            Some(Tool::Grid) => match self.sheet.page {
+                Page::Nodes
+                | Page::Factors
+                | Page::Ends
+                | Page::Point
+                | Page::Distributed
+                | Page::Nodal => true,
+                Page::Properties => self.sheet.grid.rect().c0 > 0,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn edge_fields(&mut self, form: editing::edge::Form) -> String {
         self.edge_row = form.row;
         self.edge_whole = false;
@@ -604,6 +628,11 @@ impl Shell {
         cx.notify();
     }
     pub(super) fn refresh_after_edit(&mut self, keys: &[String]) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.mobile.dismiss_candidates();
+            self.mobile.invalidate_results();
+        }
         let s = &mut self.state;
         s.set_level(
             s.level
@@ -721,7 +750,7 @@ impl Shell {
                 self.editor.face_side = Some(side);
                 self.editor.hover = None;
                 return Ok(format!(
-                    "作業平面の基準にする線材をクリックしてください（局所 {side} 側）"
+                    "作業平面の基準にする線材を指定してください（局所 {side} 側）"
                 ));
             }
             Proceed => match self.editor.guard.take() {
@@ -981,6 +1010,7 @@ impl Shell {
                 ));
             }
             Begin(t) => {
+                let compact = self.compact();
                 if self.state.layer == Layer::Prepared {
                     self.state.layer = Layer::Input;
                 }
@@ -998,10 +1028,12 @@ impl Shell {
                     target: if s.level == 0 { 1 } else { s.level - 1 },
                     ..Default::default()
                 };
-                if matches!(t, Tool::Wall | Tool::Post) && s.layout != Layout::Triple {
+                if matches!(t, Tool::Wall | Tool::Post) && (s.layout != Layout::Triple || compact) {
                     s.view = View::Elevation
                 }
-                if matches!(t, Tool::Slab | Tool::Beam | Tool::Edge) && s.layout != Layout::Triple {
+                if matches!(t, Tool::Slab | Tool::Beam | Tool::Edge)
+                    && (s.layout != Layout::Triple || compact)
+                {
                     s.view = View::Plan
                 }
                 editor.set_section_for_story(s);
@@ -1142,6 +1174,14 @@ impl Shell {
             }
             RepairRow(i) => {
                 self.editor.repairs[i].checked = !self.editor.repairs[i].checked;
+            }
+            Revise => {
+                self.editor.reset_draft();
+                return Ok("変更案を取り下げました。入力を修正してください".into());
+            }
+            BackPoint => {
+                self.editor.back_point();
+                return Ok("直前の指定を戻しました".into());
             }
             Clear => {
                 self.editor.profile_field = None;
@@ -1305,7 +1345,7 @@ impl Shell {
             }
             ensure!(
                 self.editor.face_side.is_none(),
-                "基準になる線材をクリックしてください"
+                "基準になる線材を指定してください"
             );
             if raw.contains(':')
                 && matches!(t, Tool::Girder | Tool::Brace)
@@ -1435,7 +1475,15 @@ impl Shell {
             } else {
                 editing::selected(&self.state, t, e.section, e.mode, &self.command)?
             };
-            let msg = format!("{}　確認後に Enter で確定", draft.text);
+            let msg = format!(
+                "{}　{}",
+                draft.text,
+                if self.compact() {
+                    "変更案を確認して確定してください"
+                } else {
+                    "確認後に Enter で確定"
+                }
+            );
             self.editor.draft = draft;
             return Ok(msg);
         }
@@ -1490,6 +1538,8 @@ impl Shell {
             sheet.reset(&self.state, page, filtered);
             sheet.end = end;
             sheet.grid.click(pos, false);
+            #[cfg(target_arch = "wasm32")]
+            self.mobile.follow_column(sheet.grid.anchor.col);
             self.table_scroll
                 .scroll_to_item(sheet.grid.anchor.row, gpui::ScrollStrategy::Center);
         } else if let Tool::Frame(page) = t {
@@ -1597,7 +1647,7 @@ impl Shell {
         }
         ensure!(
             e.draft.ops.is_empty(),
-            "Enter で確定するか、入力点を解除してください"
+            "変更案を確定するか、入力点を解除してください"
         );
         let range = editing::arrangement::direction(t, e.mode).is_some();
         let (a, b) = if t == Tool::Column && !range && view == View::Plan {
@@ -1671,7 +1721,7 @@ impl Shell {
         e.first = Some(a);
         e.end = Some(b);
         e.source = Some(view);
-        Ok(format!("{}　Enter で確定", e.draft.text))
+        Ok(self.drawing_preview())
     }
     pub(super) fn draw_click(&mut self, view: View, pos: [f32; 2]) -> Result<String> {
         let sheet = self
@@ -1789,9 +1839,18 @@ impl Shell {
                 self.state.view = view;
                 return self.cad_command(&text);
             }
-            let (snap, _) = sheet.drawing_point(&self.state, pos, self.editor.base_point())?;
+            ensure!(
+                !self.compact() || self.command.is_empty(),
+                "入力欄を送信または消去してください"
+            );
+            let (snap, mode) = sheet.drawing_point(&self.state, pos, self.editor.base_point())?;
             self.state.view = view;
-            return self.draw_point(snap, view, None);
+            let message = self.draw_point(snap, view, None)?;
+            return Ok(if self.compact() {
+                format!("{}　{message}", mode.label())
+            } else {
+                message
+            });
         }
         let floor = matches!(t, Tool::Beam | Tool::Slab);
         ensure!(
@@ -1899,7 +1958,7 @@ impl Shell {
             }
         }
         e.source = Some(view);
-        Ok(format!("{}　Enter で確定", e.draft.text))
+        Ok(self.drawing_preview())
     }
 }
 
@@ -1911,7 +1970,7 @@ impl Controls<'_, '_> {
         let p = &s.project;
         let c = self.c;
         let btn = |label: &str, cmd, on| {
-            self.button(label, Action::Build(cmd), on)
+            self.panel_button(label, Action::Build(cmd), on)
                 .px(px(5.))
                 .min_h(px(27.))
         };
@@ -1924,7 +1983,11 @@ impl Controls<'_, '_> {
                 .child(text.to_owned())
         };
         let mut box_ = at(w - f.inspector, f.top, f.inspector, f.bottom - f.top)
-            .id("build-panel")
+            .id(if self.compact && !e.draft.ops.is_empty() {
+                "build-confirm"
+            } else {
+                "build-panel"
+            })
             .overflow_y_scroll()
             .bg(rgb(WHITE))
             .border_l_1()
@@ -2029,6 +2092,10 @@ impl Controls<'_, '_> {
             Tool::Attachment(_) => {
                 "i2400、j900、1/3、mid（中央）、X2、@補助レベル名、fix（座標保持）のいずれかを入力。解除時は節点を残します。"
             }
+            Tool::Frame(_) if self.compact => "条件を1項目選び、変更内容を確認して確定します。",
+            Tool::Materials if self.compact => {
+                "物件材料を登録し、断面や標準・階別の材料に指定します。"
+            }
             Tool::Frame(_) => "1項目ずつ変更します。Enter で確認し、もう一度 Enter で確定します。",
             Tool::Materials => {
                 "材料を物件に登録し、標準または断面に指定します。Enter で変更内容を確認します。"
@@ -2058,7 +2125,7 @@ impl Controls<'_, '_> {
                 "伏図で配置範囲を選択。配置済みの小梁を選んで開始すると等分規則を編集できます。"
             }
             Tool::Post => "軸組図で上下の支持梁に囲まれた四辺の領域を選択。",
-            Tool::Slab => "伏図で床領域を選択。再クリックで除外。版なしと未設定を区別します。",
+            Tool::Slab => "伏図で床領域を選択。再選択で除外。版なしと未設定を区別します。",
             Tool::Wall => {
                 "軸組図で壁領域を選択。EW は耐震壁、W は雑壁等の想定です。配置後は壁を選択して自重支持・開口・スリットを設定します。"
             }
@@ -2085,9 +2152,10 @@ impl Controls<'_, '_> {
             Tool::Copy => {
                 "「元に揃える」「連動」は解除・削除を含みます。確定前に変更一覧を確認してください。"
             }
-            Tool::Geometry => "移動量は mm。図上で追従点を切替。変更案を確認して Enter で確定。",
+            Tool::Geometry => "移動量は mm。図上で追従点を切替。変更案を確認して確定。",
             Tool::Grid => "セルを選択し、F2 または直接入力。Shift で範囲選択。Enter で確認・確定。",
         };
+        let preview = || tip(&e.draft.text).bg(rgb(PEACH)).text_color(rgb(HOT));
         box_ = box_
             .child(
                 row()
@@ -2095,6 +2163,9 @@ impl Controls<'_, '_> {
                     .child(spacer())
                     .child(btn("終了", Cancel, false)),
             )
+            .when(self.compact && !e.draft.text.is_empty(), |d| {
+                d.child(preview())
+            })
             .child(tip(help));
         let choices = |items: &[&str]| {
             row().my(px(4.)).children(
@@ -2702,7 +2773,7 @@ impl Controls<'_, '_> {
                     box_ = box_.child(tip(&format!(
                         "取得済　{}　仕上げ {} kN/m²　{}　高さ・配筋は複写しません",
                         loads::usage_label(p.usage),
-                        p.finish_intensity() * 1e3,
+                        loads::area_load_label(p.finish_intensity()),
                         editing::floors::distribution(p)
                     )));
                 }
@@ -2776,7 +2847,7 @@ impl Controls<'_, '_> {
                     "端部断面長　ハンチ長　寸法（省略で割当断面）"
                 }))
                 .child(tip(
-                    "各欄をクリックして入力。Tab で次の欄へ。長さは mm・1/6・15% など。比率は全長基準。",
+                    "各欄を選択して入力。長さは mm・1/6・15% など。比率は全長基準。",
                 ))
                 .child(tip(if e.target == 3 {
                     "例　900 600 -75"
@@ -2891,6 +2962,9 @@ impl Controls<'_, '_> {
                 row()
                     .my(px(6.))
                     .child(btn("入力を解除", Clear, false))
+                    .when(e.can_back_point() && !self.compact, |d| {
+                        d.child(btn("1点戻す", BackPoint, false))
+                    })
                     .child(spacer())
                     .when(
                         !matches!(t, Tool::Transform(_)) && (t != Tool::Brace || e.mode == 0),
@@ -2898,11 +2972,15 @@ impl Controls<'_, '_> {
                     ),
             );
         }
-        if !e.draft.text.is_empty() {
-            box_ = box_.child(tip(&e.draft.text).bg(rgb(PEACH)).text_color(rgb(HOT)))
+        if !self.compact && !e.draft.text.is_empty() {
+            box_ = box_.child(preview())
         }
         let caption = if matches!(t, Tool::Transform(_)) && !e.drawing() {
-            "対象を決定　Enter"
+            if self.compact {
+                "対象を決定"
+            } else {
+                "対象を決定　Enter"
+            }
         } else if t == Tool::Repair && e.repairs.is_empty() {
             "候補を検索"
         } else if t == Tool::New && e.mode < 4 {
@@ -2916,7 +2994,12 @@ impl Controls<'_, '_> {
                 "確定　Enter"
             }
         };
-        box_ = box_.child(btn(caption, Apply, true).w_full().h(px(32.)).my(px(5.)));
+        box_ = box_.child(
+            btn(caption, Apply, true)
+                .w_full()
+                .when(!self.compact, |b| b.h(px(32.)))
+                .my(px(5.)),
+        );
         if let Some(u) = e.usage(s)
             && !(matches!(t, Tool::Slab | Tool::Wall) && e.mode != 0)
         {

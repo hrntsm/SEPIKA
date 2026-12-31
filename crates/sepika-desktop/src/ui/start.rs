@@ -248,6 +248,9 @@ impl Shell {
         self.start.scroll.scroll_to_item(0);
     }
 
+    pub(super) fn new_dimensions(&self) -> bool {
+        self.start.visible && matches!(self.start.page, Page::New(_))
+    }
     pub(super) fn start_accepts_text(&self) -> bool {
         self.start.page != Page::Home || !self.start.recent.is_empty()
     }

@@ -92,7 +92,7 @@ pub(super) fn cells<const N: usize>(items: [String; N]) -> Div {
         }))
 }
 
-fn values(data: &PreparedSeismic, i: usize, dir: SeismicDir) -> [String; 11] {
+pub(super) fn values(data: &PreparedSeismic, i: usize, dir: SeismicDir) -> [String; 11] {
     let floor = &data.floors[i];
     let r = &data.table.rows[i];
     let [ci, qi, pi] = forces(data, i);
@@ -130,7 +130,7 @@ pub(in crate::ui) fn report(data: &PreparedSeismic, level: usize, dir: SeismicDi
     text
 }
 
-fn summary(data: &PreparedSeismic) -> String {
+pub(super) fn summary(data: &PreparedSeismic) -> String {
     let t = &data.table;
     let mode = match t.t_mode {
         AiMode::Approx => "略算",
@@ -142,7 +142,7 @@ fn summary(data: &PreparedSeismic) -> String {
         SoilClass::III => "第3種",
     };
     format!(
-        "{mode} T {:.3} s　{soil}地盤 Tc {:.3} s　Rt {:.3}　Z {}　C₀ {}　基部 Q₁ {} kN",
+        "{mode} T {:.3} s　{soil}地盤 Tc {:.3} s　Rt {:.3}　Z {}　C0 {}　基部 Q1 {} kN",
         t.t,
         t.tc,
         t.rt,

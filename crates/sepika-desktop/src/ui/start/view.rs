@@ -131,7 +131,7 @@ impl Shell {
                 .h(px(36.))
                 .px(px(10.))
                 .child(self.command_input(cx))
-                .child(div().truncate().child(
+                .child(div().truncate().text_ellipsis_start().child(
                     if self.command.is_empty() && self.preedit.is_none() {
                         hint.to_string()
                     } else {
@@ -469,7 +469,8 @@ impl Shell {
             "Web版　このブラウザに自動保存"
         };
         div()
-            .size_full()
+            .w_full()
+            .h(px(h))
             .flex()
             .flex_col()
             .track_focus(&self.focus)

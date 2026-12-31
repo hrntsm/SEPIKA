@@ -170,8 +170,9 @@ impl Controls<'_, '_> {
     pub(super) fn calculation_rows(&self, shell: &Shell) -> Div {
         let p = &self.s.project;
         let panel = &shell.calculation;
-        let button =
-            |label: &str, cmd, on| self.button(label.to_owned(), Action::Calculation(cmd), on);
+        let button = |label: &str, cmd, on| {
+            self.panel_button(label.to_owned(), Action::Calculation(cmd), on)
+        };
         let mut top = row().flex_wrap().child(bold("計算実行"));
         for (scope, label) in [
             (Scope::Preparation, "準備計算まで"),
@@ -185,7 +186,7 @@ impl Controls<'_, '_> {
         } else {
             top.child(button("実行", Cmd::Start, true))
                 .child(button("記録から検定比図", Cmd::Recorded, false))
-                .child(self.button("小梁・間柱・床板", Action::Recorded, false))
+                .child(self.panel_button("小梁・間柱・床板", Action::Recorded, false))
         };
         let m = p.model();
         let checks = m.combinations.iter().filter(|c| !c.display_only).count();
@@ -218,7 +219,7 @@ impl Controls<'_, '_> {
             ),
         };
         let condition = format!(
-            "{}　荷重 {}ケース　組合せ {}組（検定対象 {}組）　Z {}　C₀ {}",
+            "{}　荷重 {}ケース　組合せ {}組（検定対象 {}組）　Z {}　C0 {}",
             p.title,
             m.load_cases.len(),
             m.combinations.len(),
@@ -240,7 +241,7 @@ impl Controls<'_, '_> {
                 row()
                     .child(div().truncate().child(condition))
                     .when(!self.compact, |d| {
-                        d.child(self.button(
+                        d.child(self.panel_button(
                             "地震力条件",
                             Action::Review(review::Cmd::Conditions),
                             false,

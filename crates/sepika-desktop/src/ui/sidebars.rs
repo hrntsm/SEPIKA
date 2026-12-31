@@ -193,7 +193,7 @@ impl Controls<'_, '_> {
                 row()
                     .child(bold("部材情報"))
                     .child(spacer())
-                    .child(self.button("閉じる", Action::Inspector, false)),
+                    .child(self.panel_button("閉じる", Action::Inspector, false)),
             );
         if let Some(msg) = &s.project.analysis_stop {
             box_ = box_.child(
@@ -221,7 +221,7 @@ impl Controls<'_, '_> {
                         frame.links.len()
                     )))
                     .child(
-                        self.button(
+                        self.panel_button(
                             "剛床・剛体連結の対応線",
                             Action::Constraints,
                             s.show_constraints,
@@ -229,7 +229,7 @@ impl Controls<'_, '_> {
                         .w_full(),
                     )
                     .child(
-                        self.button(
+                        self.panel_button(
                             format!("支点記号　全体 {} 箇所", frame.supports.len()),
                             Action::Supports,
                             s.show_supports,
@@ -241,13 +241,13 @@ impl Controls<'_, '_> {
             );
         } else if super::floor_checks::is_floor_selection(s) {
             box_ = box_.child(
-                self.button("検定記録", Action::Recorded, false)
+                self.panel_button("検定記録", Action::Recorded, false)
                     .bg(rgb(c.mint))
                     .w_full(),
             );
         } else if s.stage == 4 {
             box_ = box_.child(
-                self.button("部材詳細図", Action::Detail(true), false)
+                self.panel_button("部材詳細図", Action::Detail(true), false)
                     .bg(rgb(c.mint))
                     .w_full(),
             );
@@ -322,7 +322,7 @@ impl Controls<'_, '_> {
                         .into_iter()
                         .enumerate()
                         .map(|(i, t)| {
-                            self.button(t, Action::Tab(i), i == s.tab)
+                            self.panel_button(t, Action::Tab(i), i == s.tab)
                                 .px(px(2.))
                                 .flex_1()
                         }),
@@ -368,7 +368,7 @@ impl Controls<'_, '_> {
             && crate::editing::connections::selected_pair(s).is_ok()
         {
             box_ = box_.child(
-                self.button(
+                self.panel_button(
                     if s.selection.iter().all(|&j| p.members[j].kind == "ブレース") {
                         "X形交差部"
                     } else {
@@ -383,7 +383,7 @@ impl Controls<'_, '_> {
         }
         if m.element.is_some() {
             box_ = box_.child(
-                self.button(
+                self.panel_button(
                     "未接続端を確認",
                     Action::Build(Build::Begin(Tool::Repair)),
                     false,
@@ -425,11 +425,15 @@ impl Controls<'_, '_> {
                     row()
                         .my(px(5.))
                         .child(
-                            self.button("採用条件", Action::Rigidity(None), s.rigidity.is_none())
-                                .flex_1(),
+                            self.panel_button(
+                                "採用条件",
+                                Action::Rigidity(None),
+                                s.rigidity.is_none(),
+                            )
+                            .flex_1(),
                         )
                         .child(
-                            self.button(
+                            self.panel_button(
                                 "部材剛性",
                                 Action::Rigidity(Some(s.rigidity.unwrap_or(0))),
                                 s.rigidity.is_some(),
@@ -446,7 +450,7 @@ impl Controls<'_, '_> {
                     let [u, v] = part.segment.nodes;
                     box_ = box_
                         .child(
-                            self.button(
+                            self.panel_button(
                                 format!("区間 {}　要素 #{}", j + 1, part.id.0),
                                 Action::Part(i, j),
                                 s.segment && s.part == j,
@@ -483,7 +487,7 @@ impl Controls<'_, '_> {
                     if s.segment && s.part != j {
                         continue;
                     }
-                    box_ = box_.child(self.button(
+                    box_ = box_.child(self.panel_button(
                         format!("区間 {} の条件を問い合わせる", j + 1),
                         Action::Contact(contact::Source::Segment(j)),
                         false,
@@ -520,7 +524,7 @@ impl Controls<'_, '_> {
                         RelatedConstraint::Mpc(index) => {
                             let mpc = &frame.mpcs[index];
                             box_.child(
-                                self.button(
+                                self.panel_button(
                                     format!(
                                         "多点拘束 {}　#{} {:?}",
                                         index + 1,
@@ -561,7 +565,7 @@ impl Controls<'_, '_> {
             for (j, part) in segments.iter().enumerate() {
                 let [a, b] = part.range_mm;
                 box_ = box_.child(
-                    self.button(
+                    self.panel_button(
                         format!("区間 {}　{a:.1} ～ {b:.1} mm", j + 1),
                         Action::Part(i, j),
                         s.segment && s.part == j,
@@ -588,7 +592,7 @@ impl Controls<'_, '_> {
         {
             if s.active_plot().is_some() {
                 box_ = box_.child(
-                    self.button("部材詳細図", Action::Detail(true), false)
+                    self.panel_button("部材詳細図", Action::Detail(true), false)
                         .bg(rgb(c.mint))
                         .w_full(),
                 );
@@ -704,7 +708,7 @@ impl Controls<'_, '_> {
                         ..
                     } if host.index() == el || p.model().elements[el].nodes.contains(node) => {
                         box_ = box_.child(
-                            self.button(
+                            self.panel_button(
                                 format!(
                                     "節点 #{}　{}",
                                     node.0,
@@ -721,7 +725,7 @@ impl Controls<'_, '_> {
                         if members.iter().any(|id| id.index() == el) =>
                     {
                         box_ = box_.child(
-                            self.button(
+                            self.panel_button(
                                 format!(
                                     "{}　#{}・#{} を選択",
                                     shape.label(),
@@ -741,7 +745,7 @@ impl Controls<'_, '_> {
                             let a = crate::editing::attributes::Property::PostEnd(k);
                             if let Ok(f) = a.fields(s, 0) {
                                 box_ = box_.child(
-                                    self.button(
+                                    self.panel_button(
                                         format!("{}　{}", a.name(), f.caption),
                                         Action::Build(Build::Begin(Tool::Attribute(a))),
                                         false,
@@ -767,7 +771,7 @@ impl Controls<'_, '_> {
                             continue;
                         }
                         box_ = box_.child(
-                            self.button(
+                            self.panel_button(
                                 format!(
                                     "X形 #{}・#{}　{}　座屈拘束{}",
                                     members[0].0,
@@ -807,7 +811,7 @@ impl Controls<'_, '_> {
                 }
                 .into_iter()
                 .map(|(label, t)| {
-                    self.button(label, Action::Build(Build::Begin(t)), false)
+                    self.panel_button(label, Action::Build(Build::Begin(t)), false)
                         .px(px(2.))
                         .bg(rgb(c.rail))
                         .flex_1()
@@ -822,7 +826,7 @@ impl Controls<'_, '_> {
                 .find(|g| g.slots.contains(&Some(id)))
         {
             box_ = box_.child(
-                self.button(
+                self.panel_button(
                     format!("等分グループ　1/{}　規則変更・解除", group.slots.len() + 1),
                     Action::Build(Build::Begin(Tool::Beam)),
                     false,
@@ -833,7 +837,7 @@ impl Controls<'_, '_> {
         }
         if m.kind == "大梁" {
             box_ = box_.child(
-                self.button(
+                self.panel_button(
                     "片持ちスラブ・バルコニー・出隅",
                     Action::Build(Build::Begin(Tool::Edge)),
                     false,
@@ -851,7 +855,7 @@ impl Controls<'_, '_> {
                 .column_base(e)
                 .map_or("未指定", |a| a.mark.as_str());
             box_ = box_.child(
-                self.button(
+                self.panel_button(
                     format!("柱脚　{name}"),
                     Action::Build(Build::Begin(Tool::ColumnBase)),
                     false,
@@ -864,7 +868,7 @@ impl Controls<'_, '_> {
             && crate::editing::splice::primary(&s.project, m).is_ok()
         {
             box_ = box_.child(
-                self.button(
+                self.panel_button(
                     if s.selection.len() > 1 {
                         "柱の節・継手位置"
                     } else {
@@ -880,7 +884,7 @@ impl Controls<'_, '_> {
         if s.selection.len() == 1 {
             if m.kind == "大梁" {
                 box_ = box_.child(
-                    self.button(
+                    self.panel_button(
                         "端部断面長・ハンチ",
                         Action::Build(Build::Begin(Tool::Profile)),
                         false,
@@ -899,7 +903,7 @@ impl Controls<'_, '_> {
             {
                 box_ = box_
                     .child(
-                        self.button(
+                        self.panel_button(
                             "座屈長さ",
                             Action::Build(Build::Begin(Tool::Attribute(Buckling))),
                             false,
@@ -995,7 +999,7 @@ impl Controls<'_, '_> {
                 }
                 for pair in [[Opening, Bars], [Slit, Cuts], [Weight, Alignment]] {
                     box_ = box_.child(row().my(px(3.)).children(pair.map(|a| {
-                        self.button(
+                        self.panel_button(
                             a.name(),
                             Action::Build(Build::Begin(Tool::Attribute(a))),
                             false,
@@ -1011,7 +1015,7 @@ impl Controls<'_, '_> {
                         .is_some_and(|l| !l.rectangles_mm.is_empty())
                 {
                     box_ = box_.child(row().children([Strip, Rectangles].map(|a| {
-                        self.button(
+                        self.panel_button(
                             a.name(),
                             Action::Build(Build::Begin(Tool::Attribute(a))),
                             false,
@@ -1043,7 +1047,7 @@ impl Controls<'_, '_> {
                             f.labels[f.mode]
                         )));
                         box_ = box_.child(
-                            self.button(
+                            self.panel_button(
                                 "方立壁の層加算",
                                 Action::Build(Build::Begin(Tool::Attribute(Pier))),
                                 false,
@@ -1083,7 +1087,7 @@ impl Controls<'_, '_> {
             }
             if !attrs.is_empty() {
                 box_ = box_.child(row().mb(px(6.)).children(attrs.into_iter().map(|a| {
-                    self.button(
+                    self.panel_button(
                         a.name(),
                         Action::Build(Build::Begin(Tool::Attribute(a))),
                         false,
@@ -1096,7 +1100,7 @@ impl Controls<'_, '_> {
             if let Ok(fields) = ShearArea.fields(s, 0) {
                 box_ = box_
                     .child(
-                        self.button(
+                        self.panel_button(
                             ShearArea.name(),
                             Action::Build(Build::Begin(Tool::Attribute(ShearArea))),
                             false,
@@ -1116,7 +1120,7 @@ impl Controls<'_, '_> {
                         }),
                         |r| {
                             r.child(
-                                self.button(
+                                self.panel_button(
                                     "詳細・規格",
                                     Action::Build(Build::Library(
                                         crate::editing::sections::Pick::Change,
@@ -1130,7 +1134,7 @@ impl Controls<'_, '_> {
                     )
                     .when(crate::editing::dimensions(s).is_ok(), |r| {
                         r.child(
-                            self.button(
+                            self.panel_button(
                                 "寸法変更",
                                 Action::Build(Build::Begin(Tool::Resize)),
                                 false,
@@ -1142,7 +1146,7 @@ impl Controls<'_, '_> {
                     })
                     .when(m.element.is_some() && m.sections[1].is_some(), |d| {
                         d.child(
-                            self.button(
+                            self.panel_button(
                                 "符号を分ける",
                                 Action::Build(Build::Begin(Tool::Duplicate)),
                                 false,
@@ -1207,7 +1211,7 @@ impl Controls<'_, '_> {
             && p.model().is_girder(el.id)
         {
             box_ = box_.child(
-                self.button(
+                self.panel_button(
                     "一本材の指定・分離",
                     Action::Build(Build::Begin(Tool::GirderRun)),
                     false,
@@ -1252,15 +1256,15 @@ impl Controls<'_, '_> {
             box_ = box_.child(div().mt(px(8.)).child("選択中の部材"));
             for &j in s.selection.iter().take(30) {
                 box_ = box_.child(
-                    self.button(s.describe(j), Action::Select(j), j == i)
+                    self.panel_button(s.describe(j), Action::Select(j), j == i)
                         .justify_start(),
                 );
             }
         }
         box_.child(
-            self.button("断面リストを開く", Action::Dock(Dock::Sections), false)
+            self.panel_button("断面リストを開く", Action::Dock(Dock::Sections), false)
                 .mt(px(9.))
-                .h(px(32.))
+                .min_h(px(32.))
                 .bg(rgb(c.mint))
                 .shadow_sm(),
         )

@@ -367,6 +367,7 @@ pub enum End {
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pick {
+    Edit,
     Page(Page),
     End(End),
     Filter,

@@ -1,5 +1,25 @@
 use super::*;
 use gpui::{Bounds, UniformListScrollHandle, WindowBounds, WindowOptions, size, uniform_list};
+
+pub(super) fn section_cells(p: &Project, m: &crate::project::Member) -> [String; 7] {
+    let end = |j| {
+        if m.plate() {
+            "—".into()
+        } else {
+            p.size(m, j)
+        }
+    };
+    [
+        m.key.clone(),
+        p.story(m).into(),
+        p.section(m, 1)
+            .map_or_else(|| "—".to_string(), |sec| sec.display_name()),
+        end(0),
+        p.size(m, 1),
+        end(2),
+        p.material(m).into(),
+    ]
+}
 pub(super) fn contents(
     s: &State,
     dock: Dock,
@@ -84,23 +104,7 @@ pub(super) fn contents(
                                     p.size(m, 1),
                                 ]
                             } else {
-                                let end = |j| {
-                                    if m.plate() {
-                                        "—".into()
-                                    } else {
-                                        p.size(m, j)
-                                    }
-                                };
-                                vec![
-                                    m.key.clone(),
-                                    p.story(m).into(),
-                                    p.section(m, 1)
-                                        .map_or_else(|| "—".to_string(), |sec| sec.display_name()),
-                                    end(0),
-                                    p.size(m, 1),
-                                    end(2),
-                                    p.material(m).into(),
-                                ]
+                                section_cells(p, m).into()
                             };
                             let owner = entity.clone();
                             Some(

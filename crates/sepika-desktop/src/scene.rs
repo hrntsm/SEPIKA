@@ -670,7 +670,7 @@ impl Sheet {
             }
         }
         if let Some((plot, step, values)) = sheet.key.plot {
-            sheet.draw_results(s, &shapes, plot, 2_f64.powi(step.into()) as f32, values);
+            sheet.draw_results(s, &shapes, plot, Plot::scale(step) as f32, values);
         }
         if s.ratios().is_some() {
             sheet.draw_ratios(s, &shapes);

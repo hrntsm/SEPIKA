@@ -140,6 +140,10 @@ pub enum Plot {
 }
 
 impl Plot {
+    pub fn scale(step: i8) -> f64 {
+        2_f64.powi(step.into())
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Force(c) => c.label(),

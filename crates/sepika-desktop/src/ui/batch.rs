@@ -4,7 +4,24 @@ use anyhow::{Result, ensure};
 use gpui::{ClipboardItem, uniform_list};
 use sepika_app::grid::CellRef;
 
+const TOUCH_LABEL_WIDTH_PX: f32 = 135.;
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) fn visible_columns(width_px: f32, total: usize, start: usize) -> std::ops::Range<usize> {
+    let count = (((width_px - TOUCH_LABEL_WIDTH_PX) / 120.) as usize).max(1);
+    let first = (start.min(total.saturating_sub(1)) / count) * count;
+    first..total.min(first + count)
+}
+
 impl Shell {
+    fn edit_grid_cell(&mut self) {
+        self.editor.reset_draft();
+        let f = &mut self.editor.sheet;
+        let cell = f.grid.anchor;
+        self.command = f.value(&self.state.project, cell.row, cell.col);
+        f.editing = true;
+    }
+
     pub(super) fn grid_pick(&mut self, pick: P, cx: &mut Context<Self>) -> Result<String> {
         self.editor.reset_draft();
         self.command.clear();
@@ -15,6 +32,10 @@ impl Shell {
             f.reset(&self.state, f.page, f.filtered);
             return Ok("モデルが変わったため表示を更新しました".into());
         }
+        #[cfg(target_arch = "wasm32")]
+        if self.mobile.active {
+            self.mobile.grid_pick(pick);
+        }
         match pick {
             P::Page(page) => {
                 f.reset(&self.state, page, f.filtered);
@@ -23,6 +44,10 @@ impl Shell {
             P::Filter => {
                 f.reset(&self.state, f.page, !f.filtered);
                 self.table_scroll = Default::default();
+            }
+            P::Edit => {
+                ensure!(!f.rows.is_empty(), "表示行がありません");
+                self.edit_grid_cell();
             }
             P::End(end) => f.end = end,
             P::Cell(row, col, extend) => f.grid.click(CellRef { row, col }, extend),
@@ -107,12 +132,7 @@ impl Shell {
             }
         } else {
             match key {
-                "f2" if !f.rows.is_empty() => {
-                    let cell = f.grid.anchor;
-                    self.command = f.value(&self.state.project, cell.row, cell.col);
-                    self.editor.reset_draft();
-                    self.editor.sheet.editing = true;
-                }
+                "f2" if !f.rows.is_empty() => self.run(Action::Build(Build::Grid(P::Edit)), cx),
                 "escape" if !self.command.is_empty() || self.editor.in_progress() => {
                     self.editor.reset_draft();
                     self.editor.sheet.editing = false;
@@ -123,9 +143,7 @@ impl Shell {
                         && !self.editor.in_progress()
                         && !f.rows.is_empty() =>
                 {
-                    let cell = f.grid.anchor;
-                    self.command = f.value(&self.state.project, cell.row, cell.col);
-                    self.editor.sheet.editing = true;
+                    self.edit_grid_cell();
                 }
                 "tab" if !self.command.is_empty() || self.editor.in_progress() => {
                     self.run(Action::Submit, cx);
@@ -145,6 +163,8 @@ impl Shell {
                     f.grid.active = true;
                     f.grid
                         .move_cursor(dr, dc, key != "tab" && k.modifiers.shift);
+                    #[cfg(target_arch = "wasm32")]
+                    self.mobile.follow_column(f.grid.cursor.col);
                     self.table_scroll
                         .scroll_to_item(f.grid.cursor.row, gpui::ScrollStrategy::Center);
                 }
@@ -255,7 +275,7 @@ impl Controls<'_, '_> {
     pub(super) fn grid_fields(&self) -> Div {
         let f = &self.editor.sheet;
         let btn = |name: &str, pick, on| {
-            self.button(name, Action::Build(Build::Grid(pick)), on)
+            self.panel_button(name, Action::Build(Build::Grid(pick)), on)
                 .my(px(2.))
         };
         let mut p =
@@ -297,7 +317,7 @@ impl Controls<'_, '_> {
             }
             p = p.child(ends);
         }
-        if f.page == Page::Sections {
+        if f.page == Page::Sections && !self.compact {
             p = p
                 .child(
                     row()
@@ -353,10 +373,23 @@ impl Controls<'_, '_> {
         if let Some(i) = f.reference {
             p = p.child(format!("参照元　{}", f.title(&self.s.project, i)));
         }
-        p.child("Ctrl+C / V で TSV。空欄は維持。数値欄の +=、-=、*=、/= は現在値に適用します。")
+        p.child(if self.compact { "セルを選び「範囲」で終点まで選択。列名で列全体、対象名で図面上の部材を選択します。数値欄の +=、-=、*=、/= は現在値に適用します。" } else { "Ctrl+C / V で TSV。空欄は維持。数値欄の +=、-=、*=、/= は現在値に適用します。" })
     }
 
     pub(super) fn input_rows(&self, shell: &Shell, height: f32) -> Div {
+        self.table_rows(shell, height, 0..shell.editor.sheet.grid.cols, false)
+    }
+
+    pub(super) fn table_rows(
+        &self,
+        shell: &Shell,
+        height: f32,
+        columns: std::ops::Range<usize>,
+        extend: bool,
+    ) -> Div {
+        let compact = self.compact;
+        let header_h = if compact { 44. } else { 27. };
+        let label_w = if compact { TOUCH_LABEL_WIDTH_PX } else { 155. };
         let c = self.c;
         let owner = self.cx.entity();
         let sheet = &shell.editor.sheet;
@@ -379,16 +412,29 @@ impl Controls<'_, '_> {
         } else {
             row()
                 .child(
-                    self.button("対象", Action::Build(Build::Grid(P::All)), false)
-                        .w(px(155.)),
+                    self.panel_button(
+                        if compact { "全選択" } else { "対象" },
+                        Action::Build(Build::Grid(P::All)),
+                        false,
+                    )
+                    .w(px(label_w)),
                 )
-                .children(sheet.page.headers().iter().enumerate().map(|(i, n)| {
-                    self.button(*n, Action::Build(Build::Grid(P::Column(i))), false)
-                        .flex_1()
+                .children(columns.clone().map(|i| {
+                    self.panel_button(
+                        sheet.page.headers()[i],
+                        Action::Build(Build::Grid(P::Column(i))),
+                        false,
+                    )
+                    .flex_1()
+                    .min_w(px(0.))
+                    .when(compact, |d| d.px(px(2.)).text_size(px(12.)))
                 }))
         };
-        let mut out = div().child(header.h(px(27.)).bg(rgb(c.rail)));
-        let error = shell.history.first().filter(|v| v.starts_with("Error"));
+        let mut out = div().child(header.h(px(header_h)).bg(rgb(c.rail)));
+        let error = shell
+            .history
+            .first()
+            .filter(|v| !compact && v.starts_with("Error"));
         if let Some(msg) = error {
             out = out.child(div().text_color(rgb(HOT)).child(msg.clone()));
         }
@@ -400,7 +446,7 @@ impl Controls<'_, '_> {
                 range
                     .filter_map(|r| {
                         let mut line = row()
-                            .h(px(26.))
+                            .h(px(if compact { 44. } else { 26. }))
                             .w_full()
                             .border_b_1()
                             .border_color(rgb(c.line));
@@ -443,7 +489,8 @@ impl Controls<'_, '_> {
                         let o = owner.clone();
                         line = line.child(
                             div()
-                                .w(px(155.))
+                                .w(px(label_w))
+                                .when(compact, |d| d.h_full().pt(px(11.)).px(px(5.)))
                                 .truncate()
                                 .cursor_pointer()
                                 .bg(rgb(c.rail))
@@ -461,12 +508,13 @@ impl Controls<'_, '_> {
                                     })
                                 }),
                         );
-                        for col in 0..f.grid.cols {
+                        for col in columns.clone() {
                             let o = owner.clone();
                             line = line.child(
                                 div()
                                     .flex_1()
                                     .h_full()
+                                    .when(compact, |d| d.pt(px(11.)))
                                     .truncate()
                                     .cursor_pointer()
                                     .px(px(6.))
@@ -483,7 +531,7 @@ impl Controls<'_, '_> {
                                                 Action::Build(Build::Grid(P::Cell(
                                                     r,
                                                     col,
-                                                    e.modifiers.shift,
+                                                    extend || e.modifiers.shift,
                                                 ))),
                                                 cx,
                                             )
@@ -495,9 +543,9 @@ impl Controls<'_, '_> {
                     })
                     .collect()
             })
-            .h(px(
-                (height - if error.is_some() { 54. } else { 28. }).max(28.)
-            ))
+            .h(px((height
+                - if error.is_some() { 54. } else { header_h + 1. })
+            .max(28.)))
             .track_scroll(&shell.table_scroll),
         )
     }
@@ -535,6 +583,15 @@ pub(super) fn layout(f: &mut Frame, w: f32, h: f32, table: bool, compare: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn 表示幅が変わっても指定列を含め末尾の空列を作らない() {
+        assert_eq!(visible_columns(390., 7, 0), 0..2);
+        assert_eq!(visible_columns(390., 7, 6), 6..7);
+        assert_eq!(visible_columns(320., 7, 3), 3..4);
+        assert_eq!(visible_columns(1024., 7, 6), 0..7);
+        assert_eq!(visible_columns(390., 2, 6), 0..2);
+        assert_eq!(visible_columns(320., 0, 0), 0..0);
+    }
     #[test]
     fn comparison_and_table_share_minimum_window() {
         let s = State::default();

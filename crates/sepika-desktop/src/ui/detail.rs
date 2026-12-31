@@ -302,19 +302,36 @@ impl Controls<'_, '_> {
         let left = w - f.inspector;
         let width = f.inspector - MARGIN * 2.;
         let height = f.bottom - f.top;
-        let step = ((height - 230.) / 3.).max(if s.show_envelope() { 112. } else { 49. });
+        let (heading_h, buttons_h, above) = if self.compact {
+            (44., 44., 141.)
+        } else {
+            (36., 28., 106.)
+        };
+        let step = ((height - above - 124.) / 3.).max(if s.show_envelope() {
+            112.
+        } else if self.compact {
+            84.
+        } else {
+            49.
+        });
+        #[cfg(target_arch = "wasm32")]
+        let free = self.free_readout;
+        #[cfg(not(target_arch = "wasm32"))]
+        let free = false;
         let mut panel = at(left, f.top, f.inspector, height)
             .id("member-detail")
             .overflow_y_scroll()
             .bg(rgb(WHITE))
             .text_size(px(12.))
             .child(
-                at(0., 0., f.inspector, 36.)
+                at(0., 0., f.inspector, heading_h)
                     .flex()
                     .items_center()
                     .px(px(9.))
                     .bg(rgb(c.mint))
-                    .child(bold("部材詳細図").text_size(px(14.)))
+                    .when(!self.compact, |d| {
+                        d.child(bold("部材詳細図").text_size(px(14.)))
+                    })
                     .child(
                         bold(format!(
                             "　{}  {}　{}",
@@ -325,65 +342,93 @@ impl Controls<'_, '_> {
                         .flex_1()
                         .truncate(),
                     )
-                    .child(self.button("問合せ", Action::Contact(contact::Source::Screen), false))
-                    .child(self.button("部材情報", Action::Detail(false), false))
-                    .child(self.button("閉じる", Action::Inspector, false)),
+                    .child(self.panel_button(
+                        "問合せ",
+                        Action::Contact(contact::Source::Screen),
+                        false,
+                    ))
+                    .child(self.panel_button("部材情報", Action::Detail(false), false))
+                    .child(self.panel_button("閉じる", Action::Inspector, false)),
             )
             .child(
-                at(9., 40., f.inspector - 18., 28.)
+                at(9., heading_h + 4., f.inspector - 18., buttons_h)
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(self.button("Mz・Qy", Action::DetailAxis(false), !s.weak_axis))
-                    .child(self.button("My・Qz", Action::DetailAxis(true), s.weak_axis))
+                    .child(self.panel_button("Mz・Qy", Action::DetailAxis(false), !s.weak_axis))
+                    .child(self.panel_button("My・Qz", Action::DetailAxis(true), s.weak_axis))
                     .child(spacer())
-                    .child(format!("{} 区間　L = {last:.1} mm", rows.len())),
+                    .map(|d| {
+                        #[cfg(target_arch = "wasm32")]
+                        if self.compact {
+                            return d.child(self.panel_button(
+                                "スナップ",
+                                Action::ToggleReadoutSnap,
+                                !free,
+                            ));
+                        }
+                        d.child(format!("{} 区間　L = {last:.1} mm", rows.len()))
+                    }),
             )
             .child(
-                at(9., 73., f.inspector - 18., 29.)
-                    .rounded(px(7.))
-                    .bg(rgb(PEACH))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        self.button(
-                            "◀",
-                            Action::Station(
-                                stops
-                                    .iter()
-                                    .rev()
-                                    .find(|v| v.mm < x_mm)
-                                    .map_or(0., |v| v.mm),
-                            ),
-                            false,
+                at(
+                    9.,
+                    heading_h + buttons_h + 9.,
+                    f.inspector - 18.,
+                    buttons_h + 1.,
+                )
+                .rounded(px(7.))
+                .bg(rgb(PEACH))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    self.panel_button(
+                        "◀",
+                        Action::Station(
+                            stops
+                                .iter()
+                                .rev()
+                                .find(|v| v.mm < x_mm)
+                                .map_or(0., |v| v.mm),
                         ),
-                    )
-                    .child(bold(format!("{label}　i端から {x_mm:.2} mm")).text_color(rgb(HOT)))
-                    .child(self.button(
-                        "▶",
-                        Action::Station(stops.iter().find(|v| v.mm > x_mm).map_or(last, |v| v.mm)),
                         false,
-                    )),
+                    ),
+                )
+                .child(bold(format!("{label}　i端から {x_mm:.2} mm")).text_color(rgb(HOT)))
+                .child(self.panel_button(
+                    "▶",
+                    Action::Station(stops.iter().find(|v| v.mm > x_mm).map_or(last, |v| v.mm)),
+                    false,
+                )),
             );
         let section = match readout(preview, id, x_mm) {
             Ok(result) => result,
             Err(reason) => {
                 return panel
-                    .child(at(10., 110., width, 50.).text_color(rgb(HOT)).child(reason))
+                    .child(
+                        at(10., above + 4., width, 50.)
+                            .text_color(rgb(HOT))
+                            .child(reason),
+                    )
                     .into_any_element();
             }
         };
         let tap_stops = stops.clone();
         let snap_stops = stops.clone();
-        let mut graphs = at(0., 106., f.inspector, step * 3.)
+        let mut graphs = at(0., above, f.inspector, step * 3.)
             .cursor(gpui::CursorStyle::Crosshair)
             .on_mouse_down(
                 MouseButton::Left,
                 self.cx.listener(move |shell, e: &MouseDownEvent, _, cx| {
                     let x = xy(e.position)[0] - left - MARGIN;
                     shell.run(
-                        Action::Station(read_position(&tap_stops, x, width, e.modifiers.alt)),
+                        Action::Station(read_position(
+                            &tap_stops,
+                            x,
+                            width,
+                            free || e.modifiers.alt,
+                        )),
                         cx,
                     );
                 }),
@@ -393,7 +438,7 @@ impl Controls<'_, '_> {
                     return;
                 }
                 let x = xy(e.position)[0] - left - MARGIN;
-                let mm = read_position(&snap_stops, x, width, e.modifiers.alt);
+                let mm = read_position(&snap_stops, x, width, free || e.modifiers.alt);
                 if shell.state.cursor_mm != Some(mm) {
                     shell.state.cursor_mm = Some(mm);
                     cx.notify();
@@ -511,24 +556,32 @@ impl Controls<'_, '_> {
             );
         }
         panel = panel.child(graphs).child(
-            at(10., 106. + step * 3., f.inspector - 20., 24.)
+            at(10., above + step * 3., f.inspector - 20., 24.)
                 .flex()
                 .items_center()
                 .justify_between()
                 .text_color(rgb(c.accent))
                 .child("i端")
-                .child("図上で読取り　Alt でスナップ解除")
+                .child(if self.compact {
+                    "タップで断面力を読取り"
+                } else {
+                    "図上で読取り　Alt でスナップ解除"
+                })
                 .child("j端"),
         );
         panel = panel.child(
-            at(10., 132. + step * 3., f.inspector - 20., 96.).child(project.section_summary(m)),
+            at(10., above + 26. + step * 3., f.inspector - 20., 96.)
+                .when(self.compact, |d| {
+                    d.child(format!("{} 区間　L = {last:.1} mm", rows.len()))
+                })
+                .child(project.section_summary(m)),
         );
         if s.show_envelope()
             && let Ok(ids) = &preview.single.signed_short
         {
             let mut key = at(
                 10.,
-                228. + step * 3.,
+                above + 122. + step * 3.,
                 f.inspector - 20.,
                 ids.len() as f32 * 22.,
             )

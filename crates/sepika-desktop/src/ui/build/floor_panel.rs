@@ -7,7 +7,7 @@ impl Controls<'_, '_> {
         let p = &s.project;
         let c = self.c;
         let btn = |label: &str, cmd, on| {
-            self.button(label, Action::Build(cmd), on)
+            self.panel_button(label, Action::Build(cmd), on)
                 .px(px(5.))
                 .min_h(px(27.))
         };

@@ -129,9 +129,11 @@ impl Controls<'_, '_> {
         index: &Index,
         h: f32,
     ) -> Div {
-        let button = |label, cmd, on| self.button(label, Action::Review(cmd), on);
+        let compact = self.compact;
+        let button = |label, cmd, on| self.panel_button(label, Action::Review(cmd), on);
         let mut top = row()
-            .h(px(30.))
+            .when(compact, |d| d.flex_wrap())
+            .when(!compact, |d| d.h(px(30.)))
             .child(button("診断へ", Cmd::Seismic(None), false))
             .child(button(
                 "階重量・地震力",
@@ -160,7 +162,11 @@ impl Controls<'_, '_> {
         let current = data.floors.get(level);
         let c = self.c;
         let owner = self.cx.entity();
-        let height = px((h - 79.).max(26.));
+        let height = px(if compact {
+            (h - 230.).max(170.)
+        } else {
+            (h - 79.).max(26.)
+        });
         if view == WeightView::Floors {
             let headers = [
                 "階",
@@ -195,26 +201,44 @@ impl Controls<'_, '_> {
                                 numeric(w.mass_t()),
                             ];
                             Some(
-                                cells(values)
-                                    .cursor_pointer()
-                                    .when(s.level == i, |d| d.bg(rgb(c.mint)))
-                                    .hover(move |d| d.bg(rgb(c.mint)))
-                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                if compact {
+                                    let [name, mode, auto, adopted, weight, mass] = values;
+                                    div()
+                                        .w_full()
+                                        .h(px(78.))
+                                        .p(px(6.))
+                                        .border_b_1()
+                                        .border_color(rgb(c.line))
+                                        .child(bold(format!("{name}　{mode}　採用 {adopted} kN")))
+                                        .child(format!("自動地震用重量　{auto} kN"))
+                                        .child(format!("物理質量　{mass} t　相当重量 {weight} kN"))
+                                } else {
+                                    cells(values)
+                                }
+                                .cursor_pointer()
+                                .when(s.level == i, |d| d.bg(rgb(c.mint)))
+                                .hover(move |d| d.bg(rgb(c.mint)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    move |_, _, cx| {
                                         o.update(cx, |sh, cx| {
                                             if let Some(index) = &mut sh.review.weights {
                                                 index.view = WeightView::Floor;
                                             }
                                             sh.view_seismic_floor(i, cx);
                                         });
-                                    }),
+                                    },
+                                ),
                             )
                         })
                         .collect()
                 });
             return area
                 .child(top.child("重量は kN　手＝階重量の直接指定"))
-                .child(div().h(px(22.)).text_color(rgb(c.bar)).child(hint))
-                .child(cells(headers.map(String::from)).bg(rgb(c.rail)))
+                .child(div().min_h(px(22.)).text_color(rgb(c.bar)).child(hint))
+                .when(!compact, |d| {
+                    d.child(cells(headers.map(String::from)).bg(rgb(c.rail)))
+                })
                 .child(list.w_full().h(height));
         }
         let count = if view == WeightView::Floor {
@@ -248,23 +272,25 @@ impl Controls<'_, '_> {
             );
         }
         area.child(top)
-            .child(div().h(px(22.)).text_color(rgb(c.bar)).child(
+            .child(div().min_h(px(22.)).text_color(rgb(c.bar)).child(
                 "→ は荷重の受け先　DL残分は仕上げ・配分差等　部材行を選ぶと図上で選択　重量は kN",
             ))
-            .child(
-                cells(
-                    [
-                        "階",
-                        "内訳",
-                        "対象・受け先",
-                        "自動地震用重量",
-                        "物理質量相当重量",
-                        "物理質量 (t)",
-                    ]
-                    .map(String::from),
+            .when(!compact, |d| {
+                d.child(
+                    cells(
+                        [
+                            "階",
+                            "内訳",
+                            "対象・受け先",
+                            "自動地震用重量",
+                            "物理質量相当重量",
+                            "物理質量 (t)",
+                        ]
+                        .map(String::from),
+                    )
+                    .bg(rgb(c.rail)),
                 )
-                .bg(rgb(c.rail)),
-            )
+            })
             .child(
                 gpui::uniform_list("weight-details", count, move |range, _, cx| {
                     let shell = owner.read(cx);
@@ -290,14 +316,31 @@ impl Controls<'_, '_> {
                             }
                             let o = owner.clone();
                             Some(
-                                cells([
-                                    floor.name.clone(),
-                                    kind,
-                                    name,
-                                    kn(w.design_n),
-                                    kn(w.physical_n),
-                                    numeric(w.mass_t()),
-                                ])
+                                if compact {
+                                    div()
+                                        .w_full()
+                                        .h(px(92.))
+                                        .p(px(5.))
+                                        .border_b_1()
+                                        .border_color(rgb(c.line))
+                                        .child(bold(format!("{}　{kind}", floor.name)).truncate())
+                                        .child(div().truncate().child(name))
+                                        .child(format!("自動地震用重量　{} kN", kn(w.design_n)))
+                                        .child(format!(
+                                            "物理質量　{} t　相当重量 {} kN",
+                                            numeric(w.mass_t()),
+                                            kn(w.physical_n)
+                                        ))
+                                } else {
+                                    cells([
+                                        floor.name.clone(),
+                                        kind,
+                                        name,
+                                        kn(w.design_n),
+                                        kn(w.physical_n),
+                                        numeric(w.mass_t()),
+                                    ])
+                                }
                                 .when_some(member, move |d, k| {
                                     d.cursor_pointer()
                                         .when(

@@ -13,6 +13,7 @@ enum Kind {
     Move,
     End,
     Tap,
+    Aim,
     Hold,
     Pinch,
     Zoom,
@@ -45,14 +46,21 @@ impl Shell {
 
     fn gesture(&mut self, g: Gesture, cx: &mut Context<Self>) {
         use Kind::*;
+        if matches!(g.kind, Cancel | Tap) && self.editor.hover.take().is_some() {
+            self.editor.hover_mode = None;
+            self.dirty = true;
+        }
         if matches!(g.kind, Cancel) {
             self.picking = None;
             cx.notify();
             return;
         }
         if !self.mobile.active
+            || self.review.editing_conditions()
+            || self.loading
             || self.start.visible
             || self.contact.is_some()
+            || self.preedit.is_some()
             || self.editor.guard.is_some()
         {
             return;
@@ -60,6 +68,14 @@ impl Shell {
         let p = g.point;
         if matches!(g.kind, End | Move) {
             if matches!(g.kind, End) {
+                if let Some(pick) = &mut self.picking {
+                    pick.end = p;
+                    if !pick.moved() {
+                        self.picking = None;
+                        cx.notify();
+                        return;
+                    }
+                }
                 self.finish_pick(p, cx);
             } else if let Some(pick) = &mut self.picking {
                 pick.end = p;
@@ -72,6 +88,12 @@ impl Shell {
         };
         let camera = &mut self.state.cameras[view as usize];
         match g.kind {
+            Aim => {
+                if self.editor.drawing() && self.editor.drawing_tool().is_some_and(Tool::line) {
+                    self.drawing_hover(p, cx);
+                }
+                return;
+            }
             Pinch | Zoom => {
                 camera.scale_at(offset(g.anchor, r.center()), g.zoom);
                 camera.drag(view, g.delta, true, false, [0.; 2]);
@@ -84,6 +106,7 @@ impl Shell {
                 let mode = self.mobile.selection.unwrap_or(Selection::Replace);
                 let mut pick = WindowPick::new(view, p, mode);
                 pick.open_member = matches!(g.kind, Hold);
+                pick.touch_point = matches!(g.kind, Tap);
                 if self.begin_pick(pick, cx) && !matches!(g.kind, Begin) {
                     self.finish_pick(p, cx);
                 }

@@ -110,7 +110,7 @@ impl Controls<'_, '_> {
             .gap(px(7.))
             .flex_wrap()
             .child(bold("例題　2階 Y1通り"))
-            .child(self.button(
+            .child(self.panel_button(
                 if self.compact {
                     "G1 を選択"
                 } else {
@@ -121,10 +121,10 @@ impl Controls<'_, '_> {
             ));
         if lesson.before.is_some() {
             line = line
-                .child(self.button("② 2階の断面を変更", Action::Lesson(Step::Change), false))
-                .child(self.button("③ 再検定", Action::Check, true));
+                .child(self.panel_button("② 2階の断面を変更", Action::Lesson(Step::Change), false))
+                .child(self.panel_button("③ 再検定", Action::Check, true));
         } else {
-            line = line.child(self.button("① 一括検定", Action::Check, true));
+            line = line.child(self.panel_button("① 一括検定", Action::Check, true));
         }
         let mut body = div()
             .flex()
@@ -132,7 +132,7 @@ impl Controls<'_, '_> {
             .gap(px(3.))
             .p(px(6.))
             .bg(rgb(self.c.rail))
-            .child(line.child(spacer()).child(self.button(
+            .child(line.child(spacer()).child(self.panel_button(
                 "案内を閉じる",
                 Action::Lesson(Step::Hide),
                 false,

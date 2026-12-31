@@ -21,13 +21,16 @@ const UI_FONT: &str = if cfg!(windows) {
     "BIZ UDPGothic"
 };
 
-fn diagnostic_text(level: DiagSeverity, message: &str) -> String {
-    let label = match level {
+fn severity_label(level: DiagSeverity) -> &'static str {
+    match level {
         DiagSeverity::Info => "Info",
         DiagSeverity::Warning => "Warn",
         DiagSeverity::Error => "Error",
-    };
-    format!("{label}　{message}")
+    }
+}
+
+fn diagnostic_text(level: DiagSeverity, message: &str) -> String {
+    format!("{}　{message}", severity_label(level))
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +112,8 @@ enum Action {
     PlotValues,
     Detail(bool),
     DetailAxis(bool),
+    #[cfg(target_arch = "wasm32")]
+    ToggleReadoutSnap,
     Station(f64),
     Sources,
     Source(Option<usize>),
@@ -160,6 +165,8 @@ struct WindowPick {
     mode: Selection,
     #[cfg(target_arch = "wasm32")]
     open_member: bool,
+    #[cfg(target_arch = "wasm32")]
+    touch_point: bool,
 }
 impl WindowPick {
     fn new(view: View, start: [f32; 2], mode: Selection) -> Self {
@@ -170,6 +177,8 @@ impl WindowPick {
             mode,
             #[cfg(target_arch = "wasm32")]
             open_member: false,
+            #[cfg(target_arch = "wasm32")]
+            touch_point: false,
         }
     }
     fn moved(&self) -> bool {
@@ -338,6 +347,7 @@ impl Shell {
         self.dirty = true;
         #[cfg(target_arch = "wasm32")]
         {
+            self.mobile = Default::default();
             self.waiting = None;
             self.hover_wait = None;
         }
@@ -359,6 +369,8 @@ impl Shell {
         self.changed(cx);
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_arch = "wasm32")]
+        self.mobile.dismiss_candidates();
         if matches!(
             self.editor.tool,
             Some(
@@ -394,6 +406,31 @@ impl Shell {
         self.log(self.state.summary());
         self.dirty = true;
         cx.notify();
+    }
+    fn drawing_hover(&mut self, p: [f32; 2], cx: &mut Context<Self>) {
+        if self.editor.face_side.is_some() {
+            return;
+        }
+        let hit = self
+            .sheets
+            .iter()
+            .find(|sh| sh.rect.contains(p))
+            .and_then(|sh| {
+                if self.editor.tool?.line() {
+                    sh.drawing_point(&self.state, p, self.editor.base_point())
+                        .ok()
+                        .map(|(q, m)| (q, Some(m)))
+                } else {
+                    sh.snap(p).map(|q| (q, None))
+                }
+            });
+        let (snap, mode) = hit.map_or((None, None), |(q, m)| (Some(q), m));
+        if self.editor.hover.map(|a| a.mm) != snap.map(|a| a.mm) || self.editor.hover_mode != mode {
+            self.editor.hover = snap;
+            self.editor.hover_mode = mode;
+            self.dirty = true;
+            cx.notify()
+        }
     }
     fn begin_pick(&mut self, pick: WindowPick, cx: &mut Context<Self>) -> bool {
         if self.loading || self.editor.guard.is_some() || self.editor.tool == Some(Tool::Sections) {
@@ -453,6 +490,19 @@ impl Shell {
         }
         let r = sheet.rect;
         let b = [p[0].clamp(r.x, r.x + r.w), p[1].clamp(r.y, r.y + r.h)];
+        #[cfg(target_arch = "wasm32")]
+        if drag.touch_point && !self.state.through && self.editor.tool.is_none() {
+            let hits = mobile::nearby(sheet, drag.start);
+            if hits.len() > 1 {
+                self.mobile.show_candidates(hits, drag.mode);
+                self.dirty = true;
+                cx.notify();
+                return;
+            }
+            self.state.select(hits, drag.mode);
+            self.after_pick(drag.mode, cx);
+            return;
+        }
         let ids = if drag.moved() {
             sheet.pick(drag.start, Some(b), self.state.through)
         } else {
@@ -472,6 +522,9 @@ impl Shell {
         if drag.open_member {
             self.mobile.member();
         }
+        self.after_pick(mode, cx);
+    }
+    fn after_pick(&mut self, mode: Selection, cx: &mut Context<Self>) {
         if self.state.selection.len() == 1
             && matches!(mode, Selection::Replace | Selection::Segment(_))
             && let Some(i) = self.state.selected
@@ -597,6 +650,13 @@ impl Shell {
         if self.preedit.is_some() {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        if matches!(
+            a,
+            Action::View(_) | Action::Level(_) | Action::Axis(_) | Action::Fit | Action::Solid
+        ) {
+            self.mobile.dismiss_candidates();
+        }
         if self.review.editing_conditions() && self.editor.guard.is_none() {
             let action = match a {
                 Action::Review(review::Cmd::Change(change)) => change,
@@ -618,7 +678,11 @@ impl Shell {
                 Action::Submit
                     | Action::Cancel
                     | Action::Build(
-                        Build::Library(_) | Build::Clear | Build::Cancel | Build::Apply
+                        Build::Library(_)
+                            | Build::Clear
+                            | Build::Revise
+                            | Build::Cancel
+                            | Build::Apply
                     )
             )
         {
@@ -686,10 +750,28 @@ impl Shell {
             self.editor = Editor::default();
             self.command.clear();
         }
+        let compact = self.compact();
         let s = &mut self.state;
         if a != Action::Sources && std::mem::take(&mut s.sources_open) && a == Action::Cancel {
             cx.notify();
             return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.mobile.active
+            && matches!(
+                a,
+                Action::Period(_)
+                    | Action::Check
+                    | Action::Plot(_)
+                    | Action::Stage(_)
+                    | Action::Calculation(_)
+                    | Action::Tool("応力解析")
+            )
+        {
+            self.mobile.invalidate_results();
+            if s.dock == Dock::Review {
+                s.dock = Dock::Command;
+            }
         }
         let msg = match a {
             Action::Contact(source) => {
@@ -746,6 +828,13 @@ impl Shell {
                 "断面リストの表示を変更しました".into()
             }
             Action::Dock(d) => {
+                #[cfg(target_arch = "wasm32")]
+                if self.mobile.active && d == Dock::Sections {
+                    self.mobile.sections();
+                    self.dirty = true;
+                    cx.notify();
+                    return;
+                }
                 s.dock = if s.dock == d && matches!(d, Dock::Help | Dock::Palette) {
                     Dock::Command
                 } else {
@@ -770,6 +859,10 @@ impl Shell {
                 "下部の表示領域を変更しました".into()
             }
             Action::Recorded => {
+                #[cfg(target_arch = "wasm32")]
+                if self.mobile.active {
+                    self.mobile.member();
+                }
                 s.stage = 4;
                 s.inspect = true;
                 s.detail = true;
@@ -855,6 +948,12 @@ impl Shell {
                 }
                 .into()
             }
+            #[cfg(target_arch = "wasm32")]
+            Action::ToggleReadoutSnap => {
+                self.mobile.free_readout = !self.mobile.free_readout;
+                cx.notify();
+                return;
+            }
             Action::DetailAxis(weak) => {
                 use ForceComponent::{My, Mz, Qy, Qz};
                 s.weak_axis = weak;
@@ -876,7 +975,7 @@ impl Shell {
                 } else {
                     (s.plot_step + change).clamp(-3, 3)
                 };
-                format!("図の倍率　自動 × {}", 2_f64.powi(s.plot_step.into()))
+                format!("図の倍率　自動 × {}", Plot::scale(s.plot_step))
             }
             Action::PlotValues => {
                 s.plot_values = !s.plot_values;
@@ -889,7 +988,7 @@ impl Shell {
                     self.editor.transfer.to.remove(&i);
                 }
                 self.editor.set_section_for_story(s);
-                if !s.dual || s.view == View::Elevation {
+                if compact || !s.dual || s.view == View::Elevation {
                     s.view = View::Plan
                 }
                 s.expanded = false;
@@ -988,13 +1087,17 @@ impl Shell {
                     && let Build::Begin(t) = cmd
                 {
                     self.repeat_tool = Some(t);
+                    #[cfg(target_arch = "wasm32")]
+                    if compact {
+                        self.mobile.begin_tool();
+                    }
                 }
                 self.note_build(result, cx);
                 return;
             }
             Action::Axis(i) => {
                 s.set_axis(i);
-                if s.layout != Layout::Triple {
+                if compact || s.layout != Layout::Triple {
                     s.view = View::Elevation
                 }
                 s.expanded = false;
@@ -1564,6 +1667,8 @@ mod table;
 mod viewport;
 struct Controls<'a, 'b> {
     compact: bool,
+    #[cfg(target_arch = "wasm32")]
+    free_readout: bool,
     c: Colors,
     s: &'a State,
     editor: &'a Editor,
@@ -1571,6 +1676,10 @@ struct Controls<'a, 'b> {
 }
 
 impl Controls<'_, '_> {
+    fn panel_button(&self, label: impl Into<String>, a: Action, on: bool) -> Div {
+        self.button(label, a, on)
+            .when(self.compact, |b| b.h(px(40.)))
+    }
     fn button(&self, label: impl Into<String>, a: Action, on: bool) -> Div {
         let c = self.c;
         let warm = matches!(a, Action::Select(_) | Action::Part(..));
@@ -1610,6 +1719,7 @@ impl Render for Shell {
         if w < 1. || h < 1. {
             return div().into_any_element();
         }
+        let visible_h = f32::from(window.fully_visible_bounds().bottom()).clamp(1., h);
         if self.start.visible || self.contact.is_some() {
             #[cfg(target_arch = "wasm32")]
             mobile::clear_bounds();
@@ -1624,9 +1734,9 @@ impl Render for Shell {
                 }
             }
             if let Some(form) = &self.contact {
-                return form.view(self, w, h, cx).into_any_element();
+                return form.view(self, w, visible_h, cx).into_any_element();
             }
-            return self.start_view(w, h, cx).into_any_element();
+            return self.start_view(w, visible_h, cx).into_any_element();
         }
         let mut f = self.state.frame(w, h);
         let comparison = if self.editor.tool == Some(Tool::Copy) {
@@ -1641,7 +1751,7 @@ impl Render for Shell {
         }
         batch::layout(&mut f, w, h, table, comparison.is_some());
         #[cfg(target_arch = "wasm32")]
-        let panel = self.mobile_layout(&mut f, w, h);
+        let panel = self.mobile_layout(&mut f, w, visible_h);
         let c = Colors::new(&self.state);
         if !self.started {
             self.started = true;
@@ -1748,31 +1858,7 @@ impl Render for Shell {
                     return;
                 }
                 if shell.drag.is_none() && shell.editor.drawing() {
-                    if shell.editor.face_side.is_some() {
-                        return;
-                    }
-                    let hit = shell
-                        .sheets
-                        .iter()
-                        .find(|sh| sh.rect.contains(p))
-                        .and_then(|sh| {
-                            if shell.editor.tool?.line() {
-                                sh.drawing_point(&shell.state, p, shell.editor.base_point())
-                                    .ok()
-                                    .map(|(q, m)| (q, Some(m)))
-                            } else {
-                                sh.snap(p).map(|q| (q, None))
-                            }
-                        });
-                    let (snap, mode) = hit.map_or((None, None), |(q, m)| (Some(q), m));
-                    if shell.editor.hover.map(|a| a.mm) != snap.map(|a| a.mm)
-                        || shell.editor.hover_mode != mode
-                    {
-                        shell.editor.hover = snap;
-                        shell.editor.hover_mode = mode;
-                        shell.dirty = true;
-                        cx.notify()
-                    }
+                    shell.drawing_hover(p, cx);
                     return;
                 }
                 if shell.drag.is_none() {
@@ -1843,6 +1929,8 @@ impl Render for Shell {
             );
         let controls = Controls {
             compact: self.compact(),
+            #[cfg(target_arch = "wasm32")]
+            free_readout: self.mobile.active && self.mobile.free_readout,
             c,
             s: &self.state,
             editor: &self.editor,

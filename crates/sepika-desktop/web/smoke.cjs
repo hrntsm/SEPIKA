@@ -71,8 +71,9 @@ async function test(channel) {
     await page.keyboard.press("Enter");
     await frame();
   };
-  const returnToStart = async () => {
-    // 一覧の取得前にも初回用の画面が描画され、検索入力を受け付けない。
+  // 物件ダイアログの close とスタートへの遷移はそれぞれ一覧を取得する。
+  // 前者の遅れて届く完了通知を後者の描画待ちに使わない。
+  const withCatalogRefresh = async (action) => {
     await page.evaluate(() => {
       const refresh = globalThis.refreshStart;
       globalThis.catalogReady = false;
@@ -82,10 +83,11 @@ async function test(channel) {
         globalThis.catalogReady = true;
       };
     });
-    await command("start");
+    await action();
     await page.waitForFunction(() => globalThis.catalogReady);
     await frame();
   };
+  const returnToStart = () => withCatalogRefresh(() => command("start"));
   // GPUI はキャンバス描画のため、同じ画面内の地域係数 Z の表示を比較する。
   const field = () => page.screenshot({ clip: { x: 109, y: 734, width: 42, height: 18 } });
   const download = async () => {
@@ -348,8 +350,10 @@ async function test(channel) {
         else await d.dismiss();
         assert.match(message, /破棄/);
       });
-      await page.locator("#entries").getByRole("button", { name: "開く" }).first().click();
-      await answer;
+      await withCatalogRefresh(async () => {
+        await page.locator("#entries").getByRole("button", { name: "開く" }).first().click();
+        await answer;
+      });
       await mark(discard ? "opened" : "error");
     }
     // 一覧へ戻った Enter が次の画面に伝わらず、新規物件に元の物件を上書きしない。
@@ -362,6 +366,7 @@ async function test(channel) {
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Enter");
+    await frame();
     await page.keyboard.press("Enter");
     await mark("saved");
     assert.match(await page.locator("#status").innerText(), /新規物件/);
