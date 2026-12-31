@@ -432,6 +432,20 @@ pub struct InwardFrameEndForces {
 }
 
 impl LoadedFrameSection {
+    pub(crate) fn strong_bending_profile(&self) -> Option<FrameForceProfile> {
+        // 分布偶力があると Qy だけから Mz の変化を積分できない。
+        if self.map.loads.iter().any(|load| {
+            load.wall_arm_mm != [0.; 3] && wall_couples(load, &self.map.frame)[2].is_some()
+        }) {
+            return None;
+        }
+        let (i, j) = self.map.rigid_lengths_mm();
+        let l = self.length_mm();
+        self.section_force_profile_mm([i, l - j], l)
+            .ok()
+            .map(|(profile, _)| profile)
+    }
+
     pub(crate) fn new(map: FrameDeadLoadMap, node_force_local: [f64; 12]) -> Self {
         Self {
             map,

@@ -19,6 +19,7 @@ use sepika_core::dof::DofMap;
 use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
 use sepika_element::behavior::ElementBehavior;
+use sepika_element::factory::beam_reference;
 use std::collections::HashSet;
 
 /// 終了目標の判定に使う確定ステップの応答。
@@ -56,6 +57,7 @@ pub(super) struct StepRecorder<'a> {
     steel_limit_checks: Vec<SteelLimitRecord>,
     pub(super) zero_axial_shear_beams: HashSet<ElemId>,
     pub(super) beam_faces: Vec<super::rc_beam_faces::BeamFaces>,
+    beam_references: Vec<(usize, beam_reference::Reference)>,
     member_history_steps: Vec<Vec<MemberStepState>>,
     wall_history: Vec<super::wall_response::WallStepResponse>,
     pub(super) run: super::wall_response::WallRunIdentity,
@@ -122,6 +124,19 @@ impl<'a> StepRecorder<'a> {
         physical_loads: super::loads::PhysicalPushoverLoads,
     ) -> Self {
         let run = super::wall_response::WallRunIdentity::new();
+        let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
+        let beam_references = model
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| beam_reference::applies(model, e))
+            .map(|(index, e)| {
+                (
+                    index,
+                    beam_reference::Reference::prepare(model, e, &adjacency),
+                )
+            })
+            .collect();
         Self {
             dir,
             heights,
@@ -138,6 +153,7 @@ impl<'a> StepRecorder<'a> {
             steel_limit_checks: Vec::new(),
             zero_axial_shear_beams: HashSet::new(),
             beam_faces: Vec::new(),
+            beam_references,
             member_history_steps: Vec::new(),
             wall_history: Vec::new(),
             run,
@@ -403,6 +419,11 @@ impl<'a> StepRecorder<'a> {
         );
         for beam in &mut self.beam_faces {
             beam.record(step, &responses, &mut member_step);
+        }
+        for (index, reference) in &self.beam_references {
+            member_step[*index].beam_reference = responses[*index]
+                .as_ref()
+                .and_then(|r| reference.check(&r.section));
         }
         self.member_history_steps.push(member_step);
         self.wall_history

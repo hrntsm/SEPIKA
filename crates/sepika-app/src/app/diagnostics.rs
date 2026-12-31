@@ -286,6 +286,15 @@ impl DiagnosticSection {
                 None,
             );
         }
+        for (diagnostic, steps) in po.beam_reference_diagnostics(model) {
+            self.rows.push(DiagnosticGroup {
+                occurrences: steps.len().max(1),
+                first_step: steps.first().copied(),
+                last_step: steps.last().copied(),
+                steps,
+                ..diagnostic.into()
+            });
+        }
         for d in po.analysis_diagnostics(model) {
             self.add(d);
         }

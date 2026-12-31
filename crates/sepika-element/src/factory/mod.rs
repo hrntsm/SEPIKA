@@ -16,6 +16,7 @@ use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementData, ElementKind, Model, WallSideColumnIndex};
 use std::collections::HashSet;
 
+pub mod beam_reference;
 mod diagnostics;
 mod hinge_view;
 mod input_check;

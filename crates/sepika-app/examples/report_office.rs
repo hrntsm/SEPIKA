@@ -902,3 +902,57 @@ fn 混構造の例題で壁とブレースを配置し両階の小梁荷重を�
         assert!(beam.bolts.as_ref().unwrap().q_n.iter().all(|q| *q > 0.));
     }
 }
+
+#[test]
+fn 青葉の鋼ブレースの伝達力と確定ステップ別の梁の仮定を診断する() {
+    let mut app = App::default();
+    prepare_office(&mut app).unwrap();
+    let prep = app.diagnostic_report();
+    let braces: Vec<_> = prep
+        .iter()
+        .flat_map(|s| &s.rows)
+        .filter(|r| r.diagnostic.code == "D03007")
+        .collect();
+    assert_eq!(braces.len(), 6);
+    for (peak, horizontal, vertical, count) in [
+        ("928.366", "820.562", "434.214", 4),
+        ("1008.816", "869.637", "511.314", 2),
+    ] {
+        let matched = braces
+            .iter()
+            .filter(|r| {
+                [peak, horizontal, vertical]
+                    .iter()
+                    .all(|value| r.diagnostic.contains(*value))
+            })
+            .count();
+        assert_eq!(matched, count, "{braces:?}");
+    }
+    for row in braces {
+        assert_eq!(row.level(), "INFO", "{}", row.diagnostic);
+        assert!(
+            row.diagnostic.contains("最大圧縮耐力")
+                && row.diagnostic.contains("未照査")
+                && row.diagnostic.contains("XYZ")
+        );
+    }
+    app.core.analysis_cfg.push_dir = SeismicDir::X;
+    app.core.analysis_cfg.push_steps = 50;
+    app.core.analysis_cfg.push_use_drift_angle = false;
+    app.core.analysis_cfg.push_use_max_disp = true;
+    app.core.analysis_cfg.push_max_disp = 1.;
+    app.run_pushover();
+    check(&app).unwrap();
+    let report = app.diagnostic_report();
+    let warnings: Vec<_> = report
+        .iter()
+        .flat_map(|s| &s.rows)
+        .filter(|r| r.diagnostic.code == "D03006" && r.level() == "WARN")
+        .collect();
+    assert!(!warnings.is_empty());
+    assert!(warnings.iter().any(|r| r.diagnostic.contains("M/Q")));
+    for r in warnings {
+        assert!(!r.steps.is_empty() && r.steps.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(r.occurrences, r.steps.len());
+    }
+}

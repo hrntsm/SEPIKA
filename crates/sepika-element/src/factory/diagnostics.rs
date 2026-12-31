@@ -1,5 +1,4 @@
 use super::{resolve_wall_concrete_hysteresis, resolve_wall_shear_hysteresis};
-use crate::frame::steel_brace::SteelBrace;
 use crate::wall::misc_wall::{is_rc_wall, wall_is_seismic};
 use sepika_core::diagnostic::{DiagSeverity, Diagnostic};
 use sepika_core::model::{
@@ -10,9 +9,6 @@ use sepika_core::model::{
 pub fn modeling_diagnostics(elem: &ElementData, model: &Model) -> Vec<Diagnostic> {
     let mut rows = vec![];
     match elem.kind {
-        ElementKind::Brace if SteelBrace::applies(elem, model, AnalysisKind::Incremental) => {
-            rows.push(Diagnostic::warning("D03007","圧縮側の安定耐力で頭打ちとするため、座屈前の最大圧縮力と接合部に伝わる力を過小評価するおそれがあります。接合部・周辺部材の最大力と大変形後の劣化・破断を別途確認してください。").member(elem.id).at("増分解析"));
-        }
         ElementKind::Damper
             if matches!(
                 model.damper_props(elem.id).unwrap_or_default().kind,
@@ -72,7 +68,7 @@ pub fn beam_reference_diagnostics(
         sepika_core::model::RcBeamReference::DirectionalHalfSpan { .. }
     );
     let assumption = (!sections.is_empty() && directional).then(|| {
-            Diagnostic::warning("D03006", "各端の半スパンを基準に、曲げ骨格に軸力を加算しません。反曲点位置・軸力・材途中の先行降伏により変形や局所応力を過小評価するおそれがあります。").member(elem.id)
+        Diagnostic::new("D03006", DiagSeverity::Info, "曲げ骨格は軸力なし・各端から可撓長の半分を仮定します。増分解析の各確定ステップで全荷重に対して照査します。時刻歴解析の成立性は別途確認してください。").member(elem.id)
     });
     (assumption, sections)
 }
