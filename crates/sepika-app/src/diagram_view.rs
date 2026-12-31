@@ -138,15 +138,10 @@ impl ForceComponent {
         }
     }
 
-    /// 図として張り出す値の符号（内力値に乗じる）。
-    ///
-    /// 断面力の符号規約は `Qy = dMz/dx`・`Qz = −dMy/dx`（5.2）で、My だけ
-    /// せん断との関係が反転している。応力図は「正のモーメントを引張側へ
-    /// 張り出す」規約のため、My は符号を反転させて張り出すことで、強軸側
-    /// （Mz）を 90° 回した場合と同じ側（引張側）に図が出る。
+    /// 局所軸の正方向を基準とする張り出しの符号。曲げは引張側（正の Mz は −y、正の My は +z）に描く。
     pub fn plot_sign(self) -> f64 {
         match self {
-            ForceComponent::My | ForceComponent::Mz => self.plane().moment_sign(),
+            ForceComponent::My | ForceComponent::Mz => -self.plane().moment_sign(),
             _ => 1.0,
         }
     }
@@ -221,7 +216,11 @@ impl ForceComponent {
     pub fn trace(self, member: &MemberForces, kind: ElementKind, length_mm: f64) -> ForceTrace {
         let interpolated = kind == ElementKind::Beam && matches!(self, Self::My | Self::Mz);
         let samples = if interpolated {
+            // 補間中の勾配をせん断力に合わせるため、引張側への反転は補間後に行う。
             moment_curve_samples(member, self.plane(), length_mm, 8)
+                .into_iter()
+                .map(|(xi, moment_nmm)| (xi, -moment_nmm))
+                .collect()
         } else {
             let mut points: Vec<_> = member
                 .at
@@ -764,18 +763,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 初期パースは鉛直上向きで曲げの張り出しを局所軸に合わせる() {
+    fn 初期パースは鉛直上向きで表示する() {
         let [right, down, _] = orbit_axes(0., 0.);
         assert_eq!(right[2], 0.);
         assert!(down[2] < 0. && right[0] > 0. && right[1] > 0.);
-        assert_eq!(
-            ForceComponent::Mz.screen_normal([1., 0.], [0., 1.]),
-            [0., 1.]
-        );
-        assert_eq!(
-            ForceComponent::My.screen_normal([1., 0.], [0., 1.]),
-            [0., -1.]
-        );
+    }
+
+    #[test]
+    fn 正の曲げは梁と柱の局所軸に対して引張側へ張り出す() {
+        use ForceComponent::*;
+        for axis in [[1., 0.], [-1., 0.]] {
+            assert_eq!(Mz.screen_normal(axis, [0., -1.]), [0., 1.]);
+            assert_eq!(My.screen_normal(axis, [0., 1.]), [0., 1.]);
+        }
+        let column = [0., -1.];
+        assert_eq!(Mz.screen_normal(column, [1., 0.]), [-1., 0.]);
+        assert_eq!(My.screen_normal(column, [-1., 0.]), [-1., 0.]);
+        for component in [N, Qy, Qz, Mx] {
+            assert_eq!(component.screen_normal(column, [1., 0.]), [1., 0.]);
+        }
+    }
+
+    #[test]
+    fn 下向き等分布荷重を受ける両端固定梁は両端で上側に中央で下側に張り出す() {
+        let forces = MemberForces {
+            at: vec![
+                (0., [0., 600., 0., 0., 0., -120_000.]),
+                (1., [0., -600., 0., 0., 0., -120_000.]),
+            ],
+        };
+        let mz = ForceComponent::Mz.trace(&forces, ElementKind::Beam, 1200.);
+        assert_eq!(mz.samples[0], (0., 120_000.));
+        assert_eq!(mz.samples[4], (0.5, -60_000.));
+        assert_eq!(mz.samples[8], (1., 120_000.));
     }
 
     #[test]
@@ -789,11 +809,11 @@ mod tests {
         let my = ForceComponent::My.trace(&forces, ElementKind::Beam, 1500.);
         assert!(my.interpolated);
         assert_eq!(my.samples.len(), 9);
-        assert_eq!(my.samples[4], (0.5, -30.));
+        assert_eq!(my.samples[4], (0.5, 30.));
         assert_eq!(my.peak, 40.);
         let mz = ForceComponent::Mz.trace(&forces, ElementKind::Wall, 1500.);
         assert!(!mz.interpolated);
-        assert_eq!(mz.samples, [(0., 10.), (1., 60.)]);
+        assert_eq!(mz.samples, [(0., -10.), (1., -60.)]);
         assert_eq!(
             force_peaks(&[(ElemId(0), forces)]),
             [0., 0., 0., 0., 40., 60.]
