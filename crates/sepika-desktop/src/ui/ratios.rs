@@ -149,30 +149,49 @@ pub(super) fn report(s: &State, index: usize) -> Option<String> {
     Some(text)
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum RankFilter {
+    #[default]
+    All,
+    Exceeded,
+    Incomplete,
+}
+
 pub(super) struct Ranking {
     pub(super) ids: Vec<usize>,
     pub(super) exceeded: usize,
     pub(super) incomplete: usize,
 }
 
-pub(super) fn exceeded(r: &Reading) -> bool {
+fn exceeded(r: &Reading) -> bool {
     use sepika_app::check_view::RatioBand;
     matches!(r.ratio.map(RatioBand::for_ratio), Some(RatioBand::Exceeded))
 }
 
 impl Ranking {
-    pub(super) fn new(s: &State) -> Self {
-        let mut list = (0..s.project.members.len())
-            .filter_map(|i| Some((i, &s.member_ratios(i)?.peak)))
-            .collect::<Vec<_>>();
-        list.sort_by(|a, b| {
-            b.1.ratio
-                .partial_cmp(&a.1.ratio)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+    pub(super) fn new(s: &State, filter: RankFilter) -> Self {
+        let mut list = Vec::new();
+        let mut over = 0;
+        let mut incomplete = 0;
+        for i in 0..s.project.members.len() {
+            let Some(member) = s.member_ratios(i) else {
+                continue;
+            };
+            let peak = &member.peak;
+            let is_over = exceeded(peak);
+            over += usize::from(is_over);
+            incomplete += usize::from(peak.incomplete);
+            if filter == RankFilter::All
+                || (filter == RankFilter::Exceeded && is_over)
+                || (filter == RankFilter::Incomplete && peak.incomplete)
+            {
+                list.push((i, peak.ratio));
+            }
+        }
+        list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         Self {
-            exceeded: list.iter().filter(|(_, r)| exceeded(r)).count(),
-            incomplete: list.iter().filter(|(_, r)| r.incomplete).count(),
+            exceeded: over,
+            incomplete,
             ids: list.into_iter().map(|(i, _)| i).collect(),
         }
     }
@@ -368,7 +387,7 @@ impl Controls<'_, '_> {
             return panel.child("対象となる荷重組合せがありません");
         }
         let Some(index) = s.selected else {
-            let ranking = Ranking::new(s);
+            let ranking = Ranking::new(s, RankFilter::All);
             panel = panel
                 .child(div().p(px(7.)).bg(rgb(c.rail)).child(ranking.summary()))
                 .child(
@@ -574,15 +593,21 @@ mod tests {
         }));
         s.stage = 4;
         s.short_checks = false;
-        let long = Ranking::new(&s);
+        let long = Ranking::new(&s, RankFilter::All);
         assert_eq!(long.ids, [1, 2, 0]);
         assert_eq!((long.exceeded, long.incomplete), (1, 2));
+        let over = Ranking::new(&s, RankFilter::Exceeded);
+        assert_eq!(over.ids, [1]);
+        assert_eq!((over.exceeded, over.incomplete), (1, 2));
+        assert_eq!(Ranking::new(&s, RankFilter::Incomplete).ids, [1, 0]);
         s.short_checks = true;
-        let short = Ranking::new(&s);
+        let short = Ranking::new(&s, RankFilter::All);
         assert_eq!(short.ids, [0, 2, 1]);
         assert_eq!((short.exceeded, short.incomplete), (2, 0));
+        assert_eq!(Ranking::new(&s, RankFilter::Exceeded).ids, [0, 2]);
+        assert!(Ranking::new(&s, RankFilter::Incomplete).ids.is_empty());
         s.project.ratios = None;
-        assert!(Ranking::new(&s).ids.is_empty());
+        assert!(Ranking::new(&s, RankFilter::All).ids.is_empty());
     }
 
     #[test]

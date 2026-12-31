@@ -57,16 +57,8 @@ impl Controls<'_, '_> {
                             if sh.loading || sh.state.ratios().is_none() {
                                 return;
                             }
-                            let mut rank = ratios::Ranking::new(&sh.state);
-                            rank.ids.retain(|&i| {
-                                sh.state.member_ratios(i).is_some_and(|r| match filter {
-                                    RankFilter::All => true,
-                                    RankFilter::Exceeded => ratios::exceeded(&r.peak),
-                                    RankFilter::Incomplete => r.peak.incomplete,
-                                })
-                            });
                             m.filter = filter;
-                            m.ranking = Some(rank);
+                            m.ranking = Some(ratios::Ranking::new(&sh.state, filter));
                             m.page = Page::Ranking;
                         }
                         Toggle::Messages(level) => m.messages = level,

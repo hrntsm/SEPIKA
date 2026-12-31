@@ -1,3 +1,4 @@
+use super::ratios::RankFilter;
 use super::*;
 use wasm_bindgen::prelude::*;
 
@@ -64,13 +65,7 @@ pub(super) struct Mobile {
     candidates: Vec<usize>,
     candidate_mode: Option<Selection>,
 }
-#[derive(Clone, Copy, Default, PartialEq)]
-enum RankFilter {
-    #[default]
-    All,
-    Exceeded,
-    Incomplete,
-}
+
 pub(super) fn nearby(sheet: &Sheet, [x, y]: [f32; 2]) -> Vec<usize> {
     let r = sheet.rect;
     let radius = 10.;
@@ -174,7 +169,11 @@ impl Shell {
         if !keypad {
             m.keypad = false;
         }
-        m.active = w < 1080. || h < 600. || coarse();
+        let active = w < 1080. || h < 600. || coarse();
+        if m.active && !active {
+            m.invalidate_results();
+        }
+        m.active = active;
         if !m.active {
             if !m.panes.is_empty() {
                 m.panes.clear();

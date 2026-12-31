@@ -975,7 +975,7 @@ impl Shell {
                 } else {
                     (s.plot_step + change).clamp(-3, 3)
                 };
-                format!("図の倍率　自動 × {}", 2_f64.powi(s.plot_step.into()))
+                format!("図の倍率　自動 × {}", Plot::scale(s.plot_step))
             }
             Action::PlotValues => {
                 s.plot_values = !s.plot_values;

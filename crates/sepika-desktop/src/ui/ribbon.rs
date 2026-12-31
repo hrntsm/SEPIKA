@@ -321,7 +321,7 @@ impl Controls<'_, '_> {
                 strip = strip.child(group);
             }
             if s.project.linear.is_some() {
-                let gain = 2_f64.powi(s.plot_step.into());
+                let gain = Plot::scale(s.plot_step);
                 strip = strip
                     .child(
                         row()

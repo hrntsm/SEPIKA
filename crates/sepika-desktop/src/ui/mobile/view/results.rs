@@ -37,7 +37,7 @@ impl Controls<'_, '_> {
             )
             .child(filters)
             .child(div().h(px(24.)).text_size(px(12.)).child(format!(
-                "超過 {} 本　未検定あり {} 本（重複可）",
+                "全体　超過 {} 本　未検定あり {} 本（重複可）",
                 rank.exceeded, rank.incomplete
             )));
         if rank.ids.is_empty() {
@@ -126,7 +126,7 @@ impl Controls<'_, '_> {
         div()
             .child(reactions)
             .when_some(s.active_plot(), |d, plot| {
-                let scale = 2_f64.powi(s.plot_step.into());
+                let scale = Plot::scale(s.plot_step);
                 d.child(bold(format!(
                     "{}　{}（{}）",
                     s.result_label(),
