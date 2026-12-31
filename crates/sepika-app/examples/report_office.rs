@@ -447,7 +447,7 @@ fn report_info(model: &Model) -> ReportInfo {
     let mut info = ReportInfo {
         project: "青葉事務所　電子計算書の閲覧例".into(),
         building: "青葉事務所（架空）".into(),
-        scope: "1階RC造・2階S造の混構造。X・Y両方向のルート3で静的解析・断面検定・増分解析の記録を読むための例。".into(),
+        scope: "1階RC造・2階S造の混構造。X・Y両方向のルート3で静的解析・断面検定・増分解析・終局検定・保有水平耐力の記録を読むための例。".into(),
         outline: [
             ("usage", "1階・2階は事務室。\n2階の前面にテラス、屋上は非歩行用。"),
             (
@@ -469,6 +469,7 @@ fn report_info(model: &Model) -> ReportInfo {
                     "静的解析と断面検定の後、X・Y各方向の正負で同じAi分布の増分解析を行う。\n",
                     "Qu用の層間変形角は1/150、Ds用は1/50を探索上限とする。\n",
                     "壁のせん断終局が先行するときはその確定点を共用する。\n",
+                    "RC部材の終局検定には各方向のQu用の確定総応答を使う。\n",
                     "2FのRC大梁の長期たわみは下のRC柱C1の側面間を内法とする。",
                 ),
             ),
@@ -499,6 +500,7 @@ fn report_info(model: &Model) -> ReportInfo {
                     "閲覧用に設定した架空の建物。\n",
                     "2階の設計用Dsは未指定の柱脚・接合・横補剛・柱耐力低減・脆性破壊等に関する仮定のもとで採用する。\n",
                     "1階はX・Y正負で最大Dsを指定し、RC柱と耐力壁の設計用せん断力の割増しを省略する。\n",
+                    "RC部材の終局検定には付着条件の不足などによる未検定項目がある。第13章で確認する。\n",
                     "崩壊形と建物全体の安全性は別途確認する。\n",
                     "RC造とS造の接合部・鉄骨小梁のRC大梁への定着の詳細設計、敷地条件・外装・設備・基礎の検討は含まない。",
                 ),
@@ -537,9 +539,19 @@ fn check(app: &App) -> Result<(), String> {
 }
 
 fn run_route3(app: &mut App) -> Result<(), String> {
+    app.set_ultimate_use_pushover(true);
     for dir in [SeismicDir::Y, SeismicDir::X] {
         for sign in [PushoverSign::Negative, PushoverSign::Positive] {
             run_direction(app, dir, sign)?;
+        }
+    }
+    app.core.analysis_cfg.push_drift_denom = 150.;
+    for dir in [SeismicDir::Y, SeismicDir::X] {
+        app.set_pushover_view_dir(dir);
+        for sign in [PushoverSign::Negative, PushoverSign::Positive] {
+            app.core.analysis_cfg.push_sign = sign;
+            app.run_adopted_ultimate_review()
+                .map_err(|issue| format!("{dir:?}{} 終局検定　{}", sign.label(), issue.message))?;
         }
     }
     Ok(())
@@ -685,6 +697,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut app = App::default();
     app.open_project_from(project);
     check(&app)?;
+    app.run_diagnostics();
     if app.state().scoped.results.is_none() {
         return Err("例題の解析結果を復元できません".into());
     }

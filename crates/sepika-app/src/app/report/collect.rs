@@ -203,7 +203,9 @@ impl<'a> Report<'a> {
                         s.scope == Some(Scope::Static(case))
                             && matches!(s.status, Status::Previous | Status::Stale | Status::Failed)
                     }) {
-                        return Err("静的解析は前回結果または現在入力に無効です".into());
+                        return Err(
+                            "静的解析は前回の結果、または現在の入力条件と一致しない結果です".into(),
+                        );
                     }
                 }
                 if let ResultInputKey::Combo(combo) = key {
@@ -312,10 +314,7 @@ impl<'a> Report<'a> {
                 let missing = match record {
                     None => Some("判定の実行記録がありません".to_owned()),
                     Some(r)
-                        if r.contract != DESIGN_CONTRACT_VERSION
-                            || r.input.project != self.input.project
-                            || r.settings_id != app.holding_settings_id(direction, sign)
-                            || runs.as_ref() != Ok(&r.sources)
+                        if !runs.as_ref().is_ok_and(|runs| r.matches_inputs(app, runs))
                             || self.diagnostics.iter().any(|s| {
                                 s.scope == Some(Scope::Pushover(direction, sign))
                                     && matches!(s.status, Status::Previous | Status::Failed)

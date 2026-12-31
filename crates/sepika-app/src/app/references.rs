@@ -658,7 +658,7 @@ impl App {
             .unwrap_or_else(|| self.input_reference())
     }
 
-    fn reference_input_identity(&self) -> String {
+    fn reference_input_identity(&self, cfg: AnalysisSettings) -> String {
         let mut input = self.core.model.clone();
         let member_ids: Vec<_> = input
             .elements
@@ -666,7 +666,7 @@ impl App {
             .filter(|element| element.kind != sepika_core::model::ElementKind::PanelZone)
             .map(|element| element.id)
             .collect();
-        input.mass_method = self.core.analysis_cfg.mass_method;
+        input.mass_method = cfg.mass_method;
         // 削除を拒否したモデルも、準備計算で診断する前に元のパネルと参照を含めて識別する必要がある。
         let _ = sepika_element::springs::panel_gen::clear_generated_panels(&mut input);
         input.load_cases.retain(|case| {
@@ -710,7 +710,7 @@ impl App {
                 &model.axes,
                 &model.combinations,
                 member_ids,
-                self.core.analysis_cfg,
+                cfg,
                 &self.core.scoped.references.accepted_time_history,
                 &self.core.scoped.references.accepted_lumped_time_history,
                 definitions,
@@ -721,7 +721,7 @@ impl App {
     }
 
     pub(crate) fn account_preparation_revision(&mut self, before: &InputReference, revision: u64) {
-        if self.reference_input_identity() == before.input {
+        if self.reference_input_identity(self.core.analysis_cfg) == before.input {
             let added = self
                 .core
                 .scoped
@@ -785,11 +785,15 @@ impl App {
     }
 
     pub fn input_reference(&self) -> InputReference {
+        self.input_reference_with_settings(self.core.analysis_cfg)
+    }
+
+    pub(super) fn input_reference_with_settings(&self, cfg: AnalysisSettings) -> InputReference {
         let state = &self.core.scoped.references;
         InputReference {
             project: state.project.clone(),
             generation: self.input_generation(),
-            input: self.reference_input_identity(),
+            input: self.reference_input_identity(cfg),
         }
     }
 

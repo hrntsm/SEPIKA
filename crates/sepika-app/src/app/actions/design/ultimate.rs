@@ -1,6 +1,7 @@
 use super::super::*;
 use sepika_design_jp::ultimate::rc_ultimate_kind;
 use sepika_job::ultimate_demand::{DemandError, UltimateIssue};
+use sepika_solver::nonlinear::pushover::{story_response::EvaluationPurpose, PushoverResult};
 
 impl App {
     /// RC部材の終局検定。必須需要の不足はエラー、内法長さや照査の適用条件の不足は部材別の未検定理由を返す。
@@ -11,7 +12,7 @@ impl App {
             .apply_rigid_zones_for_analysis()
             .map_err(UltimateIssue::from)
             .and_then(|()| self.ultimate_review());
-        self.record_ultimate(&result);
+        self.record_ultimate(&result, false);
         result.map_err(|issue| issue.message)
     }
 
@@ -19,13 +20,53 @@ impl App {
         &mut self,
     ) -> Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, UltimateIssue> {
         let result = self.ultimate_review();
-        self.record_ultimate(&result);
+        self.record_ultimate(&result, false);
         result
+    }
+
+    /// 選択方向・符号の保有耐力比較用に採用した確定総応答で終局検定を記録する。
+    /// 現在の解析条件と一致しない場合は直近の解析や静的応力に切り替えずに失敗する。
+    pub fn run_adopted_ultimate_review(
+        &mut self,
+    ) -> Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, UltimateIssue> {
+        if !self.core.ultimate_use_pushover {
+            return Err("終局検定の応力源に確定総応答を指定してください"
+                .to_owned()
+                .into());
+        }
+        let result = self
+            .ultimate_demand_from_pushover(true)
+            .and_then(|demand| self.check_ultimate_demand(demand));
+        self.record_ultimate(&result, true);
+        result
+    }
+
+    pub(in crate::app) fn adopted_qu(
+        &self,
+        dir: SeismicDir,
+        sign: sepika_solver::nonlinear::pushover::PushoverSign,
+    ) -> Option<&PushoverResult> {
+        let bundle = self.core.scoped.results.as_ref()?;
+        let input = bundle.holding_evaluations.iter().find(|e| {
+            e.point.direction == dir
+                && e.conditions.push_sign == sign
+                && e.point.purpose == EvaluationPurpose::HoldingCapacity
+        })?;
+        (self.holding_evaluation_is_current(input)
+            && input.run.capacity_evaluation.as_ref().is_some_and(|p| {
+                p.run_id == input.point.run_id
+                    && p.step == input.point.step
+                    && p.direction == dir
+                    && p.purpose == input.point.purpose
+                    && p.input_generation == input.point.input_generation
+            }))
+        .then_some(&input.run)
     }
 
     fn record_ultimate(
         &mut self,
         result: &Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, UltimateIssue>,
+        adopted_qu: bool,
     ) {
         use crate::app::diagnostics::{DiagnosticSection, Status};
         let scope = DiagnosticScope::Ultimate(
@@ -51,14 +92,20 @@ impl App {
                 ));
             }
         }
-        self.record_review(row);
+        self.record_review_from(row, adopted_qu);
     }
 
     /// 準備済みモデルに対し、入力と採用済みの応答を変更せずに照査する。
     pub fn ultimate_review(
         &self,
     ) -> Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, UltimateIssue> {
-        let mut demand = self.ultimate_demand()?;
+        self.check_ultimate_demand(self.ultimate_demand()?)
+    }
+
+    fn check_ultimate_demand(
+        &self,
+        mut demand: Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>,
+    ) -> Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, UltimateIssue> {
         let mut cutoffs = std::collections::HashMap::new();
         if !self.core.scoped.rc_bond_records.is_empty() {
             let bonds = self.rc_bond_adoptions(
@@ -119,7 +166,7 @@ impl App {
         &self,
     ) -> Result<Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>, UltimateIssue> {
         if self.core.ultimate_use_pushover {
-            return self.ultimate_demand_from_pushover();
+            return self.ultimate_demand_from_pushover(false);
         }
         sepika_job::complete_ultimate_static_demand(&self.core.model, |lc| {
             self.require_result_input(ResultInputKey::Static(StaticCaseKey::User(lc)))
@@ -140,10 +187,15 @@ impl App {
 
     fn ultimate_demand_from_pushover(
         &self,
+        adopted: bool,
     ) -> Result<Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>, UltimateIssue> {
-        self.ultimate_demand_from_confirmed_run().map_err(|reason| {
-            let dir = self.core.scoped.pushover_view_dir;
-            let po = self.pushover_for(dir);
+        let dir = self.core.scoped.pushover_view_dir;
+        let po = if adopted {
+            self.adopted_qu(dir, self.core.analysis_cfg.push_sign)
+        } else {
+            self.pushover_for(dir)
+        };
+        self.ultimate_demand_from_confirmed_run(po, adopted).map_err(|reason| {
             let run = po.and_then(|po| po.wall_run.as_ref());
             let point = po.and_then(|po| po.capacity_evaluation.as_ref());
             let generation = |bytes: Option<&Vec<u8>>| {
@@ -177,14 +229,15 @@ impl App {
 
     fn ultimate_demand_from_confirmed_run(
         &self,
+        po: Option<&PushoverResult>,
+        adopted: bool,
     ) -> Result<Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>, DemandError> {
-        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
         let dir = self.core.scoped.pushover_view_dir;
-        self.require_result_input(ResultInputKey::Pushover(dir))
-            .map_err(|reason| format!("ultimate_input_stale: {reason}"))?;
-        let po = self
-            .pushover_for(dir)
-            .ok_or("ultimate_run_missing: 選択方向の増分解析結果がありません")?;
+        if !adopted {
+            self.require_result_input(ResultInputKey::Pushover(dir))
+                .map_err(|reason| format!("ultimate_input_stale: {reason}"))?;
+        }
+        let po = po.ok_or("ultimate_run_missing: 選択方向の増分解析結果がありません")?;
         let run = po
             .wall_run
             .as_ref()
