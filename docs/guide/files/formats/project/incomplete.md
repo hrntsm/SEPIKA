@@ -51,6 +51,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：参照 ID の検査は `sepika_core::model::Model::validate_reference_ids`（`crates/sepika-core/src/model/aggregate.rs`）、アプリの状態変更前の検査は `sepika_app::app::App::{load_model, save_project_to_opts, open_project_from}`（`crates/sepika-app/src/app/actions/io.rs`）です。
+**実装参照**：参照 ID の検査は `sepika_core::model::Model::validate_reference_ids`（`crates/sepika-core/src/model/validation.rs`）、アプリの状態変更前の検査は `sepika_app::app::App::{load_model, save_project_to_opts, open_project_from}`（`crates/sepika-app/src/app/actions/io.rs`）です。
 
 </div>
