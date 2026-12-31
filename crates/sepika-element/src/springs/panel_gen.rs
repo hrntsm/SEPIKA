@@ -416,6 +416,16 @@ mod tests {
         l_frame_with_beam(col_shape, h_shape(600.0, 200.0, 11.0, 17.0), 600.0)
     }
 
+    fn rectangular_tube_frame() -> Model {
+        l_frame(SectionShape::SteelBox {
+            height: 400.0,
+            width: 200.0,
+            thick: 12.0,
+            horizontal_thick: 12.0,
+            corner_r: Some(0.0),
+        })
+    }
+
     /// [`l_frame`] の梁断面も差し替えられる版。
     fn l_frame_with_beam(
         col_shape: SectionShape,
@@ -523,7 +533,7 @@ mod tests {
 
     #[test]
     fn test_regeneration_keeps_id_references_consistent() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
+        let mut model = rectangular_tube_frame();
         apply_auto_panel_zones(&mut model).unwrap();
         assert_eq!(model.elements.len(), 3, "梁・柱・パネル");
 
@@ -531,8 +541,7 @@ mod tests {
         far.id = NodeId(3);
         far.coord[1] = 4000.0;
         model.nodes.push(far);
-        let added = member(3, 1, 3, 0);
-        model.elements.push(added);
+        model.elements.push(member(3, 1, 3, 0));
 
         let mut foot = model.nodes[1].clone();
         foot.id = NodeId(4);
@@ -548,6 +557,7 @@ mod tests {
         );
         assert_eq!(model.elements[2].nodes.as_slice(), [NodeId(1), NodeId(3)]);
         assert_eq!(model.elements[2].id, ElemId(2));
+        assert_eq!(model.elements[2].rigid_zone.panel_offset_i, 100.0);
         assert_eq!(model.elements[3].id, ElemId(3));
         assert_eq!(model.elements[3].nodes.as_slice(), [NodeId(4), NodeId(1)]);
         assert_eq!(model.elements[3].rigid_zone.panel_offset_j, 300.0);
@@ -641,13 +651,7 @@ mod tests {
 
     #[test]
     fn 仕口の個別指定は共通条件より優先し解除後に偏心も戻る() {
-        let mut m = l_frame(SectionShape::SteelBox {
-            height: 400.,
-            width: 200.,
-            thick: 12.,
-            horizontal_thick: 12.,
-            corner_r: Some(0.),
-        });
+        let mut m = rectangular_tube_frame();
         let node = m.elements[0].nodes[0];
         m.panel_overrides.push((node, PanelZoneMode::None));
         assert!(apply_auto_panel_zones(&mut m).unwrap().is_empty());
@@ -663,13 +667,7 @@ mod tests {
 
     #[test]
     fn panel_759_offsets_preserve_independent_inputs_and_lifecycle() {
-        let mut model = l_frame(SectionShape::SteelBox {
-            height: 400.0,
-            width: 200.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-            corner_r: Some(0.0),
-        });
+        let mut model = rectangular_tube_frame();
         model.nodes[1].coord = [0.0, 6000.0, 3000.0];
         model.elements[0].rigid_zone.length_i = 20.0;
         model.elements[0].rigid_zone.source_i = sepika_core::model::ZoneSource::Manual;
@@ -722,13 +720,7 @@ mod tests {
     fn panel_759_directional_rigid_connection_preserves_original_load_resultants_and_work() {
         use crate::behavior::ElementBehavior;
         use sepika_core::model::{MemberLoad, MemberLoadKind};
-        let mut model = l_frame(SectionShape::SteelBox {
-            height: 400.0,
-            width: 200.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-            corner_r: Some(0.0),
-        });
+        let mut model = rectangular_tube_frame();
         model.nodes[1].coord = [0.0, 6000.0, 3000.0];
         apply_auto_panel_zones(&mut model).unwrap();
         let data = &model.elements[0];
