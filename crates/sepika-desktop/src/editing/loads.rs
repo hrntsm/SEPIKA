@@ -1,4 +1,5 @@
 use super::*;
+use sepika_app::units::to_display::area_load_kn_per_m2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -469,18 +470,34 @@ pub const USES: &[(&str, SlabUsage)] = &[
     ("鉄骨体育館屋上", RoofSteelGym),
 ];
 
+fn live_loads_n_per_mm2(u: SlabUsage) -> [f64; 4] {
+    [
+        LoadPurpose::Floor,
+        LoadPurpose::Beam,
+        LoadPurpose::Frame,
+        LoadPurpose::Seismic,
+    ]
+    .map(|p| u.live_load(p))
+}
+
 fn usage_text(usage: Option<SlabUsage>) -> String {
     usage.map_or_else(String::new, |u| {
-        list(
-            [
-                LoadPurpose::Floor,
-                LoadPurpose::Beam,
-                LoadPurpose::Frame,
-                LoadPurpose::Seismic,
-            ]
-            .map(|p| u.live_load(p) * 1e3),
-        )
+        list(live_loads_n_per_mm2(u).map(area_load_kn_per_m2))
     })
+}
+
+pub fn area_load_label(n_per_mm2: f64) -> String {
+    let value = area_load_kn_per_m2(n_per_mm2);
+    if value == 0. {
+        return "0".into();
+    }
+    let rounded = (value * 1e6).round() / 1e6;
+    // 任意指定の有効な桁は残し、単位換算で生じた末尾の誤差だけを省く。
+    if (value - rounded).abs() <= value.abs() * f64::EPSILON {
+        rounded.to_string()
+    } else {
+        value.to_string()
+    }
 }
 pub fn datum_label(datum: SlabDatum) -> String {
     match datum {
@@ -491,15 +508,15 @@ pub fn datum_label(datum: SlabDatum) -> String {
 }
 
 pub fn usage_label(u: Option<SlabUsage>) -> String {
-    if u.is_none() {
+    let Some(usage) = u else {
         return "積載なし".into();
-    }
+    };
     format!(
         "{}　{}",
         USES.iter()
             .find(|(_, v)| Some(*v) == u)
             .map_or("任意", |(n, _)| *n),
-        usage_text(u)
+        live_loads_n_per_mm2(usage).map(area_load_label).join(",")
     )
 }
 
@@ -727,4 +744,16 @@ fn floor_edit(s: &State, f: &Form, input: &str, d: &mut Draft) -> Result<()> {
         d.lines.push(s.project.members[i].reference.clone());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_load_preview_keeps_custom_precision_and_normalizes_zero() {
+        assert_eq!(area_load_label(-0.), "0");
+        assert_eq!(area_load_label(0.00012345), "0.12345");
+        assert_eq!(usage_label(Some(Office)), "事務室　2.9,2.9,1.8,0.8");
+    }
 }

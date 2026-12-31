@@ -120,7 +120,7 @@ impl Controls<'_, '_> {
         let e = self.editor;
         let f = &e.geometry;
         let button = |text: &str, p: Pick, on: bool| {
-            self.button(text, Action::Build(Command::Geometry(p)), on)
+            self.panel_button(text, Action::Build(Command::Geometry(p)), on)
                 .px(px(5.))
                 .min_h(px(24.))
         };
@@ -226,7 +226,7 @@ impl Controls<'_, '_> {
             let mut line = row().child(["i端", "j端"][k]);
             for (name, p) in [("既定", None), ("追従", Some(true)), ("絶対", Some(false))] {
                 line = line.child(
-                    self.button(name, Action::Build(Command::KeepEnd(k, p)), *choice == p)
+                    self.panel_button(name, Action::Build(Command::KeepEnd(k, p)), *choice == p)
                         .px(px(4.)),
                 )
             }

@@ -6,7 +6,7 @@ impl Controls<'_, '_> {
         let f = &self.editor.levels;
         let m = self.s.project.model();
         let btn = |name: &str, pick, on| {
-            self.button(name, Action::Build(Command::Levels(pick)), on)
+            self.panel_button(name, Action::Build(Command::Levels(pick)), on)
                 .min_h(px(26.))
                 .px(px(6.))
         };

@@ -407,6 +407,31 @@ impl Shell {
         self.dirty = true;
         cx.notify();
     }
+    fn drawing_hover(&mut self, p: [f32; 2], cx: &mut Context<Self>) {
+        if self.editor.face_side.is_some() {
+            return;
+        }
+        let hit = self
+            .sheets
+            .iter()
+            .find(|sh| sh.rect.contains(p))
+            .and_then(|sh| {
+                if self.editor.tool?.line() {
+                    sh.drawing_point(&self.state, p, self.editor.base_point())
+                        .ok()
+                        .map(|(q, m)| (q, Some(m)))
+                } else {
+                    sh.snap(p).map(|q| (q, None))
+                }
+            });
+        let (snap, mode) = hit.map_or((None, None), |(q, m)| (Some(q), m));
+        if self.editor.hover.map(|a| a.mm) != snap.map(|a| a.mm) || self.editor.hover_mode != mode {
+            self.editor.hover = snap;
+            self.editor.hover_mode = mode;
+            self.dirty = true;
+            cx.notify()
+        }
+    }
     fn begin_pick(&mut self, pick: WindowPick, cx: &mut Context<Self>) -> bool {
         if self.loading || self.editor.guard.is_some() || self.editor.tool == Some(Tool::Sections) {
             return false;
@@ -721,6 +746,7 @@ impl Shell {
             self.editor = Editor::default();
             self.command.clear();
         }
+        let compact = self.compact();
         let s = &mut self.state;
         if a != Action::Sources && std::mem::take(&mut s.sources_open) && a == Action::Cancel {
             cx.notify();
@@ -958,7 +984,7 @@ impl Shell {
                     self.editor.transfer.to.remove(&i);
                 }
                 self.editor.set_section_for_story(s);
-                if !s.dual || s.view == View::Elevation {
+                if compact || !s.dual || s.view == View::Elevation {
                     s.view = View::Plan
                 }
                 s.expanded = false;
@@ -1057,13 +1083,17 @@ impl Shell {
                     && let Build::Begin(t) = cmd
                 {
                     self.repeat_tool = Some(t);
+                    #[cfg(target_arch = "wasm32")]
+                    if compact {
+                        self.mobile.begin_tool();
+                    }
                 }
                 self.note_build(result, cx);
                 return;
             }
             Action::Axis(i) => {
                 s.set_axis(i);
-                if s.layout != Layout::Triple {
+                if compact || s.layout != Layout::Triple {
                     s.view = View::Elevation
                 }
                 s.expanded = false;
@@ -1824,31 +1854,7 @@ impl Render for Shell {
                     return;
                 }
                 if shell.drag.is_none() && shell.editor.drawing() {
-                    if shell.editor.face_side.is_some() {
-                        return;
-                    }
-                    let hit = shell
-                        .sheets
-                        .iter()
-                        .find(|sh| sh.rect.contains(p))
-                        .and_then(|sh| {
-                            if shell.editor.tool?.line() {
-                                sh.drawing_point(&shell.state, p, shell.editor.base_point())
-                                    .ok()
-                                    .map(|(q, m)| (q, Some(m)))
-                            } else {
-                                sh.snap(p).map(|q| (q, None))
-                            }
-                        });
-                    let (snap, mode) = hit.map_or((None, None), |(q, m)| (Some(q), m));
-                    if shell.editor.hover.map(|a| a.mm) != snap.map(|a| a.mm)
-                        || shell.editor.hover_mode != mode
-                    {
-                        shell.editor.hover = snap;
-                        shell.editor.hover_mode = mode;
-                        shell.dirty = true;
-                        cx.notify()
-                    }
+                    shell.drawing_hover(p, cx);
                     return;
                 }
                 if shell.drag.is_none() {

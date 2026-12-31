@@ -2,6 +2,7 @@ use super::*;
 
 mod lists;
 mod results;
+mod tools;
 
 #[derive(Clone, Copy)]
 enum Toggle {
@@ -11,6 +12,7 @@ enum Toggle {
     Selection(Selection),
     Erase,
     Keypad,
+    Settings,
     Digit(&'static str),
     ClearSelection,
     Rank(RankFilter),
@@ -85,6 +87,10 @@ impl Controls<'_, '_> {
                             return;
                         }
                         Toggle::Selection(mode) => m.selection = (!on).then_some(mode),
+                        Toggle::Settings => {
+                            m.settings = !m.settings && !m.keypad;
+                            m.keypad = false;
+                        }
                         Toggle::Keypad => {
                             m.keypad = !m.keypad;
                             if m.keypad {
@@ -92,7 +98,10 @@ impl Controls<'_, '_> {
                             }
                         }
                         Toggle::Digit(digit) => {
-                            if m.keypad && sh.editor.tool == Some(Tool::Resize) {
+                            if m.keypad
+                                && (sh.editor.tool == Some(Tool::Resize)
+                                    || sh.editor.drawing_tool().is_some())
+                            {
                                 sh.commit_text(None, digit);
                             }
                         }
@@ -152,6 +161,13 @@ impl Controls<'_, '_> {
         if w >= 700. && (panel.page == Page::Closed || w - panel.area.inspector >= 700.) {
             top = top.child(self.toggle("二図", Toggle::Pair, !m.single));
         }
+        if sh.editor.tool.is_none() && sh.editor.guard.is_none() {
+            top = top.child(self.toggle(
+                "作図",
+                Toggle::Page(Page::Tools),
+                panel.page == Page::Tools,
+            ));
+        }
         top = top.child(self.key_button("全体", Action::Fit, false));
         root = root.child(top);
         for ((v, _), sheet) in f.panes.iter().zip(&sh.sheets) {
@@ -172,8 +188,13 @@ impl Controls<'_, '_> {
         } else {
             sh.history.first().cloned().unwrap_or_else(|| s.summary())
         };
+        let mut bottom = f.bottom;
+        if let Some(t) = panel.drawing {
+            root = root.child(self.drawing_bar(t, &panel, bottom, w));
+            bottom += DRAW_BAR;
+        }
         root = root.child(
-            at(0., f.bottom, w, STATUS)
+            at(0., bottom, w, STATUS)
                 .px(px(8.))
                 .py(px(3.))
                 .bg(rgb(c.mint))
@@ -185,17 +206,17 @@ impl Controls<'_, '_> {
                     },
                 ))
                 .truncate()
-                .child(status),
+                .child(status.replace('\n', "　")),
         );
-        let mut bar = at(0., f.bottom + STATUS, w, BAR)
+        let mut bar = at(0., bottom + STATUS, w, BAR)
             .flex()
             .items_center()
             .gap(px(4.))
             .px(px(4.))
             .bg(rgb(c.paper));
-        let numeric =
-            sh.editor.tool == Some(Tool::Resize) && panel.area.bottom - panel.area.top >= 180.;
-        if panel.page == Page::Edit {
+        let numeric = (sh.editor.tool == Some(Tool::Resize) || panel.drawing.is_some())
+            && panel.area.bottom - panel.area.top >= 180.;
+        if matches!(panel.page, Page::Edit | Page::Drawing) {
             if sh.editor.guard.is_none() {
                 bar = bar
                     .child(
@@ -231,7 +252,11 @@ impl Controls<'_, '_> {
                     ))
                     .child(self.key_button("消去", Action::Build(Build::Clear), false))
                     .child(self.key_button(
-                        if sh.editor.in_progress() {
+                        if panel.drawing.is_some_and(Tool::line) && !sh.command.is_empty() {
+                            "入力"
+                        } else if !sh.editor.draft.ops.is_empty()
+                            || (panel.drawing.is_none() && sh.editor.in_progress())
+                        {
                             "確定"
                         } else {
                             "確認"
@@ -240,7 +265,15 @@ impl Controls<'_, '_> {
                         true,
                     ));
             }
-            bar = bar.child(self.key_button("戻る", Action::Build(Build::Cancel), false));
+            bar = bar.child(self.key_button(
+                if panel.drawing.is_some() {
+                    "終了"
+                } else {
+                    "戻る"
+                },
+                Action::Build(Build::Cancel),
+                false,
+            ));
         } else {
             for (label, page) in [
                 ("図面", Page::Closed),
@@ -263,10 +296,10 @@ impl Controls<'_, '_> {
         let mut a = panel.area;
         if panel.page == Page::Edit && numeric && m.keypad {
             a.bottom -= 144.;
-            root = root.child(self.numeric_pad(w, &a));
+            root = root.child(self.numeric_pad(w, &a, panel.drawing.is_some_and(Tool::line)));
         }
         match panel.page {
-            Page::Closed => root,
+            Page::Closed | Page::Drawing => root,
             Page::Member => root.child(self.detail(&a, w)),
             Page::Sections => root.child(self.sections(sh, &a, w)),
             Page::Candidates => root.child(self.candidates(m, &a, w)),
@@ -284,6 +317,7 @@ impl Controls<'_, '_> {
                         .child(self.s.result_label())
                         .children(self.source_list()),
                     Page::Project => self.project_menu(sh),
+                    Page::Tools => self.drawing_tools(sh),
                     Page::Run | Page::Report => div()
                         .child(self.toggle("計算に戻る", Toggle::Page(Page::Results), false))
                         .child(if page == Page::Run {
@@ -310,21 +344,24 @@ impl Controls<'_, '_> {
         }
     }
 
-    fn numeric_pad(&self, w: f32, a: &Frame) -> Div {
+    fn numeric_pad(&self, w: f32, a: &Frame, coordinates: bool) -> Div {
         let mut pad = at(w - a.inspector, a.bottom, a.inspector, 144.)
             .flex()
             .flex_col()
             .gap(px(4.))
             .p(px(5.))
             .bg(rgb(self.c.paper));
-        for keys in [
-            ["7", "8", "9", "-", "/"],
-            ["4", "5", "6", ".", ","],
-            ["1", "2", "3", "0", "00"],
+        for (keys, prefix) in [
+            (["7", "8", "9", "-", "/"], "@"),
+            (["4", "5", "6", ".", ","], "#"),
+            (["1", "2", "3", "0", "00"], "uv "),
         ] {
             let mut line = row().gap(px(4.));
             for key in keys {
                 line = line.child(self.toggle(key, Toggle::Digit(key), false).flex_1());
+            }
+            if coordinates {
+                line = line.child(self.toggle(prefix, Toggle::Digit(prefix), false).flex_1());
             }
             pad = pad.child(line);
         }

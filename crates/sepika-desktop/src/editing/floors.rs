@@ -295,12 +295,12 @@ pub fn preview(p: &Project, cmd: EditBeamLayout, description: &str) -> Result<Dr
                         |v| format!("{} {v:+} mm", loads::datum_label(s.plate.datum)),
                     );
                     format!(
-                        "{}　{} kN/m²　{}　{}　{height}",
+                        "{}　仕上げ {} kN/m²　{}　{}　{height}",
                         s.section().and_then(|id| after.section(id)).map_or_else(
                             || "断面未割当".to_owned(),
                             |s| s.display_name().to_string()
                         ),
-                        s.plate.finish_intensity() * 1e3,
+                        loads::area_load_label(s.plate.finish_intensity()),
                         loads::usage_label(s.plate.usage),
                         distribution(&s.plate)
                     )

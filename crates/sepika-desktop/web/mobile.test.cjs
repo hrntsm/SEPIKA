@@ -39,6 +39,68 @@ module.exports = async function mobile(browser, url) {
     });
   const diagram = () =>
     page.screenshot({ clip: { x: 10, y: 120, width: 370, height: 470 }, scale: "css" });
+  async function checkDrawing(cleared) {
+    // 青葉事務所の X2・Y1 から X3・Y2 へ水平ブレース。交点の選択色が入らない中央部で比較する。
+    const center = () =>
+      page.screenshot({ clip: { x: 176, y: 432, width: 38, height: 30 }, scale: "css" });
+    const empty = await center();
+    const point = async (x, y) => {
+      await tap(x, y);
+      await page.waitForTimeout(350);
+      await frame();
+    };
+    await tap(315, 25); // 作図
+    await tap(110, 405); // ブレース
+    const ready = await diagram();
+    await input("touchStart", [[139, 386]]);
+    await page.waitForTimeout(560);
+    await input("touchMove", [[139, 461]]);
+    await frame();
+    assert(!ready.equals(await diagram()), "長押しでスナップ候補が表示されません");
+    await input("touchCancel", []);
+    await frame();
+    assert(ready.equals(await diagram()), "中断した長押しの候補が残りました");
+    await input("touchStart", [[139, 386]]);
+    await page.waitForTimeout(560);
+    await input("touchMove", [[139, 461]]);
+    await input("touchEnd", []);
+    await frame();
+    const first = await diagram();
+    assert(!ready.equals(first), "指を離した位置に始点が入りません");
+    await point(251, 386);
+    const draft = await diagram();
+    assert(!draft.equals(first), "ブレースの変更案が表示されません");
+    await tap(349, 707); // 1点戻す
+    assert(first.equals(await diagram()), "終点の解除で始点まで変わりました");
+    await point(251, 386);
+    assert(draft.equals(await diagram()), "終点を指定し直しても変更案が復元されません");
+    await tap(316, 780); // 確定
+    const added = await center();
+    assert(!empty.equals(added), "ブレースが確定後の伏図にありません");
+    const history = async (x) => {
+      await tap(315, 25);
+      await tap(x, 546);
+      await tap(43, 780);
+    };
+    await history(100);
+    assert(empty.equals(await center()), "元に戻してもブレースが残りました");
+    await history(292);
+    assert(!empty.equals(await center()), "やり直してもブレースが復元されません");
+    await history(100);
+    await tap(315, 25);
+    await tap(25, 453); // 小梁
+    const region = await diagram();
+    await point(195, 423);
+    const divided = await diagram();
+    assert(!divided.equals(region), "小梁の等分配置案が表示されません");
+    await tap(30, 706); // 変更案
+    await rotate(1024, 768);
+    await rotate(390, 844);
+    await tap(25, 706); // 図面
+    assert(divided.equals(await diagram()), "画面回転で小梁の変更案が消えました");
+    await tap(364, 780); // 終了
+    assert(cleared.equals(await diagram()), "確定せずに終了した小梁が残りました");
+  }
   try {
     await page.goto(url);
     await mark("start");
@@ -97,6 +159,7 @@ module.exports = async function mobile(browser, url) {
     await tap(43, 780);
     const cleared = await diagram();
     assert(!cleared.equals(column), "部材の選択を解除できません");
+    await checkDrawing(cleared);
     await tap(350, 780);
     await tap(27, 482); // 矩形
     await input("touchStart", [[126, 396]]);

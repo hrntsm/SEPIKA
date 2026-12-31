@@ -18,6 +18,11 @@ function send(kind, point, delta = [0, 0], zoom = 0, anchor = point) {
 
 const fingers = new Map();
 let origin, downAt, waitingTap, doubleTap, dragging, multi, pane, interrupted;
+let aimEnabled, aimTimer, aiming;
+function stopAim() {
+  clearTimeout(aimTimer);
+  aiming = false;
+}
 const doubleTapMs = 280;
 function clearTap() {
   if (waitingTap) clearTimeout(waitingTap.timer);
@@ -35,16 +40,18 @@ const delta = (a, b) => [a[0] - b[0], a[1] - b[1]];
 const contains = ([x, y, w, h], [a, b]) => x <= a && a < x + w && y <= b && b < y + h;
 
 function cancel() {
+  stopAim();
   if (fingers.size) send("cancel", origin);
   fingers.clear();
   clearTap();
 }
-globalThis.sepikaTouchBounds = (bounds, select) => {
-  if (signature === bounds && rectangle === select) return;
+globalThis.sepikaTouchBounds = (bounds, select, aim) => {
+  if (signature === bounds && rectangle === select && aimEnabled === aim) return;
   cancel();
   signature = bounds;
   panes = JSON.parse(bounds);
   rectangle = select;
+  aimEnabled = aim;
 };
 window.addEventListener("blur", cancel);
 window.addEventListener("resize", cancel);
@@ -72,7 +79,14 @@ function gesture(e) {
       origin = point;
       downAt = e.timeStamp;
       dragging = multi = false;
+      if (aimEnabled) {
+        aimTimer = setTimeout(() => {
+          aiming = true;
+          send("aim", fingers.get(id));
+        }, 450);
+      }
     } else {
+      stopAim();
       // 2本目以降の指を離しても選択や回転には戻さない。
       if (!multi) send("cancel", origin);
       multi = true;
@@ -95,7 +109,11 @@ function gesture(e) {
       const factor = Math.max(8, distance(point, other)) / Math.max(8, distance(before, other));
       send("pinch", origin, delta(middle(point, other), center), Math.log(factor), center);
     }
+  } else if (aiming) {
+    if (!contains(pane, point)) send("cancel", origin);
+    else send(e.type === "pointerup" ? "tap" : "aim", point);
   } else if (dragging || distance(origin, point) > 6) {
+    stopAim();
     clearTap();
     if (rectangle) {
       if (!dragging) send("begin", origin);
@@ -119,7 +137,10 @@ function gesture(e) {
       };
     }
   }
-  if (e.type === "pointerup") fingers.delete(id);
+  if (e.type === "pointerup") {
+    stopAim();
+    fingers.delete(id);
+  }
 }
 for (
   const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]

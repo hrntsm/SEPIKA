@@ -8,7 +8,7 @@ impl Shell {
         ensure!(e.transform.ready, "先に対象を選択してください");
         ensure!(
             k == Kind::Copy || e.draft.ops.is_empty(),
-            "Enter で確定するか入力を解除してください"
+            "変更案を確定するか入力を解除してください"
         );
         if let Kind::End(i) = k {
             e.first = Some(edit::endpoint(&self.state, i)?)
@@ -27,15 +27,7 @@ impl Shell {
         e.draft = e.transform.prepare(&self.state, k, plane, base.mm, q.mm)?;
         e.end = (k != Kind::Copy).then_some(q);
         e.source = None;
-        Ok(format!(
-            "{}　{}Enter で確定",
-            e.draft.text,
-            if k == Kind::Copy {
-                "次の複写先を指定、または "
-            } else {
-                ""
-            }
-        ))
+        Ok(self.drawing_preview())
     }
 
     pub(super) fn submit_transform(&mut self, k: Kind) -> Result<Option<String>> {
@@ -120,8 +112,10 @@ impl Shell {
 impl Controls<'_, '_> {
     pub(super) fn transform_controls(&self, t: Tool) -> Div {
         let e = self.editor;
-        let cmd =
-            |label: &str, action, on| self.button(label, Action::Build(action), on).px(px(5.));
+        let cmd = |label: &str, action, on| {
+            self.panel_button(label, Action::Build(action), on)
+                .px(px(5.))
+        };
         let mut choices =
             row()
                 .flex_wrap()
@@ -136,7 +130,11 @@ impl Controls<'_, '_> {
         let mut panel = div().text_size(px(12.)).child(choices);
         let Tool::Transform(k) = t else { return panel };
         if !e.transform.ready {
-            return panel.child("図上で対象を選択して Enter。Shift で追加、Ctrl で除外。");
+            return panel.child(if self.compact {
+                "図面で対象を選択して「確認」。"
+            } else {
+                "図上で対象を選択して Enter。Shift で追加、Ctrl で除外。"
+            });
         }
         panel = panel.child(
             row()
@@ -182,7 +180,7 @@ impl Controls<'_, '_> {
             Kind::Rotate => {
                 "中心 → 角度（度）または方向点。+U から +V が正。節点位置だけを回転します。"
             }
-            Kind::Copy => "基点 → 複写先を順に指定。Enter で一括確定。",
+            Kind::Copy => "基点 → 複写先を順に指定して一括確定。",
             Kind::Array => "基点 → 1組分の間隔。V が1なら任意方向、2以上なら U・V 別の間隔。",
         })
     }

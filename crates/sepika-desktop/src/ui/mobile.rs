@@ -9,17 +9,19 @@ extern "C" {
     #[wasm_bindgen(js_namespace=globalThis,js_name=sepikaCoarse)]
     fn coarse() -> bool;
     #[wasm_bindgen(js_namespace=globalThis,js_name=sepikaTouchBounds)]
-    fn bounds(panes: &str, rectangle: bool);
+    fn bounds(panes: &str, rectangle: bool, aim: bool);
 }
 
 pub(super) fn clear_bounds() {
-    bounds("[]", false);
+    bounds("[]", false, false);
 }
 
 const TOP: f32 = 50.;
 const BAR: f32 = 48.;
 const STATUS: f32 = 26.;
 const STORAGE: f32 = 40.;
+const DRAW_BAR: f32 = 46.;
+const SIDE_WIDTH: f32 = 720.;
 
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Page {
@@ -37,6 +39,8 @@ enum Page {
     Report,
     Sections,
     Candidates,
+    Tools,
+    Drawing,
     Edit,
 }
 
@@ -48,6 +52,7 @@ pub(super) struct Mobile {
     rectangle: bool,
     selection: Option<Selection>,
     keypad: bool,
+    settings: bool,
     pub(super) free_readout: bool,
     ranking: Option<ratios::Ranking>,
     filter: RankFilter,
@@ -78,6 +83,15 @@ pub(super) fn nearby(sheet: &Sheet, [x, y]: [f32; 2]) -> Vec<usize> {
 }
 
 impl Mobile {
+    pub(super) fn begin_tool(&mut self) {
+        self.settings = false;
+        self.keypad = false;
+        self.rectangle = false;
+        self.selection = None;
+        if self.page == Page::Tools {
+            self.close();
+        }
+    }
     pub(super) fn invalidate_results(&mut self) {
         self.ranking = None;
         if matches!(self.page, Page::Ranking | Page::Notices | Page::Loads) {
@@ -113,12 +127,16 @@ impl Mobile {
 pub(super) struct Panel {
     page: Page,
     area: Frame,
+    drawing: Option<Tool>,
 }
 
 impl Shell {
     pub(super) fn mobile_layout(&mut self, f: &mut Frame, w: f32, h: f32) -> Option<Panel> {
         let m = &mut self.mobile;
-        if self.editor.tool != Some(Tool::Resize) || self.editor.guard.is_some() {
+        let drawing = self.editor.drawing_tool();
+        if (self.editor.tool != Some(Tool::Resize) && drawing.is_none())
+            || self.editor.guard.is_some()
+        {
             m.keypad = false;
         }
         m.active = w < 1080. || h < 600. || coarse();
@@ -130,14 +148,17 @@ impl Shell {
             }
             return None;
         }
-        let page = if self.editor.guard.is_some() || self.editor.tool.is_some() {
+        let page = if drawing.is_some() && w < SIDE_WIDTH && !m.settings && !m.keypad {
+            Page::Drawing
+        } else if self.editor.guard.is_some() || self.editor.tool.is_some() {
             Page::Edit
         } else {
             m.page
         };
-        let bottom = (h - BAR - STORAGE - STATUS).max(TOP);
-        let open = page != Page::Closed;
-        let side = open && w >= 720.;
+        let extra = if drawing.is_some() { DRAW_BAR } else { 0. };
+        let bottom = (h - BAR - STORAGE - STATUS - extra).max(TOP);
+        let open = !matches!(page, Page::Closed | Page::Drawing);
+        let side = open && w >= SIDE_WIDTH;
         let width = if side { (w * 0.4).clamp(350., 430.) } else { w };
         let top = if side || h < 530. {
             TOP
@@ -196,8 +217,18 @@ impl Shell {
             .collect();
         bounds(
             &serde_json::to_string(&boxes).unwrap_or_default(),
-            m.rectangle,
+            m.rectangle && !self.editor.drawing(),
+            drawing.is_some_and(Tool::line)
+                && self.editor.drawing()
+                && self.editor.face_side.is_none()
+                && self.command.is_empty()
+                && (self.editor.draft.ops.is_empty()
+                    || drawing == Some(Tool::Transform(Transform::Copy))),
         );
-        Some(Panel { page, area })
+        Some(Panel {
+            page,
+            area,
+            drawing,
+        })
     }
 }

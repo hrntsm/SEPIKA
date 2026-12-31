@@ -13,6 +13,7 @@ enum Kind {
     Move,
     End,
     Tap,
+    Aim,
     Hold,
     Pinch,
     Zoom,
@@ -45,12 +46,17 @@ impl Shell {
 
     fn gesture(&mut self, g: Gesture, cx: &mut Context<Self>) {
         use Kind::*;
+        if matches!(g.kind, Cancel | Tap) && self.editor.hover.take().is_some() {
+            self.editor.hover_mode = None;
+            self.dirty = true;
+        }
         if matches!(g.kind, Cancel) {
             self.picking = None;
             cx.notify();
             return;
         }
         if !self.mobile.active
+            || self.loading
             || self.start.visible
             || self.contact.is_some()
             || self.preedit.is_some()
@@ -81,6 +87,12 @@ impl Shell {
         };
         let camera = &mut self.state.cameras[view as usize];
         match g.kind {
+            Aim => {
+                if self.editor.drawing() && self.editor.drawing_tool().is_some_and(Tool::line) {
+                    self.drawing_hover(p, cx);
+                }
+                return;
+            }
             Pinch | Zoom => {
                 camera.scale_at(offset(g.anchor, r.center()), g.zoom);
                 camera.drag(view, g.delta, true, false, [0.; 2]);
