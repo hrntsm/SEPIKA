@@ -1,4 +1,5 @@
 name: ご意見・お問い合わせ
+labels: ["ユーザー報告"]
 description: SEPIKA の画面から作成したご意見・計算条件の確認・ご要望を受け付けます
 body:
   - type: markdown

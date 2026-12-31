@@ -61,7 +61,7 @@ impl Draft {
             }
         }
         Issue {
-            title: format!("【{kind}】{}", title.trim()),
+            title: title.trim().to_owned(),
             body,
         }
     }
@@ -98,6 +98,8 @@ mod tests {
         d.add("診断", "private", false);
         d.add("環境", "OS", true);
         let issue = d.issue();
+        assert_eq!(issue.title, "梁 & 寸法");
+        assert!(issue.body.starts_with("【計算結果の相違】"));
         let (url, copy) = issue.link();
         assert!(!copy);
         assert!(url.contains("template=contact.yml&title="));

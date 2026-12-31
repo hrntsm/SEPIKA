@@ -131,8 +131,9 @@ async function test(channel) {
     const issue = await reviewIssue();
     assert.equal(issue.origin + issue.pathname, "https://github.com/hrntsm/SEPIKA/issues/new");
     assert.equal(issue.searchParams.get("template"), "contact.yml");
-    assert.equal(issue.searchParams.get("title"), "【入力・操作性】G1 & A");
+    assert.equal(issue.searchParams.get("title"), "G1 & A");
     const body = issue.searchParams.get("report");
+    assert.match(body, /^【入力・操作性】/);
     assert.match(body, /梁の検定条件/);
     assert.doesNotMatch(body, /青葉事務所|部材の位置|部材の入力条件/);
     await page.keyboard.press("Escape");
