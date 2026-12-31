@@ -98,6 +98,8 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファ�
 
 ## 立体図の投影と実断面
 
+立体図を回転しても、ホイールや指の操作で調整した表示倍率は変わりません。
+
 図の上端にある「平行」を押すと「透視」に切り替わります。「透視」では手前の部材が大きく見えます。寸法を比較するときは「平行」に戻します。伏図・軸組図は常に平行投影です。ホイールでの拡大や作業平面への点指定には、透視の奥行きを反映します。
 
 「建物」または「重ね」で図の上端の「芯線」を押します。立体図では「芯線」→「輪郭」→「立体」の順に、伏図と軸組図では「芯線」と「輪郭」が切り替わります。狭い図ではコマンド欄で「透視」「平行投影」「立体表示」を指定できます。投影と表示方式は物件ごとに復元します。
@@ -163,6 +165,6 @@ Windows 版に引き継ぐには、Web版の「OVIKA 出力」で保存したフ
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/src/ui/mobile.rs`、`crates/sepika-desktop/src/ui/mobile/view/tools.rs`、`crates/sepika-desktop/src/ui/mobile/view/grid.rs`、`crates/sepika-desktop/src/ui/batch.rs`、`crates/sepika-desktop/src/ui/build/sections_panel.rs`、`crates/sepika-desktop/src/ui/build/materials_panel.rs`、`crates/sepika-desktop/src/ui/build/frame_panel.rs`、`crates/sepika-desktop/src/ui/review/conditions.rs`、`crates/sepika-desktop/src/ui/build/drawing.rs`、`crates/sepika-desktop/web/touch.js`、`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/storage.js`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
+**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/src/ui/mobile.rs`、`crates/sepika-desktop/src/ui/mobile/view/tools.rs`、`crates/sepika-desktop/src/ui/mobile/view/grid.rs`、`crates/sepika-desktop/src/ui/batch.rs`、`crates/sepika-desktop/src/ui/build/sections_panel.rs`、`crates/sepika-desktop/src/ui/build/materials_panel.rs`、`crates/sepika-desktop/src/ui/build/frame_panel.rs`、`crates/sepika-desktop/src/ui/review/conditions.rs`、`crates/sepika-desktop/src/ui/build/drawing.rs`、`crates/sepika-desktop/web/touch.js`、`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/storage.js`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
 
 </div>
