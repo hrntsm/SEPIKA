@@ -4,6 +4,34 @@ process.env.SEPIKA_PORT = "0";
 const base = process.env.SEPIKA_BASE_PATH || "/";
 const server = require("./serve.cjs");
 
+async function testStartupErrors(browser, url) {
+  for (const feature of ["WebGPU", "WebAssembly"]) {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      serviceWorkers: "block",
+    });
+    try {
+      await page.addInitScript((feature) => {
+        const key = feature === "WebGPU" ? "gpu" : "locks";
+        Object.defineProperty(navigator, key, { value: undefined });
+      }, feature);
+      let fetched = false;
+      await page.route("**/sepika_bg.wasm", (route) => {
+        fetched = true;
+        return route.fulfill({ contentType: "application/wasm", body: "invalid" });
+      });
+      await page.goto(url);
+      const message = page.getByRole("alert");
+      await message.waitFor({ state: "visible" });
+      assert((await message.innerText()).includes(feature));
+      assert.equal(fetched, feature === "WebAssembly");
+      assert(await message.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function test(channel) {
   const browser = await chromium.launch({
     channel,
@@ -56,6 +84,7 @@ async function test(channel) {
   };
   try {
     const url = "http://127.0.0.1:" + server.address().port + base;
+    await testStartupErrors(browser, url);
     await page.goto(url);
     const start = async () => {
       await mark("start");
@@ -276,6 +305,18 @@ async function test(channel) {
       document.querySelector("#status").innerText.includes("青葉事務所")
     );
     await mark("opened");
+    // 描画できない端末でも保存済みの物件を退避できる。
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "gpu", { value: { requestAdapter: async () => null } });
+    });
+    await page.reload();
+    await mark("error");
+    await page.locator("#library").click();
+    const project = page.locator(".project").filter({ hasText: "青葉事務所" }).first();
+    assert(await project.getByRole("button", { name: "開く" }).isDisabled());
+    const rescue = page.waitForEvent("download");
+    await project.getByRole("button", { name: "出力" }).click();
+    assert.match((await rescue).suggestedFilename(), /青葉事務所.*\.ovika$/i);
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error(

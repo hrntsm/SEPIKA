@@ -1,5 +1,3 @@
-import "./bridge.js";
-import init from "./sepika.js";
 const el = (id) => document.getElementById(id);
 const dlg = el("projects"), input = el("input"), list = el("entries"), button = el("library");
 const set = (mark, text) => {
@@ -183,7 +181,7 @@ async function render() {
         const data = await bytes(r.id);
         dlg.close();
         load(r, data, "switch");
-      }, current),
+      }, current || !canOpen),
       control("複製", async () => {
         const name = await unique(r.name),
           copy = { ...fresh(name), saved: Date.now(), bytes: r.bytes };
@@ -272,65 +270,19 @@ globalThis.openRecent = async (id) => {
     globalThis.refreshStart();
   }
 };
-async function session() {
+
+export { set as setStatus };
+let canOpen = false;
+export function enableProjectOpen() {
+  canOpen = true;
+}
+
+export async function prepareStorage() {
   try {
     db = await database();
     await refreshStart();
     set("start", "スタート");
   } catch (e) {
     failed(e);
-  }
-  await enableOffline();
-  await init();
-}
-if (navigator.locks) {
-  navigator.locks.request("sepika-workspaces", { ifAvailable: true }, async (lock) => {
-    if (!lock) {
-      set("locked", "ほかのタブを閉じて再読込してください");
-      return;
-    }
-    // 同一物件を別タブから同時に更新させないため、タブが閉じるまでロックを保つ。
-    await session();
-    await new Promise(() => {});
-  }).catch((e) => {
-    console.error(e);
-    set("error", "起動できません　" + e);
-  });
-} else await session();
-
-async function enableOffline() {
-  try {
-    const registration = await navigator.serviceWorker.register("./sw.js", {
-      updateViaCache: "none",
-    });
-    const showCache = () => {
-      if (registration.waiting && registration.active) {
-        el("cache").textContent = "更新あり　保存後に全タブを閉じて再起動";
-      } else if (registration.active) {
-        el("cache").textContent = "オフライン対応";
-      } else {
-        el("cache").textContent = registration.installing ? "オフライン準備中" : "キャッシュ未確認";
-      }
-    };
-    const watch = () => {
-      registration.installing?.addEventListener("statechange", showCache);
-      showCache();
-    };
-    registration.addEventListener("updatefound", watch);
-    watch();
-    // 初回はオフライン用に取得した WASM をそのまま起動に使う。
-    const first = registration.installing ?? registration.active;
-    if (!navigator.serviceWorker.controller && first) {
-      await new Promise((resolve) => {
-        const done = () => {
-          if (first.state === "activated" || first.state === "redundant") resolve();
-        };
-        first.addEventListener("statechange", done);
-        done();
-      });
-    }
-  } catch (e) {
-    el("cache").textContent = "キャッシュ未確認";
-    console.error(e);
   }
 }

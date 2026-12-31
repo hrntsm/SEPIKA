@@ -17,7 +17,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $Bindgen --remove-name-section --remove-producers-section --target web --out-dir $dist --out-name sepika (Join-Path $env:CARGO_TARGET_DIR "$target/release/sepika-desktop.wasm")
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-$assets = "index.html", "storage.js", "bridge.js", "worker.js"
+$assets = "index.html", "startup.js", "storage.js", "bridge.js", "worker.js"
 foreach ($name in $assets) { Copy-Item (Join-Path $PSScriptRoot $name) $dist }
 Copy-Item "crates/sepika-pdf/fonts/OFL.txt" $dist
 Copy-Item "LICENSE" (Join-Path $dist "LICENSE.txt")
