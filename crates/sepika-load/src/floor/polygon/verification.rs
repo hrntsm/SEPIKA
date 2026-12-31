@@ -264,13 +264,101 @@ fn trapezoid_partial_pieces_partition_and_radius_bound() {
     }
 }
 
+fn check_edge_areas(
+    name: &str,
+    h_mm: f64,
+    phase: f64,
+    result: &PolygonDistribution,
+    expected_m2: &[f64; 8],
+) {
+    for (edge, &area_m2) in expected_m2.iter().enumerate() {
+        assert!(
+            (result.edge_areas_mm2[edge] - area_m2 * 1e6).abs()
+                <= result.edge_error_bounds_mm2[edge],
+            "{name} h={h_mm} phase={phase} edge={edge}"
+        );
+    }
+    println!(
+        "{name} h={h_mm} phase={phase} areas_m2={:?} bounds_m2={:?}",
+        result
+            .edge_areas_mm2
+            .iter()
+            .map(|x| x / 1e6)
+            .collect::<Vec<_>>(),
+        result
+            .edge_error_bounds_mm2
+            .iter()
+            .map(|x| x / 1e6)
+            .collect::<Vec<_>>()
+    );
+}
+
+fn check_transforms(
+    base: &[[f64; 3]],
+    h_mm: f64,
+    phase: f64,
+    reference: &PolygonDistribution,
+    analytic_m2: &[f64; 8],
+) {
+    if !matches!(
+        (h_mm, phase),
+        (100., 0.) | (50., 0.25) | (25., 0.5) | (12.5, 0.25)
+    ) {
+        return;
+    }
+    let n = base.len();
+    for angle in [0., 0.37, std::f64::consts::FRAC_PI_2] {
+        for (shift, reverse) in [(0, false), (3, false), (0, true), (3, true)] {
+            let transformed: Vec<_> = (0..n)
+                .map(|i| {
+                    let k = if reverse {
+                        (shift + n - i) % n
+                    } else {
+                        (shift + i) % n
+                    };
+                    let p = base[k];
+                    [
+                        1e9 + angle.cos() * p[0] - angle.sin() * p[1],
+                        -1e9 + angle.sin() * p[0] + angle.cos() * p[1],
+                        0.,
+                    ]
+                })
+                .collect();
+            let result = integrate(&transformed, h_mm, phase);
+            for e in 0..n {
+                let original = if reverse {
+                    (shift + n - e - 1) % n
+                } else {
+                    (shift + e) % n
+                };
+                let error_mm2 = (result.edge_areas_mm2[e] - analytic_m2[original] * 1e6).abs();
+                assert!(
+                    error_mm2 <= result.edge_error_bounds_mm2[e],
+                    "h={h_mm} phase={phase} angle={angle} shift={shift} reverse={reverse} edge={e}"
+                );
+                assert!(
+                    (result.edge_areas_mm2[e] - reference.edge_areas_mm2[original]).abs()
+                        <= result.edge_error_bounds_mm2[e]
+                            + reference.edge_error_bounds_mm2[original]
+                );
+            }
+            println!(
+                "transform area_m2={} h={h_mm} phase={phase} angle={angle} shift={shift} reverse={reverse} areas_mm2={:?} bounds_mm2={:?}",
+                analytic_m2.iter().sum::<f64>(),
+                result.edge_areas_mm2,
+                result.edge_error_bounds_mm2
+            );
+        }
+    }
+}
+
 #[test]
 fn u_exact_integral_grid_matrix() {
     // 底左区画の直線/凹端点境界の解析積分。m単位。
     let s = 7. - 24_f64.sqrt();
     let t = (6. * s - 9.).powf(1.5) / 9. + 2. * (3. - s) - (3. - s).powi(3) / 24.;
     let b = s * s / 2. + 2. * (3. - s) + (3. - s).powi(3) / 24.;
-    let expected = [
+    let expected_m2 = [
         12. + 2. * b,
         22.875 - b - t,
         2.25,
@@ -280,38 +368,31 @@ fn u_exact_integral_grid_matrix() {
         2.25,
         22.875 - b - t,
     ];
-    for h in [100., 50., 25., 12.5] {
+    let transformed_m2 = [
+        20.07074872440124,
+        16.311054705156383,
+        2.25,
+        12.139285466321498,
+        14.528570932642996,
+        12.139285466321498,
+        2.25,
+        16.311054705156383,
+    ];
+    let base = u_shape();
+    for h_mm in [100., 50., 25., 12.5] {
         for phase in [0., 0.25, 0.5] {
-            let result = integrate(&u_shape(), h, phase);
-            assert!(
-                (result.edge_areas_mm2.iter().sum::<f64>() - 96e6).abs()
-                    < result.area_roundoff_bound_mm2
-            );
-            assert!((result.edge_areas_mm2.iter().sum::<f64>() * 0.003 - 288000.).abs() < 1e-6);
-            for (e, &a) in expected.iter().enumerate() {
-                assert!(
-                    (result.edge_areas_mm2[e] - a * 1e6).abs() <= result.edge_error_bounds_mm2[e]
-                );
-            }
+            let result = integrate(&base, h_mm, phase);
+            let total_mm2 = result.edge_areas_mm2.iter().sum::<f64>();
+            assert!((total_mm2 - 96e6).abs() < result.area_roundoff_bound_mm2);
+            assert!((total_mm2 * 0.003 - 288000.).abs() < 1e-6);
+            check_edge_areas("U", h_mm, phase, &result, &expected_m2);
             for (a, b) in [(1, 7), (2, 6), (3, 5)] {
                 assert!(
                     (result.edge_areas_mm2[a] - result.edge_areas_mm2[b]).abs()
                         <= result.edge_error_bounds_mm2[a] + result.edge_error_bounds_mm2[b]
                 );
             }
-            println!(
-                "U h={h} phase={phase} areas_m2={:?} bounds_m2={:?}",
-                result
-                    .edge_areas_mm2
-                    .iter()
-                    .map(|x| x / 1e6)
-                    .collect::<Vec<_>>(),
-                result
-                    .edge_error_bounds_mm2
-                    .iter()
-                    .map(|x| x / 1e6)
-                    .collect::<Vec<_>>()
-            );
+            check_transforms(&base, h_mm, phase, &result, &transformed_m2);
         }
     }
 }
@@ -411,7 +492,7 @@ fn deep_c_independent_integral_and_transform_matrix() {
     let s = 4. - 8_f64.sqrt();
     let t = -s * s + 2. * s - (2. - s).powi(3) / 6.;
     let b = (4. - t) / 2.;
-    let expected = [
+    let expected_m2 = [
         9.5 + b,
         1.,
         9.5 + t / 2.,
@@ -421,92 +502,17 @@ fn deep_c_independent_integral_and_transform_matrix() {
         9.5 + b,
         8. + 2. * b,
     ];
-    for h in [100., 50., 25., 12.5] {
+    let base = c_shape();
+    for h_mm in [100., 50., 25., 12.5] {
         for phase in [0., 0.25, 0.5] {
-            let result = integrate(&c_shape(), h, phase);
+            let result = integrate(&base, h_mm, phase);
             assert!((result.polygon_area_mm2 - 64e6).abs() < 1e-6);
             assert!(
                 (result.edge_areas_mm2.iter().sum::<f64>() - 64e6).abs()
                     < result.area_roundoff_bound_mm2
             );
-            for (e, &a) in expected.iter().enumerate() {
-                assert!(
-                    (result.edge_areas_mm2[e] - a * 1e6).abs() <= result.edge_error_bounds_mm2[e]
-                );
-            }
-            println!(
-                "C h={h} phase={phase} areas_m2={:?} bounds_m2={:?}",
-                result
-                    .edge_areas_mm2
-                    .iter()
-                    .map(|x| x / 1e6)
-                    .collect::<Vec<_>>(),
-                result
-                    .edge_error_bounds_mm2
-                    .iter()
-                    .map(|x| x / 1e6)
-                    .collect::<Vec<_>>()
-            );
-        }
-    }
-    let u_expected_m2 = [
-        20.07074872440124,
-        16.311054705156383,
-        2.25,
-        12.139285466321498,
-        14.528570932642996,
-        12.139285466321498,
-        2.25,
-        16.311054705156383,
-    ];
-    for (base, analytic_m2) in [(u_shape(), u_expected_m2), (c_shape(), expected)] {
-        for (h, phase) in [(100., 0.), (50., 0.25), (25., 0.5), (12.5, 0.25)] {
-            let reference = integrate(&base, h, phase);
-            for angle in [0., 0.37, std::f64::consts::FRAC_PI_2] {
-                for (shift, reverse) in [(0, false), (3, false), (0, true), (3, true)] {
-                    let n = base.len();
-                    let transformed: Vec<_> = (0..n)
-                        .map(|i| {
-                            let k = if reverse {
-                                (shift + n - i) % n
-                            } else {
-                                (shift + i) % n
-                            };
-                            let p = base[k];
-                            [
-                                1e9 + angle.cos() * p[0] - angle.sin() * p[1],
-                                -1e9 + angle.sin() * p[0] + angle.cos() * p[1],
-                                0.,
-                            ]
-                        })
-                        .collect();
-                    let result = integrate(&transformed, h, phase);
-                    for e in 0..n {
-                        let original = if reverse {
-                            (shift + n - e - 1) % n
-                        } else {
-                            (shift + e) % n
-                        };
-                        let error_mm2 =
-                            (result.edge_areas_mm2[e] - analytic_m2[original] * 1e6).abs();
-                        assert!(
-                            error_mm2 <= result.edge_error_bounds_mm2[e],
-                            "h={h} phase={phase} angle={angle} shift={shift} reverse={reverse} edge={e}"
-                        );
-                        assert!(
-                            (result.edge_areas_mm2[e] - reference.edge_areas_mm2[original]).abs()
-                                <= result.edge_error_bounds_mm2[e]
-                                    + reference.edge_error_bounds_mm2[original]
-                        );
-                    }
-                    println!(
-                        "transform area_m2={} h={h} phase={phase} angle={angle} shift={shift} reverse={reverse} areas_mm2={:?} bounds_mm2={:?}",
-                        analytic_m2.iter().sum::<f64>(),
-                        result.edge_areas_mm2,
-                        result.edge_error_bounds_mm2
-                    );
-                }
-            }
+            check_edge_areas("C", h_mm, phase, &result, &expected_m2);
+            check_transforms(&base, h_mm, phase, &result, &expected_m2);
         }
     }
 }
