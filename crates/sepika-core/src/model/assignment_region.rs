@@ -190,6 +190,42 @@ impl PlateAssignmentLoss {
     }
 }
 
+fn orphan_plates<Plate: Clone, Id: Eq + std::hash::Hash>(
+    plates: &[Plate],
+    id: impl Fn(&Plate) -> Id,
+    assigned: impl Iterator<Item = Id>,
+) -> Vec<Plate> {
+    if plates.is_empty() {
+        return Vec::new();
+    }
+    let assigned: HashSet<_> = assigned.collect();
+    plates
+        .iter()
+        .filter(|plate| !assigned.contains(&id(plate)))
+        .cloned()
+        .collect()
+}
+
+fn plates_lost_by_region<Plate: Clone, RegionId: Eq + std::hash::Hash>(
+    plates: &[Plate],
+    previous: impl Iterator<Item = (RegionId, usize)>,
+    candidate: impl Iterator<Item = (RegionId, bool)>,
+) -> Vec<Plate> {
+    if plates.is_empty() {
+        return Vec::new();
+    }
+    let mut occupied = HashMap::with_capacity(candidate.size_hint().0);
+    for (region, has_plate) in candidate {
+        // 検証前の候補で ID が重複しても、領域の get と同じく最初の割当を使う。
+        occupied.entry(region).or_insert(has_plate);
+    }
+    previous
+        .filter(|(region, _)| occupied.get(region) != Some(&true))
+        .filter_map(|(_, index)| plates.get(index))
+        .cloned()
+        .collect()
+}
+
 type BoundaryKey = Vec<(SupportMemberId, u64, u64)>;
 
 fn index_by_boundary<'a, Id: Eq + std::hash::Hash>(
@@ -1297,12 +1333,11 @@ impl Model {
         self.validate_assignment_region_identity()
             .map_err(|reason| format!("割当領域は未更新: {reason}"))?;
         let floors = self.floor_assignment_regions.clone();
-        let walls = self.wall_assignment_regions.clone();
-        let floor = self.rebuild_floor_assignment_regions();
-        let wall = self.rebuild_wall_assignment_regions();
-        if let Some(reason) = floor.rejection.or(wall.rejection) {
+        if let Some(reason) = self.rebuild_floor_assignment_regions().rejection {
+            return Err(reason);
+        }
+        if let Some(reason) = self.rebuild_wall_assignment_regions().rejection {
             self.floor_assignment_regions = floors;
-            self.wall_assignment_regions = walls;
             return Err(reason);
         }
         Ok(())
@@ -1311,60 +1346,52 @@ impl Model {
     /// 現在の割当から参照先を失った囲まれた版の入力を返す。版を変更しない。
     pub fn orphan_plate_loss(&self) -> PlateAssignmentLoss {
         PlateAssignmentLoss {
-            slabs: self
-                .slabs
-                .iter()
-                .filter(|s| self.slab_assignment_region(s.id).is_none())
-                .cloned()
-                .collect(),
-            wall_plates: self
-                .wall_plates
-                .iter()
-                .filter(|p| self.wall_plate_assignment_region(p.id).is_none())
-                .cloned()
-                .collect(),
+            slabs: orphan_plates(
+                &self.slabs,
+                |s| s.id,
+                self.floor_assignment_regions
+                    .regions
+                    .iter()
+                    .filter_map(|r| r.assignment.plate()),
+            ),
+            wall_plates: orphan_plates(
+                &self.wall_plates,
+                |p| p.id,
+                self.wall_assignment_regions
+                    .regions
+                    .iter()
+                    .filter_map(|r| r.assignment.plate()),
+            ),
         }
     }
 
     /// 編集候補で失う版の入力。消える割当領域と、除去する既存孤立版を含む。
     pub fn assignment_plate_loss(&self, candidate: &Model) -> PlateAssignmentLoss {
         let mut loss = PlateAssignmentLoss {
-            slabs: self
-                .floor_assignment_regions
-                .regions
-                .iter()
-                .filter(|r| {
-                    candidate
-                        .floor_assignment_regions
-                        .get(r.id)
-                        .and_then(|r| r.assignment.plate())
-                        .is_none()
-                })
-                .filter_map(|r| {
-                    r.assignment
-                        .plate()
-                        .and_then(|id| self.slabs.get(id.index()))
-                })
-                .cloned()
-                .collect(),
-            wall_plates: self
-                .wall_assignment_regions
-                .regions
-                .iter()
-                .filter(|r| {
-                    candidate
-                        .wall_assignment_regions
-                        .get(r.id)
-                        .and_then(|r| r.assignment.plate())
-                        .is_none()
-                })
-                .filter_map(|r| {
-                    r.assignment
-                        .plate()
-                        .and_then(|id| self.wall_plates.get(id.index()))
-                })
-                .cloned()
-                .collect(),
+            slabs: plates_lost_by_region(
+                &self.slabs,
+                self.floor_assignment_regions
+                    .regions
+                    .iter()
+                    .filter_map(|r| Some((r.id, r.assignment.plate()?.index()))),
+                candidate
+                    .floor_assignment_regions
+                    .regions
+                    .iter()
+                    .map(|r| (r.id, r.assignment.plate().is_some())),
+            ),
+            wall_plates: plates_lost_by_region(
+                &self.wall_plates,
+                self.wall_assignment_regions
+                    .regions
+                    .iter()
+                    .filter_map(|r| Some((r.id, r.assignment.plate()?.index()))),
+                candidate
+                    .wall_assignment_regions
+                    .regions
+                    .iter()
+                    .map(|r| (r.id, r.assignment.plate().is_some())),
+            ),
         };
         let existing_orphans = self.orphan_plate_loss();
         loss.slabs.extend(
@@ -1408,31 +1435,20 @@ impl Model {
         }
         let loss = self.orphan_plate_loss();
 
-        let floor_assigned: HashSet<SlabId> = self
-            .floor_assignment_regions
-            .regions
-            .iter()
-            .filter_map(|region| region.assignment.plate())
-            .collect();
-        let before_slabs = self.slabs.len();
-        self.retain_slabs(|slab| floor_assigned.contains(&slab.id));
-        let removed_slabs = before_slabs - self.slabs.len();
-
-        let wall_assigned: HashSet<WallPlateId> = self
-            .wall_assignment_regions
-            .regions
-            .iter()
-            .filter_map(|region| region.assignment.plate())
-            .collect();
-        let before_plates = self.wall_plates.len();
-        self.retain_wall_plates(|plate| wall_assigned.contains(&plate.id));
-        let removed_wall_plates = before_plates - self.wall_plates.len();
+        if !loss.slabs.is_empty() {
+            let removed: HashSet<_> = loss.slabs.iter().map(|slab| slab.id).collect();
+            self.retain_slabs(|slab| !removed.contains(&slab.id));
+        }
+        if !loss.wall_plates.is_empty() {
+            let removed: HashSet<_> = loss.wall_plates.iter().map(|plate| plate.id).collect();
+            self.retain_wall_plates(|plate| !removed.contains(&plate.id));
+        }
 
         PlateOrphanRebuildReport {
             floor,
             wall,
-            removed_slabs,
-            removed_wall_plates,
+            removed_slabs: loss.slabs.len(),
+            removed_wall_plates: loss.wall_plates.len(),
             loss,
         }
     }
