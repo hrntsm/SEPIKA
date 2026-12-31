@@ -236,7 +236,7 @@ impl<'a> Grouped<'a> {
                 "RC柱梁接合部の面内検定と警告",
                 &["節点・最大検定比", "照査事項と対象荷重"],
             );
-            t.is_findings = true;
+            t.kind = TableKind::Findings;
             for (node, review) in &self.reviews {
                 if review.reasons.is_empty() {
                     continue;
@@ -295,7 +295,7 @@ impl<'a> Grouped<'a> {
                 "RC接合部帯筋の推奨間隔",
                 &["対象荷重", "対象節点と推奨事項"],
             );
-            t.is_findings = true;
+            t.kind = TableKind::Findings;
             for (reason, nodes) in &self.hoops {
                 let mut by_load = BTreeMap::<_, Vec<_>>::new();
                 for (node, loads) in nodes {

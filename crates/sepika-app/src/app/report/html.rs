@@ -1,5 +1,5 @@
 use super::{
-    document::{Block, Chapter, Row, Table, HINGE_COLUMNS},
+    document::{Block, Chapter, Row, Table, TableKind, HINGE_COLUMNS},
     links::Index,
     markup::escape,
     SCHEMA_VERSION,
@@ -183,10 +183,10 @@ fn table(
         return;
     }
     out.push_str("<div class=\"scroll\" tabindex=\"0\">");
-    out.push_str(if t.is_findings {
-        "<table class=\"findings\">"
-    } else {
-        "<table>"
+    out.push_str(match t.kind {
+        TableKind::Standard => "<table>",
+        TableKind::Findings => "<table class=\"findings\">",
+        TableKind::Diagnostics => "<table class=\"diagnostics\">",
     });
     out.push_str("<thead><tr>");
     for col in t.columns {
@@ -217,7 +217,7 @@ fn table(
                 out.push_str("<td>");
                 list(out, cell.lines());
                 out.push_str("</td>");
-            } else if t.is_findings && i == 1 {
+            } else if t.kind == TableKind::Findings && i == 1 {
                 out.push_str("<td>");
                 for part in cell
                     .split_inclusive(['。', '\n'])
@@ -241,7 +241,7 @@ fn table(
         if let (Some(pages), Some(target)) = (pages, &row.target) {
             pdf_link(out, pages, &pages.locations[target.id.as_str()][0]);
         }
-        if let (true, [id]) = (t.is_findings, row.links.as_slice()) {
+        if let (TableKind::Findings, [id]) = (&t.kind, row.links.as_slice()) {
             let dest = &index.locations[id.as_str()];
             write!(
                 out,
