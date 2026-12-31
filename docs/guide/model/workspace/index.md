@@ -62,6 +62,10 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファ�
 
 初回はインターネットに接続して開き、「オフライン対応」と表示されるまで待ってください。以降は同じブラウザとプロファイルで、サイトデータが残っていればオフラインでも起動できます。
 
+Web版の起動には WebAssembly と WebGPU が必要です。Relaxed SIMD に対応していないブラウザでも起動を試せます。iPad やスマートフォンでは、画面配置や操作は PC と共通です。小さな画面では一部の項目が収まらず、マウスやキーボードが必要な操作があります。
+
+WebGPU を利用できない、または WebAssembly を読み込めないと表示されたら、OS とブラウザを更新して開き直してください。保存済みの物件は、同じブラウザで「物件一覧」を開ければ「出力」で退避できます。サイトデータを消すと保存済みの物件も消えます。
+
 「更新あり」と表示されたら、保存の完了を確認し、SEPIKA のタブをすべて閉じてから開き直してください。更新に必要なファイルの取得や照合に失敗した場合は、前の版を引き続き使用します。
 
 Windows 版に引き継ぐには、Web版の「OVIKA 出力」で保存したファイルを Windows 版の「開く」で選択します。設計に使う場合は Windows 版で再計算し、結果を確認してください。
@@ -74,6 +78,6 @@ Windows 版に引き継ぐには、Web版の「OVIKA 出力」で保存したフ
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
+**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/storage.js`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
 
 </div>
