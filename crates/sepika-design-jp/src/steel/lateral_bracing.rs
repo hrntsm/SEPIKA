@@ -9,7 +9,7 @@ use sepika_core::{
     section_shape::SectionShape,
 };
 
-/// 柱間節点全長に対する参考数。実配置・補剛性能の適合を表さない。
+/// 柱間大梁の実材軸長に対する必要横補剛箇所数の参考値。実配置・補剛性能は判定しない。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum LateralBracingReference {

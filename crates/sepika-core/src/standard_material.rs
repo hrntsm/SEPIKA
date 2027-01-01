@@ -19,15 +19,8 @@ pub struct StandardMaterialProperties {
     pub fy: Option<f64>,
 }
 
-/// グレード名から標準材料物性を解決する。認識できない名前は `None`。
-///
-/// - コンクリート `FcXX`（`Fc21`・`Fc24` 等）→ 圧縮強度 Fc=XX、Ec は RC 規準式で算定。
-/// - 鉄筋（`SD295A`・`SD345`・`SD390` 等）→ E=205000、規格降伏点。
-/// - 構造用鋼材（`SN400B`・`SS400`・`STKR400`・`SM490` 等）→ E=205000、基準強度 F を降伏点に
-///   （板厚40 mm以下の値）。
-///
-/// 鋼材は対応済みの分類名・種別記号付き名称のみ解決する。
-/// 前後空白は除き、鋼材名の大小文字は区別する。
+/// 材料名の前後の空白を除いて標準物性を求める。未対応の名称は `None`。
+/// 鋼材は大小文字を区別し、板厚 40 mm で求めた基準強度 F（N/mm²）を公称降伏点に使う。
 pub fn standard_material_properties(name: &str) -> Option<StandardMaterialProperties> {
     let n = name.trim();
     if n.is_empty() {

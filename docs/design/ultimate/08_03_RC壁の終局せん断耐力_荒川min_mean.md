@@ -120,7 +120,13 @@ p.714の壁筋比0.45%以上・周辺柱寸法等は、終局変形角からせ�
 
 <div class="impl-ref">
 
-**実装参照**　耐力式は `sepika_section::rc_wall_capacity::wall_shear_ultimate`（`crates/sepika-section/src/rc_wall_capacity.rs`）、参考骨格は `sepika_design_jp::rc::wall_nonlinear::wall_shear_trilinear`（`crates/sepika-design-jp/src/rc/wall_nonlinear.rs`）、壁脚内力と初期耐力の参照は `sepika_element::wall::static_face`・`sepika_solver::nonlinear::wall_reference`（`crates/sepika-solver/src/nonlinear/wall_reference.rs`）。増分解析での更新と終了条件は `crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`、`crates/sepika-solver/src/nonlinear/pushover/driver.rs`。
+**実装参照**
+
+- 耐力式　`wall_shear_ultimate`（`crates/sepika-section/src/rc_wall_capacity.rs`）
+- 参考骨格　`wall_shear_trilinear`（`crates/sepika-design-jp/src/rc/wall_nonlinear.rs`）
+- 壁脚内力と初期耐力の参照　`crates/sepika-solver/src/nonlinear/wall_reference.rs`
+- 増分解析の更新・終了条件　`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`、`crates/sepika-solver/src/nonlinear/pushover/driver.rs`
+- 壁脚面の応力　`sepika_element::wall::static_face`
 
 </div>
 

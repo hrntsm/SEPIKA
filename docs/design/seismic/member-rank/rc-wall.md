@@ -38,7 +38,7 @@ WA〜WCには表の平均せん断応力度の条件に加え、せん断破壊�
 - **最大Dsの指定**　[RC柱と共通の明示指定](../horizontal-capacity/ds-qu.md#最大dsによるrc柱と耐力壁のせん断力の割増し省略)がある階・方向・符号では、上記の1.25倍の割増しを省きます。横筋は対応する異形鉄筋の材種と降伏強度の一致を確認し、Fcが60 N/mm²を超える壁では省略を自動判定しません。
 - **耐力**　保証設計は告示の荒川mean式で、横筋比は等価壁厚換算値を使います。増分解析の復元力用に選択した耐力式やその横筋比の上限とは区別します。壁脚の合成軸力を全断面積で除し、せん断スパン比には壁脚と内法上端の曲げモーメントの大きい方の絶対値を使います。
 - **ファイバーを使う部位**　壁板と側柱ごとに、採用点までの全確定ステップでコンクリートの圧縮ひずみを圧縮強度時ひずみで除した最大値を調べます。鉄筋や引張側のひずみは含めません。圧壊の確認位置は、分割した断面の評価点に限られます。
-- **材端集中ばねの側柱**　等断面の矩形RC側柱では、各確定ステップの実梁面間の軸力と曲げモーメントを使い、実配筋を反映した終局断面で照査します。軸力とせん断力が一定の区間では両端で曲げを調べ、一様圧縮の限界軸力も確認します。
+- **材端集中ばねの側柱**　等断面の矩形RC側柱では、各確定ステップの実梁面間の軸力と曲げモーメントを使い、実配筋を反映した[終局照査専用のRC柱断面](../../../theory/sections/04_コンクリートのヤング係数_Ec.md#終局照査専用のrc柱断面)で照査します。軸力とせん断力が一定の区間では両端で曲げを調べ、一様圧縮の限界軸力も確認します。
 - **設計採用**　圧縮限界に達した場合はWDとし、抵抗の維持を確認できないため採用を保留します。圧縮履歴や断面の釣合いから判定できない場合は該当部位の個別確認を求めます。せん断耐力の超過や算定不能は、WDへの変更や個別確認の登録では解除できません。
 
 ## Ds 判定時の平均せん断応力度
@@ -77,7 +77,7 @@ Ds 判定用の同じ確定状態における壁脚の局所面内せん断力�
 
 SEPIKAが判定に使う壁応答と、線材で記録するひび割れ・降伏の情報には次の違いがあります。
 
-壁応答には、壁単体の局所面内せん断力 \\(Q_w\\) と加力方向への符号付き寄与 \\(Q_{dir}\\) を別々に記録します。定義・合成基準点・入力表と一次資料は[壁単体の確定ステップ応答](../../../guide/results/16_壁の確定ステップ応答.md#壁単体の確定ステップ応答)を参照してください。
+壁応答には、壁単体の局所面内せん断力 \\(Q_w\\) と加力方向への符号付き寄与 \\(Q_{dir}\\) を別々に記録します。合力の定義、合成の基準点、結果の単位と適用範囲は[壁単体の確定ステップ応答](../../../guide/results/16_壁の確定ステップ応答.md#壁単体の確定ステップ応答)を参照してください。
 
 局所正負別 \\(Q_u[+,-]\\) の選択には \\(Q_w\\) の符号を用います。下辺a/bの反転では局所符号と耐力の張力側対応が一緒に反転します。
 
@@ -100,6 +100,13 @@ SEPIKAが判定に使う壁応答と、線材で記録するひび割れ・降�
 
 <div class="impl-ref">
 
-**実装参照**　破壊防止の確認は `crates/sepika-design-jp/src/secondary/holding_ds/wall.rs`、コンクリートの最大圧縮ひずみ比は `FiberSectionState::peak_concrete_compression_ratio`（`crates/sepika-element/src/behavior.rs`）、圧縮履歴の記録は `crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`、保証設計の耐力は `crates/sepika-section/src/rc_wall_capacity.rs`。`sepika_design_jp::secondary::ds_group`（`crates/sepika-design-jp/src/secondary/ds_group.rs`）の `rc_wall_tau_over_fc`・`rc_wall_side_column_eligible`・`rc_wall_type`、壁と側柱の形状確認は `crates/sepika-design-jp/src/secondary/holding_members.rs`、壁の種別判定は `DsInput::rc_wall_rank`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、結果の採用は `App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
+**実装参照**
+
+- 破壊防止の確認・保証設計の耐力　`crates/sepika-design-jp/src/secondary/holding_ds/wall.rs`、`crates/sepika-section/src/rc_wall_capacity.rs`
+- 最大圧縮ひずみ比　`FiberSectionState::peak_concrete_compression_ratio`（`crates/sepika-element/src/behavior.rs`）
+- 圧縮履歴　`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`
+- 壁と側柱の形状・適用条件　`crates/sepika-design-jp/src/secondary/holding_members.rs`、`crates/sepika-design-jp/src/secondary/ds_group.rs`
+- 壁の種別判定　`DsInput::rc_wall_rank`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）
+- 結果の採用　`App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）
 
 </div>

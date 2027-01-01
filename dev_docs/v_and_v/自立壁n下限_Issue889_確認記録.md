@@ -15,7 +15,7 @@
 
 [ICBA書誌](https://www.icba.or.jp/kenchikuhorei/)で2025-06-30刊行と公開リンクを確認。[正誤表（第1版第1刷用、R8.1.22）](https://www.icba.or.jp/zzfilebox/kenshuka/2025seigo.pdf)に740–741頁の訂正はなく、[Q&A（R8.3.27）](https://www.icba.or.jp/zzfilebox/kenshuka/2025qa.pdf)にもn<1を認める根拠は確認できなかった。第1版向け正誤表を第2版本文の代用にせず、第2版の該当本文を直接確認した。全版の差分照合や2020年版との本文同一性は確認していない。
 
-公開元を再確認した採用例は、[層内合算の計算資料 §(7)](https://kke-resp-team.github.io/resp-d-docs/calculation2/03_stress_analysis/03_eccentricity_ratio/index.html)、[公開Q&A（URL1539）](https://support.kozo.co.jp/support/disp.php?p1=1539&q2=bus)、[公開Q&A（URL3736）](https://support.kozo.co.jp/support/disp.php?p1=3736)、[指定柱方式の計算資料 §2.4.2、本文36／PDF39](https://www.structure.jp/manual/be513.pdf#page=39)。いずれも確認した範囲に1未満を明示的に許容する説明はない。係数を入力値とする記述だけでは1未満の根拠にしない。網羅的に「世の中に根拠がない」と証明したものではない。
+公開元を再確認した採用例は、層内合算の計算資料 §(7)、層・方向別の合算と標準柱剛性に関する公開Q&A、指定柱方式の計算資料 §2.4.2、本文36／PDF39。いずれも確認した範囲に1未満を明示的に許容する説明はない。係数を入力値とする記述だけでは1未満の根拠にしない。網羅的に「世の中に根拠がない」と証明したものではない。
 
 原典の代表内柱Dc/Acは、現行の柱別|Q|/|δ|を層内合算するΣKc/ΣAcと無条件に同値ではない。公開採用例は存在するが、D→Kの基準剛性・評価状態、代表内柱から層内合算への置換条件は未確定。この不足を下限採用によって解消した扱いにしない。新近似を導入せず、Rs接続の適否は#740に残す。
 

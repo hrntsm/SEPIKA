@@ -34,8 +34,8 @@
     {
       "path": "README.md",
       "kind": "new-package-documentation",
-      "sha256": "aaa35dc70117bd1eb9110b5cf8199695b72d3a789add9c7c58c1aceb56a68ce6",
-      "bytes": 5201
+      "sha256": "80831999f9b5e7129fa560dfa4d63203a55749376f39303043c60ece72e7c8cf",
+      "bytes": 5019
     },
     {
       "path": "distribution-provenance.json",

@@ -21,6 +21,13 @@ Reには有限な偏心距離と正の有限な弾力半径が必要です。偏
 
 <div class="impl-ref">
 
-**実装参照**　方立て壁の認識は `opening_piers`（`crates/sepika-design-jp/src/secondary/opening_piers.rs`）、別途加算は `validate_additional_walls`（`crates/sepika-design-jp/src/secondary/additional_walls.rs`）、長期軸力重心は `center_of_gravity_from_axial`（`crates/sepika-design-jp/src/secondary/eccentricity_analysis.rs`）、層指標の算定は `compute_story_metrics`（`crates/sepika-design-jp/src/secondary/story_metrics.rs`）、形状係数と必要保有水平耐力の算定は `StoryShape` と `required_capacity_n`（`crates/sepika-design-jp/src/secondary/holding_capacity.rs`）、層指標の集計は `sepika_app::summary::seismic_story_metrics`（`crates/sepika-app/src/summary.rs`）、並進架構の専用解析は `add_seismic_responses`（`crates/sepika-job/src/parallel_seismic.rs`）、Ai地震層せん断力の合力位置は `seismic_layer_resultants`（`crates/sepika-solver/src/statics/analysis/seismic.rs`）、偏心率は `evaluate_story_eccentricity`（`crates/sepika-design-jp/src/secondary/story_eccentricity.rs`）、剛床の方向間連成の同定は `evaluate_story_rigidities`（`crates/sepika-design-jp/src/secondary/story_rigidity.rs`）。
+**実装参照**
+
+- 方立て壁・別途加算　`crates/sepika-design-jp/src/secondary/opening_piers.rs`、`crates/sepika-design-jp/src/secondary/additional_walls.rs`
+- 長期軸力重心・地震層せん断力の合力位置　`crates/sepika-design-jp/src/secondary/eccentricity_analysis.rs`、`crates/sepika-solver/src/statics/analysis/seismic.rs`
+- 並進架構の解析・剛床の方向間連成　`crates/sepika-job/src/parallel_seismic.rs`、`crates/sepika-design-jp/src/secondary/story_rigidity.rs`
+- 偏心率・層指標の算定　`crates/sepika-design-jp/src/secondary/story_eccentricity.rs`、`crates/sepika-design-jp/src/secondary/story_metrics.rs`
+- 形状係数と必要保有水平耐力　`required_capacity_n`（`crates/sepika-design-jp/src/secondary/holding_capacity.rs`）
+- 層指標の集計　`seismic_story_metrics`（`crates/sepika-app/src/summary.rs`）
 
 </div>

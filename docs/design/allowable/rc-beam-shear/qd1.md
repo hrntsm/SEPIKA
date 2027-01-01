@@ -174,6 +174,11 @@ QD1 には第15条解説（pp.174–175）の式（解15.7）と同じ降伏曲�
 
 <div class="impl-ref">
 
-**実装参照**　`sepika_design_jp::rc::beam_slab_qd1`（`crates/sepika-design-jp/src/rc/beam_slab_qd1.rs`）。連続梁の片側協力幅は `sepika_element::frame::beam::continuous_slab_width_mm`、付着の許容応力度は `sepika_design_jp::material_strength::concrete_allowable_bond`、付着割裂の基準強度は `RcUltimateBondPlacement::base_strength` です。
+**実装参照**
+
+- 付着を考慮したスラブ筋の算入　`crates/sepika-design-jp/src/rc/beam_slab_qd1.rs`
+- 連続梁の片側協力幅　`continuous_slab_width_mm`（`crates/sepika-element/src/frame/beam/stiffness_factors.rs`）
+- 付着の許容応力度　`concrete_allowable_bond`（`crates/sepika-design-jp/src/material_strength/concrete.rs`）
+- 付着割裂の基準強度　`RcUltimateBondPlacement::base_strength`（`crates/sepika-design-jp/src/ultimate/rc_bond.rs`）
 
 </div>

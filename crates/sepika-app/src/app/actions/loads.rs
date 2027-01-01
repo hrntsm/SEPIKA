@@ -22,26 +22,9 @@ impl App {
         true
     }
 
-    /// 重力系の標準荷重ケース（DL・LL(架構用)・LL(地震用)）へ自動計算値を同期する。
-    ///
-    /// - 「DL」（kind=Dead・[`sepika_core::model::DL_CASE_NAME`]）: スラブの `loads`（仕上げ等の
-    ///   固定荷重）の分配と、躯体自重（柱梁・壁・ダンパー。
-    ///   `sepika_load::self_weight::self_weight_case_content`）の合算。
-    ///   **二次部材（小梁・間柱）が受け持つ床荷重とその自重は、逐次伝達
-    ///   （`sepika_load::cascade`）が両端反力へ変えて主架構まで運ぶ**ため、
-    ///   `self_weight_case_content` は二次部材の自重を返さない（二重計上の防止）。
-    /// - 「LL(架構用)」（kind=Live）: スラブ用途（`SlabUsage`）から令別表第1 の
-    ///   **骨組用**積載（LL）を分配（長期骨組解析用。用途未設定のスラブは寄与 0）。
-    /// - 「LL(地震用)」（kind=LiveSeismic）: スラブ用途から令別表第1 の地震用積載を
-    ///   分配。`gravity_cases_for_seismic_weight` が LiveSeismic を優先採用するため、
-    ///   地震用重量にはこの（骨組用より小さい）地震用値が算入される（令85条1項）。
-    ///
-    /// 標準重力ケースは一括で同期する。差分は一括で Undo できる。
-    /// 無変更時は履歴を追加せず、対応するケースがなく内容も空の場合は新設しない。
-    ///
-    /// DL に自重を含めるため、階の自動生成（地震用重量）では密度からの自重直接
-    /// 算入を無効にして二重計上を防ぐ。
-    ///
+    /// 固定荷重と架構用・地震用の積載荷重を標準ケースに一括で同期する。
+    /// 手入力は維持し、重力荷重の算定に失敗した場合は古い自動荷重を除く。
+    /// 内容が空のケースは新設しない。変更はまとめて取り消せる。
     pub fn sync_gravity_load_cases_action(&mut self) {
         use sepika_job::auto_loads::{compute_gravity_auto_load_cases, sync_gravity_loads};
 

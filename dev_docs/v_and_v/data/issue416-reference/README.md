@@ -61,5 +61,5 @@ runnerはinspectで導入済みsourceを書き出すため、生成先もTEMPに
 
 配布URL・版・hash・license metadataは [distribution-provenance.json](distribution-provenance.json)、公開一次URLは元の `primary-sources.json` にある。
 参照方式はTri6/P2そりNeumann・平均零拘束で、本番Prandtl/P1とは異なる。
-公開元の[固定版理論](https://raw.githubusercontent.com/robbievanleeuwen/section-properties/v3.10.2/docs/user_guide/theory.rst)と[固定版source](https://github.com/robbievanleeuwen/section-properties/tree/v3.10.2/src/sectionproperties/analysis)はURLで参照し、本文・vendor source・論文・venvを転載しない。
+照合には固定版の理論と実装を用いた。理論の本文、第三者のソースコード、論文、仮想環境は収録していない。
 本番P1との直接比較、現在の代表grid/Windows性能、原Issueの全6Done、最終CI・mergeは本packageの完了範囲に含まない。

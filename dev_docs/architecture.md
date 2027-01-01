@@ -1,17 +1,17 @@
 # アーキテクチャ
 
-SEPIKA は 13 の製品クレートからなります。アプリケーションが編集、永続化、構造計算の
-各系統を組み合わせます。[ADR 0257](adr/0257-crate-dependencies.md) に依存の方針を定めています。
+[製品クレート](../Cargo.toml)は、アプリケーションを介して画面操作、編集、永続化、構造計算、計算書の出力を組み合わせます。[ADR 0257](adr/0257-crate-dependencies.md) に依存の方針を定めています。
 
-主な処理の呼び出し方向を示します。共通のモデルや結果型の参照は省略しています。
+主な処理の呼び出し方向を示します。各クレート名の `sepika-` と、共通のモデルや結果型への参照は省略しています。
 
 ```text
-gui → app ┬→ edit → core
-          ├→ io   → core
-          └→ job  ┬→ design-jp → 解析応答・断面性能・荷重の参照
-                  ├→ solver    → element → section → material
-                  │            → math
-                  └→ load      → core
+desktop → app ┬→ edit → core
+              ├→ io   → core
+              ├→ pdf（Web 版を除く）
+              └→ job ┬→ design-jp → 解析応答・断面性能・荷重の参照
+                     ├→ solver ┬→ element → section → material
+                     │         └→ math
+                     └→ load → core
 ```
 
 ## UI と計算の分担
@@ -42,8 +42,13 @@ GUI が通常依存する製品クレートは `sepika-app` だけです。モ�
 節点表の一括編集は `apply_edits_preserving_assignments` が一度の Undo で取り消せる単位にまとめ、版や入力荷重を失う編集を拒否します。
 [二次部材の親領域](../crates/sepika-core/src/model/secondary.rs)への一点の包含判定を、表示候補と編集時の取付点の確認で共有します。
 [端別偏心の編集](../crates/sepika-edit/src/beam_placement.rs)と[荷重の編集](../crates/sepika-edit/src/section_material/loads.rs)は、確定時点のモデルで適用条件を検証します。
-GUI がファイルを選び、`sepika-app` が[波形の取り込み](../crates/sepika-app/src/app/actions/wave_library.rs)と
-[レポートの保存](../crates/sepika-app/src/app/actions/io.rs)を管理します。
+[計算書の出力](../crates/sepika-desktop/src/ui/output.rs)では、画面で形式と収録範囲を選びます。
+
+1. `sepika-app` が[章と記載内容](../crates/sepika-app/src/app/report/document.rs)を決めます。
+2. PDF を含めるときは[印刷用の文字列と図](../crates/sepika-app/src/app/report/pdf.rs)を `sepika-pdf` に渡します。組版時に物件を読み直したり、解析や検定を実行したりしません。
+3. [PDF・ZIP の書き出し](../crates/sepika-io/src/report.rs)は `sepika-io` が担当します。Web 版の計算書は電子版の ZIP をダウンロードします。
+
+[波形の取り込み](../crates/sepika-app/src/app/actions/wave_library.rs)は `sepika-app` の共通機能です。Windows 版・Web 版の画面から時刻歴解析を開始する操作はありません。
 [波形ファイルの読み込み](../crates/sepika-io/src/wave_library.rs)では、立体と質点系のいずれも同じ読み込みで得た本文と SHA-256 を使います。
 
 静的解析から最大検定比までの責務は [ADR 0261](adr/0261-design-execution.md) に従います。
@@ -55,7 +60,7 @@ GUI がファイルを選び、`sepika-app` が[波形の取り込み](../crates
 | [job](../crates/sepika-job/src/member_design.rs) | [静的解析](../crates/sepika-job/src/static_analysis.rs)と組合せ編集後の再利用で、構成ケースの応答が揃うかを共通の手順で確認する。個別・全組合せの実行順序を管理し、壁展開、検定用の部材情報と共通の重力応答を一回の実行内で再利用する |
 | [design-jp](../crates/sepika-design-jp/src/design_batch.rs) | [標準組合せ](../crates/sepika-design-jp/src/design_load/standard.rs)を生成し、[荷重状態](../crates/sepika-design-jp/src/design_load.rs)と増分解析の長期重力条件を判定する。各位置を検定し、対象・位置・項目ごとに最大検定比と出所を求める |
 | [app](../crates/sepika-app/src/app/actions/design/check.rs) | 保存応答、生成入力、実効係数を照合し、検定対象と応力図の表示対象を管理する。検定履歴の応力源は[検定時の入力](../crates/sepika-app/src/app/result_validity.rs)から復元する。CSV は検定比図と同じ集約規則を使う |
-| gui・io | GUI は範囲の選択と結果の表示、IO はプロジェクトの読み書きを担う |
+| desktop・io | `sepika-desktop` は範囲の選択と結果の表示、`sepika-io` はプロジェクトの読み書きを担う |
 
 [検定式ごとの判定](../crates/sepika-design-jp/src/check_ratio.rs)は、未評価を含む場合も確認できた許容値超過を残します。
 [RC 梁の段別付着照査の入力](../crates/sepika-design-jp/src/ultimate/beam_bond_input.rs)と
@@ -90,7 +95,7 @@ cargo run -p sepika-desktop --locked
 接合部と壁の集計や計算根拠の参照には検定対象と種別を使い、表示ラベルから種別を復元しません。
 画面と CSV は[検定位置の区分](../crates/sepika-design-jp/src/design_position.rs)に表示名を付けます。
 
-時刻歴の波形と層応答分布は、選択中の解析結果を直接参照します。
+共通機能で時刻歴の波形と層応答分布を取得するときは、選択中の解析結果を参照します。
 [時刻歴の部材履歴](../crates/sepika-solver/src/dynamic/timehistory/member.rs)と増分解析は、
 [弦からの材端回転](../crates/sepika-solver/src/common/member_recording.rs)の算定を共有します。
 増分解析の[部材応答](../crates/sepika-solver/src/nonlinear/pushover/types.rs)では、曲げ軸と履歴の採用端を判定します。
@@ -147,7 +152,8 @@ cargo run -p xtask --locked -- check-deps
 | `sepika-edit` | 編集トランザクション |
 | `sepika-job` | 解析の前処理、解析条件の適用、求解と検定の実行順序 |
 | `sepika-app` | 操作の実行、編集履歴、解析結果の採用と保存 |
-| `sepika-desktop` | 画面状態と描画、実行ファイル `sepika-desktop` |
+| [`sepika-pdf`](../crates/sepika-pdf/src/lib.rs) | 印刷用の文字列と図を組版し、PDF を生成 |
+| `sepika-desktop` | Windows 版・Web 版の画面状態と描画、実行ファイル `sepika-desktop` |
 
 ## 関連情報
 

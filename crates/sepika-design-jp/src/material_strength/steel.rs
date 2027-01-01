@@ -5,14 +5,15 @@ use crate::{LoadTerm, SteelCompressionMethod};
 use sepika_core::model::{Material, Section};
 use sepika_core::section_shape::SectionShape;
 
-/// 鋼材の F 値 [N/mm²]（完全一致、板厚 `[mm]` 区分対応）。
+/// 分類名と板厚（mm）から鋼材の基準強度 F（N/mm²）を求める。分類名は完全一致。
 pub use sepika_core::material_grade::steel_f_value;
 
-/// 鋼材の F 値 [N/mm²]（前方一致、板厚 `[mm]` 区分対応）。
+/// 対応する種別記号付きの名称も受け付け、板厚（mm）に応じた基準強度 F（N/mm²）を返す。
+/// 前後の空白を除き、大文字・小文字を区別する。未知の名称は `None`。
 pub use sepika_core::material_grade::steel_f_value_prefix;
 
-/// 通常鋼部材・鋼小梁の実断面最大板厚から F `[N/mm²]` を求める。
-/// 実形状がなければ明示板厚を用いる。対応外の鋼材には未算定理由を返す。
+/// 通常鋼部材・鋼小梁の製品板厚ごとに基準強度を求め、最小の F（N/mm²）を返す。
+/// 形状から板厚を得られない場合は断面の明示値を使う。算定できない場合は理由を返す。
 pub fn section_steel_f(sec: &Section, mat: Option<&Material>) -> Result<f64, String> {
     if let Some(shape) = &sec.shape {
         shape
@@ -60,10 +61,8 @@ pub fn section_steel_f(sec: &Section, mat: Option<&Material>) -> Result<f64, Str
     sepika_core::material_grade::resolve_steel_section_f(sec, mat)
 }
 
-/// F 値の板厚区分判定に用いる最大板厚 `[mm]`。
-///
-/// `Section.shape` があれば形状の最大板厚、なければ `Section.thickness`、
-/// いずれもなければ 40mm 以下区分として扱う。
+/// 断面の製品板厚の最大値（mm）。丸鋼では直径を使う。
+/// 形状から取得できない場合は断面の明示値、明示値もなければ 40 を返す。
 pub fn plate_thickness(sec: &Section) -> f64 {
     sepika_core::material_grade::steel_product_thicknesses(sec)
         .into_iter()

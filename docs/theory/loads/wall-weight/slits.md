@@ -62,6 +62,12 @@ Windows 版の完全スリットで分けた各部分について、外周の縁
 
 <div class="impl-ref">
 
-**実装参照**　`crates/sepika-core/src/model/wall_plate.rs`、`crates/sepika-element/src/wall/misc_wall.rs`、`crates/sepika-core/src/model/wall_weight.rs`、`crates/sepika-load/src/wall_plate_load.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-element/src/frame/beam/slit.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load.rs`、`crates/sepika-element/src/wall/wall_element.rs`。
+**実装参照**
+
+- 壁版と接続条件　`crates/sepika-core/src/model/wall_plate.rs`、`crates/sepika-core/src/model/frame_connections.rs`
+- 壁の重量と分配　`crates/sepika-core/src/model/wall_weight.rs`、`crates/sepika-load/src/wall_plate_load.rs`
+- 雑壁・耐震壁　`crates/sepika-element/src/wall/misc_wall.rs`、`crates/sepika-element/src/wall/wall_element.rs`
+- 梁のスリット・分割　`crates/sepika-element/src/frame/beam/slit.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`
+- 部材荷重　`crates/sepika-element/src/frame/member_load.rs`
 
 </div>
