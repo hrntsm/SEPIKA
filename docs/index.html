@@ -3,44 +3,146 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="建築構造計算一貫プログラム SEPIKA の使い方、解析理論、設計の根拠と電子計算書の例を掲載しています。">
     <title>SEPIKA ドキュメント</title>
     <link rel="stylesheet" href="landing.css">
 </head>
 <body>
+    <header>
+        <h1>
+            <svg class="mark" viewBox="0 0 512 512" fill="currentColor" aria-hidden="true">
+                <path d="M421.993,198.286L342.54,25.24c-4.234-9.234-12.484-15.953-22.375-18.234 c-9.891-2.266-20.266,0.156-28.109,6.609L144.915,134.489c-6.109,5.016-8.594,13.219-6.328,20.797 c2.281,7.578,8.859,13.047,16.719,13.875l29.703,3.156l-42.891,101.469c-2.266,5.344-2.031,11.406,0.609,16.578 c1.25,2.484,8.688,9.406,16.719,16.094c-8.375,21.125-27.469,74.609-12.406,89.063c42.672,40.906,184.953,37.344,186.719-7.109 l-1.375-42.75c9.297-1.344,20.516-4.016,23.438-6.234c4.625-3.484,7.469-8.844,7.781-14.641l5.797-110.016l28.078,10.156 c7.453,2.688,15.766,0.656,21.125-5.156C423.961,213.942,425.305,205.474,421.993,198.286z M172.274,381.724 c-7.469,0-13.531-6.047-13.531-13.516c0-7.453,6.063-13.5,13.531-13.5c7.453,0,13.5,6.047,13.5,13.5 C185.774,375.677,179.727,381.724,172.274,381.724z M288.805,398.505c-7.453,0-13.516-6.047-13.516-13.5 c0-7.469,6.063-13.516,13.516-13.516c7.469,0,13.516,6.047,13.516,13.516C302.321,392.458,296.274,398.505,288.805,398.505z"/>
+                <path d="M73.258,164.661c19,26.594,11.672,60.656-24.078,108.984C2.29,337.005-2.804,395.302,1.008,421.911 c3.797,26.625,62.109,20.281,64.641,2.547c4.297-30.219-22.672-47.359,24.094-145.75c36.734-77.313,7.578-117.859-2.547-128 C77.071,140.583,64.368,155.786,73.258,164.661z"/>
+                <path d="M504.242,251.802c-13.891-30.578-40.297-30.578-23.609,5.563c31.953,59.766-77.843,76.438-72.281,148.719 c1.063,13.922,51.203,18.969,56.984,2.781c6.953-19.469-4.172-26.406,23.641-58.375 C513.523,322.271,518.164,282.38,504.242,251.802z"/>
+                <path d="M372.211,401.567c4.172,41.703-38.766,64.438-38.047,88.609c0.531,17.719,39.094,21.891,44.828,4.688 c14.563-40.313,15.156-77.297,8.344-95.906C381.461,382.927,370.274,382.271,372.211,401.567z"/>
+            </svg>
+            <span>SEPIKA</span> ドキュメント
+        </h1>
+        <a href="#license">ライセンスと免責事項</a>
+        <label>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3C6 3 2.5 7.5 2.5 12.5C2.5 18 7 21 11 21C16 21 12 16 15.5 15.5H18C24 15.5 22 3 12 3Z M7 11H7.6M10 7.5H10.6M15 7.5H15.6M17.5 11H18.1"/></svg>
+            配色
+            <select>
+                <option value="green">若葉</option>
+                <option value="blue">藍</option>
+                <option value="brown">胡桃</option>
+            </select>
+        </label>
+    </header>
     <main>
-        <header>
-            <h1>SEPIKA ドキュメント</h1>
-            <p>日本の建築構造計算一貫プログラム SEPIKA の利用者向けドキュメントです。</p>
-            <div class="web-app">
-                <a class="open-report" href="app/">Web版を開く <span aria-hidden="true">→</span></a>
-                <div>
-                    <strong>PC の Chrome・Edge で S造3階の例題や新規物件を試せます。</strong><br>
-                    計算と自動保存はブラウザ内で行います。設計に使う場合は Windows 版で再計算してください。
+        <div class="start">
+            <section class="web-app" aria-labelledby="web-title">
+                <div class="intro">
+                    <div>
+                        <span class="tag">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7L12 2L21 7V17L12 22L3 17Z M3 7L12 12L21 7 M12 12V22"/></svg>
+                            建築構造計算一貫プログラム
+                        </span>
+                        <h2 id="web-title">SEPIKA を試す</h2>
+                        <p>例題「青葉事務所」<span>（S造3階）</span>で、<span>大梁 G1</span> の断面を変えて検定比を比較できます。</p>
+                        <div class="actions">
+                            <a class="button" href="app/">Web版を開く</a>
+                            <a href="guide/model/workspace/index.html">操作と保存の手順</a>
+                        </div>
+                    </div>
+                    <svg class="frame" viewBox="0 0 420 334" role="img" aria-label="練習用の青葉事務所。2階の Y1 通り、X2〜X3 の大梁 G1 を橙色で表示">
+                        <defs>
+                            <g id="column" stroke="var(--bar)" stroke-linejoin="round">
+                                <path fill="var(--mint)" d="M-3 0V-45L0-47L3-45V0L0 2Z"/>
+                                <path fill="var(--accent)" d="M0 2V-43L3-45V0Z"/>
+                            </g>
+                            <g id="bay" stroke="var(--bar)" stroke-linejoin="round">
+                                <use href="#column"/>
+                                <path fill="var(--accent)" d="M0-43L48-73V-67L0-37Z"/>
+                                <path fill="var(--mint)" d="M-3-45L45-75L48-73L0-43Z"/>
+                            </g>
+                            <g id="row" stroke="var(--bar)">
+                                <path fill="var(--accent)" d="M-3-45L228 28.5V34.5L-3-39Z"/>
+                                <path fill="var(--mint)" d="M-3-45L0-47L231 26.5L228 28.5Z"/>
+                                <path stroke="var(--mint)" d="M-3-40.5L228 33"/>
+                            </g>
+                            <g id="bays">
+                                <use href="#bay"/>
+                                <use href="#bay" x="66" y="21"/>
+                                <use href="#bay" x="165" y="52.5"/>
+                                <use href="#bay" x="231" y="73.5"/>
+                            </g>
+                            <g id="story">
+                                <g transform="translate(96 -60)">
+                                    <use href="#column"/>
+                                    <use href="#column" x="66" y="21"/>
+                                    <use href="#column" x="165" y="52.5"/>
+                                    <use href="#column" x="231" y="73.5"/>
+                                    <use href="#row"/>
+                                </g>
+                                <use href="#bays" x="48" y="-30"/>
+                                <use href="#row" x="48" y="-30"/>
+                                <use href="#bays"/>
+                                <use href="#row"/>
+                            </g>
+                            <circle id="axis" r="11" fill="var(--paper)" stroke="var(--accent)"/>
+                        </defs>
+                        <path fill="var(--mint)" d="M29 211L141 141L394 221.5L282 291.5Z"/>
+                        <path stroke="var(--accent)" stroke-dasharray="4 3" opacity=".7" d="M14 231l138-86M80 252l138-86M179 283.5l138-86M245 304.5l138-86M38 206l278 88.5M86 176l278 88.5M134 146l278 88.5"/>
+                        <g text-anchor="middle" font-size="11" font-weight="600" fill="currentColor">
+                            <use href="#axis" x="14" y="231"/><text x="14" y="235">X1</text>
+                            <use href="#axis" x="80" y="252"/><text x="80" y="256">X2</text>
+                            <use href="#axis" x="179" y="284"/><text x="179" y="288">X3</text>
+                            <use href="#axis" x="245" y="305"/><text x="245" y="309">X4</text>
+                            <use href="#axis" x="310" y="292"/><text x="310" y="296">Y1</text>
+                            <use href="#axis" x="358" y="262"/><text x="358" y="266">Y2</text>
+                            <use href="#axis" x="406" y="232"/><text x="406" y="236">Y3</text>
+                        </g>
+                        <g transform="translate(48 209)" stroke-width=".8">
+                            <use href="#story"/>
+                            <use href="#story" y="-45"/>
+                            <use href="#story" y="-90"/>
+                            <path fill="#ff913d" stroke="#a34313" d="M63-24L66-26L165 5.5L162 7.5V13.5L63-18Z"/>
+                            <path fill="none" stroke="#a34313" d="M63-24L162 7.5M113-4L92 24"/>
+                            <rect x="72" y="14" width="40" height="22" rx="5" fill="#b94712"/>
+                            <text x="92" y="30" text-anchor="middle" fill="white" font-weight="700" font-size="14">G1</text>
+                        </g>
+                    </svg>
                 </div>
-            </div>
-            <p class="downloads">
-                <a href="guide/model/workspace/index.html">操作と保存の手順</a>
-                <a href="#license">ライセンスと免責事項</a>
-            </p>
-        </header>
-        <nav aria-label="ドキュメント">
-            <ul class="books">
-                <li><a href="guide/index.html"><strong>使い方</strong><span>モデルを入力し、解析を実行して結果を確認する</span></a></li>
-                <li><a href="theory/index.html"><strong>解析理論</strong><span>断面性能、荷重、要素剛性、解析手法の根拠を調べる</span></a></li>
-                <li><a href="design/index.html"><strong>設計</strong><span>部材検定、終局耐力、建物全体の耐震評価の根拠を確認する</span></a></li>
-            </ul>
-        </nav>
+                <div class="notice">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11V17M12 7V7.5"/></svg>
+                    <p>WebGPU 対応の PC 版 Chrome・Edge で新規物件も試せます。計算と自動保存はブラウザ内で行います。<strong>設計に使う場合は Windows 版で再計算してください。</strong></p>
+                </div>
+            </section>
+            <nav class="books" aria-label="ドキュメント">
+                <a href="guide/index.html">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20"/></svg>
+                    <span><strong>使い方</strong>モデル入力・解析・結果の確認</span>
+                </a>
+                <a href="theory/index.html">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16L10 6M13 5L18 8M19 11L17 17M7 19L14 19M12 7L15 17M7 17L18 10 M3 17H7V21H3Z M9 3H13V7H9Z M17 7H21V11H17Z M14 17H18V21H14Z"/></svg>
+                    <span><strong>解析理論</strong>断面性能・荷重・剛性・解析手法</span>
+                </a>
+                <a href="design/index.html">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3H19V6H14V18H19V21H5V18H10V6H5Z"/></svg>
+                    <span><strong>設計</strong>部材検定・終局耐力・耐震評価</span>
+                </a>
+            </nav>
+        </div>
         <section class="example" aria-labelledby="example-title">
-            <img src="guide/examples/office/frame.svg" alt="青葉事務所の架構パース。2階正面の2区画を後退させた混構造の事務所">
-            <div>
-                <h2 id="example-title">ルート3の電子計算書</h2>
-                <p>青葉事務所 ／ 1階 RC造・2階 S造 ／ 延べ437.4&nbsp;m²</p>
-                <p>X・Y 各方向の正負で増分解析を行いました。各階の荷重変形曲線と必要保有水平耐力 Qun を比較できます。</p>
-                <a class="open-report" href="guide/examples/office/report/index.html">計算書を HTML で開く <span aria-hidden="true">→</span></a>
-                <p class="downloads">
-                    <a href="guide/preparation/11_出力と保存.html#保有水平耐力の荷重変形関係">4方向の荷重変形図を見る</a>
-                    <a href="guide/examples/office/office.zip" download>電子計算書一式（ZIP）</a>
-                </p>
+            <h2 id="example-title">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2.5H14L19 7.5V21.5H5Z M14 2.5V8H19M8.5 12H15.5M8.5 16H14"/></svg>
+                ルート3の電子計算書
+            </h2>
+            <div class="report">
+                <img src="guide/examples/office/frame.svg" width="440" height="318" alt="混構造の青葉事務所の架構パース。2階正面の中央と右の2スパンを後退させています。">
+                <div>
+                    <h3>青葉事務所 <span>1階 RC造・2階 S造　延べ437.4&nbsp;m²</span></h3>
+                    <p>計算書の例には、練習用とは異なる混構造の建物を使っています。X・Y 各方向の正負で増分解析を行いました。各階の荷重変形曲線と必要保有水平耐力 Qun を比較できます。</p>
+                    <div class="actions">
+                        <a class="button" href="guide/examples/office/report/index.html">計算書を HTML で開く</a>
+                        <a href="guide/preparation/11_出力と保存.html#保有水平耐力の荷重変形関係">4方向の荷重変形図を見る</a>
+                        <a href="guide/examples/office/office.zip" download>
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3V16M6 10L12 16L18 10M3 16V21H21V16"/></svg>
+                            電子計算書一式（ZIP）
+                        </a>
+                    </div>
+                </div>
             </div>
         </section>
         <section class="site-info" aria-labelledby="license">
