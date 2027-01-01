@@ -8,10 +8,36 @@ pub(super) const KINDS: [&str; 6] = [
     "不具合",
     "その他",
 ];
-pub(super) const LABELS: [&str; 3] = [
-    "件名",
-    "現象・困っていること",
-    "期待する動作・比較条件・根拠（任意）",
+pub(super) const FIELDS: [(&str, &str); 8] = [
+    ("件名", "例　短期の梁の検定で採用した応力を確認したい"),
+    (
+        "現象・困っていること",
+        "何をしようとして、どんな結果やメッセージが出ましたか？",
+    ),
+    (
+        "操作・再現手順",
+        "開いた画面、選んだ部材、押したボタンなどを順番に",
+    ),
+    (
+        "期待する動作・結果",
+        "どんな結果や表示があれば作業を進められますか？",
+    ),
+    (
+        "入力・比較条件",
+        "架空の入力例、寸法と単位、荷重組合せ、照査位置など",
+    ),
+    (
+        "根拠・参考情報",
+        "規準の書名・版・条項・ページ、発行元の公開 URL など",
+    ),
+    (
+        "発生頻度・影響",
+        "毎回か特定の条件だけか、作業への影響、試した回避策など",
+    ),
+    (
+        "利用環境の補足",
+        "OS・ブラウザの種類とバージョン、端末、表示倍率など",
+    ),
 ];
 
 pub(super) struct Evidence {
@@ -23,7 +49,7 @@ pub(super) struct Evidence {
 #[derive(Default)]
 pub(super) struct Draft {
     pub kind: usize,
-    pub fields: [String; 3],
+    pub fields: [String; FIELDS.len()],
     pub evidence: Vec<Evidence>,
 }
 
@@ -45,12 +71,13 @@ impl Draft {
     }
 
     pub fn issue(&self) -> Issue {
-        let [title, description, comparison] = &self.fields;
+        let [title, description, rest @ ..] = &self.fields;
         let kind = KINDS[self.kind];
         let mut body = format!("【{kind}】\n{}", description.trim());
-        if !comparison.trim().is_empty() {
-            body.push_str("\n\n### 期待する動作・比較条件・根拠\n");
-            body.push_str(comparison.trim());
+        for ((label, _), value) in FIELDS[2..].iter().zip(rest) {
+            if !value.trim().is_empty() {
+                body.push_str(&format!("\n\n### {label}\n{}", value.trim()));
+            }
         }
         for item in self.evidence.iter().filter(|e| e.included) {
             body.push_str(&format!("\n\n### {}\n", item.label));
@@ -91,10 +118,9 @@ mod tests {
     use super::*;
     #[test]
     fn 未選択の情報は表示用の本文にもリンクにも含めない() {
-        let mut d = Draft {
-            fields: ["梁 & 寸法".into(), "a=1#b+2".into(), "".into()],
-            ..Default::default()
-        };
+        let mut d = Draft::default();
+        d.fields[0] = "梁 & 寸法".into();
+        d.fields[1] = "a=1#b+2".into();
         d.add("診断", "private", false);
         d.add("環境", "OS", true);
         let issue = d.issue();
@@ -108,6 +134,20 @@ mod tests {
         assert!(issue.body.contains("    OS"));
         d.evidence[0].included = true;
         assert!(d.issue().text().contains("private"));
+    }
+    #[test]
+    fn 記入した補足だけを見出し付きで順に渡す() {
+        let mut d = Draft::default();
+        d.fields[1] = "結果が消える".into();
+        d.fields[2] = "梁を選択\n検定を開く".into();
+        d.fields[3] = " 選択を保持 ".into();
+        d.fields[4] = "  \n".into();
+        d.fields[6] = "毎回".into();
+        d.fields[7] = "表示倍率 150%".into();
+        assert_eq!(
+            d.issue().body,
+            "【計算結果の相違】\n結果が消える\n\n### 操作・再現手順\n梁を選択\n検定を開く\n\n### 期待する動作・結果\n選択を保持\n\n### 発生頻度・影響\n毎回\n\n### 利用環境の補足\n表示倍率 150%"
+        );
     }
     #[test]
     fn 長い日本語の本文を切らずにコピーへ回す() {

@@ -109,7 +109,7 @@ fn generate(p: &Project) -> Result<Generate, String> {
 }
 
 #[cfg(windows)]
-fn destination(mut path: PathBuf, ext: &str) -> Result<PathBuf, String> {
+pub(super) fn destination(mut path: PathBuf, ext: &str) -> Result<PathBuf, String> {
     if path.extension().is_none() {
         path.set_extension(ext);
         if path.exists() {
@@ -129,7 +129,7 @@ fn destination(mut path: PathBuf, ext: &str) -> Result<PathBuf, String> {
 #[wasm_bindgen::prelude::wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_name=sepikaDownloadZip)]
-    fn download_zip(data: &[u8], name: &str);
+    pub(super) fn download_zip(data: &[u8], name: &str);
 }
 impl Shell {
     pub(super) fn export_action(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
