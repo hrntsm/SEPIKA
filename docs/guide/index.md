@@ -9,6 +9,8 @@
 
 **「応力解析」「一括検定」で図を更新しても、計算書用の記録は更新されません。** [解析の実行手順](analysis/index.md)で画面から実行できる範囲を確認してください。
 
+式や判定の根拠を調べるときは、[法令・規準とSEPIKAの算定条件](../theory/fundamentals/reference/sources.md)から、原典の箇所とプログラムで使う既定値・適用範囲を確認できます。
+
 ## 画面と基本操作
 
 - [Windows 版とWeb 版の画面と基本操作](model/workspace/index.md)

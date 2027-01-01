@@ -5,7 +5,7 @@
 
 ## スタートから物件を開く
 
-Web 版は[ドキュメントサイト](https://hiron.dev/SEPIKA/)の「Web 版を開く」から起動します。動作確認の基準は WebGPU が使える PC の Chrome と Edge です。スマートフォン・iPad でも起動には WebGPU が必要です。初回はインターネット接続が必要です。
+Web 版は[ドキュメントサイト](https://hiron.dev/SEPIKA/)の「Web版を開く」から起動します。動作確認の基準は WebGPU が使える PC の Chrome と Edge です。スマートフォン・iPad でも起動には WebGPU が必要です。初回はインターネット接続が必要です。
 
 Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファイルを指定して起動すると、その物件を直接開きます。通常の起動では、Windows 版・Web 版ともに利用状況に応じてスタート画面を表示します。
 
@@ -178,6 +178,22 @@ Windows 版に引き継ぐには、Web 版の「OVIKA 出力」で保存した�
 
 <div class="impl-ref">
 
-**実装参照**　`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/src/ui/mobile.rs`、`crates/sepika-desktop/src/ui/mobile/view/tools.rs`、`crates/sepika-desktop/src/ui/mobile/view/grid.rs`、`crates/sepika-desktop/src/ui/batch.rs`、`crates/sepika-desktop/src/ui/build/sections_panel.rs`、`crates/sepika-desktop/src/ui/build/materials_panel.rs`、`crates/sepika-desktop/src/ui/build/frame_panel.rs`、`crates/sepika-desktop/src/ui/review/conditions.rs`、`crates/sepika-desktop/src/ui/build/drawing.rs`、`crates/sepika-desktop/web/touch.js`、`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/storage.js`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
+**実装参照**
+
+- 起動・操作練習　`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`
+- 初期架構・環境設定　`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`
+- リボン・作図領域　`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/build/drawing.rs`
+- 物件ファイル・保存先　`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-desktop/src/ui/storage.rs`
+- 自動保存・復旧　`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-io/src/recovery.rs`
+- 一括編集・架構入力　`crates/sepika-desktop/src/ui/batch.rs`、`crates/sepika-desktop/src/ui/build/frame_panel.rs`
+- 断面・材料の入力　`crates/sepika-desktop/src/ui/build/sections_panel.rs`、`crates/sepika-desktop/src/ui/build/materials_panel.rs`
+- 計算条件・実行　`crates/sepika-desktop/src/ui/review/conditions.rs`、`crates/sepika-app/src/app/calculation.rs`
+- 検定比・出力　`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-desktop/src/ui/output.rs`
+- タッチ操作・モバイル表示　`crates/sepika-desktop/web/touch.js`、`crates/sepika-desktop/src/ui/mobile.rs`
+- モバイルのツール・グリッド　`crates/sepika-desktop/src/ui/mobile/view/tools.rs`、`crates/sepika-desktop/src/ui/mobile/view/grid.rs`
+- Web版の起動・更新　`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/sw.js`
+- Web版の保存　`crates/sepika-desktop/web/storage.js`
+- 架構表示・選択　`crates/sepika-desktop/src/scene.rs`、`crates/sepika-desktop/src/scene/selection.rs`
+- 立体表示・描画　`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/gpu/solid.rs`
 
 </div>

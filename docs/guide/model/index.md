@@ -324,6 +324,17 @@ X形は既定で非接続・座屈拘束なしです。2本を選択して「X�
 
 <div class="impl-ref">
 
-**実装参照**　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-core/src/model/frame_connections.rs`、`crates/sepika-desktop/src/editing/brace.rs`、`crates/sepika-desktop/src/editing/connections.rs`、`crates/sepika-desktop/src/editing/attributes.rs`、`crates/sepika-job/src/prepare.rs`、`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`、`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/envelope.rs`、`crates/sepika-app/src/app/ratio_preview.rs`、`crates/sepika-design-jp/src/design_batch.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`、`crates/sepika-desktop/src/ui/sidebars.rs`、`crates/sepika-desktop/src/ui/detail.rs`、`crates/sepika-desktop/src/ui/sources.rs`、`crates/sepika-job/src/static_analysis.rs`、`crates/sepika-design-jp/src/design_load/combination.rs`、`crates/sepika-solver/src/statics/linear/mod.rs`、`crates/sepika-element/src/frame/member_load/strong_bending.rs`。
+**実装参照**
+
+- 物件・部材属性　`crates/sepika-app/src/app/mod.rs`、`crates/sepika-desktop/src/editing/attributes.rs`
+- ブレース・接続条件　`crates/sepika-desktop/src/editing/brace.rs`、`crates/sepika-desktop/src/editing/connections.rs`、`crates/sepika-core/src/model/frame_connections.rs`
+- 準備計算・荷重組合せ　`crates/sepika-job/src/prepare.rs`、`crates/sepika-design-jp/src/design_load/combination.rs`
+- 静的解析　`crates/sepika-job/src/static_analysis.rs`、`crates/sepika-solver/src/statics/linear/mod.rs`
+- 部材の分割と応答　`crates/sepika-job/src/segment_analysis.rs`、`crates/sepika-solver/src/statics/linear/segments.rs`
+- 部材荷重の断面力・極値　`crates/sepika-element/src/frame/member_load/strong_bending.rs`、`crates/sepika-element/src/frame/member_load/section_extrema.rs`
+- 応力図・包絡　`crates/sepika-app/src/diagram_view.rs`、`crates/sepika-app/src/envelope.rs`
+- 一括検定・検定比　`crates/sepika-design-jp/src/design_batch.rs`、`crates/sepika-app/src/app/ratio_preview.rs`、`crates/sepika-desktop/src/ui/ratios.rs`
+- 変形・結果図　`crates/sepika-app/src/deformation.rs`、`crates/sepika-desktop/src/scene/results.rs`
+- 詳細・根拠の表示　`crates/sepika-desktop/src/ui/sidebars.rs`、`crates/sepika-desktop/src/ui/detail.rs`、`crates/sepika-desktop/src/ui/sources.rs`
 
 </div>

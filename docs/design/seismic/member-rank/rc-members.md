@@ -197,7 +197,7 @@ Q_D=|Q_G|+n|\Delta Q|
 一つの加力で生じる二方向の作用は、同じ確定ステップ・同じ切断側で照査します。以下はSEPIKAの設計上の判断です。
 
 - **二軸曲げ**　架構のばねの選択にかかわらず、実配筋と軸力を用いる検定専用のファイバー断面を使います。
-  - 平面保持を仮定し、圧縮縁がNewRCの圧縮強度時ひずみに達した状態で軸力と曲げ方向の釣合いを解きます。主筋は完全弾塑性です。
+  - 初期接線は[終局照査専用のRC柱断面](../../../theory/sections/04_コンクリートのヤング係数_Ec.md#終局照査専用のrc柱断面)の値です。平面保持を仮定し、圧縮縁が[NewRCの圧縮強度時ひずみ](../../../theory/nonlinear/uniaxial/newrc.md#圧縮側の算定式)に達した状態で軸力と曲げ方向の釣合いを解きます。主筋は完全弾塑性です。
   - 終局後の劣化や架構の応力再配分は更新しません。
   - 区間内で軸力・せん断力が変わるときや断面の釣合いを確認できないときは別途照査です。
 - 矩形柱の二軸せん断はRC規準15条解説の解15.17を準用します。各方向の設計用せん断力をその方向の耐力で除し、二乗和が1以下かを確認します。袖壁は各面内の有効部分だけを含めます。破壊形式が異なる場合も同じ楕円相関を使います。
@@ -347,11 +347,23 @@ SEPIKA の照合方式では、評価時点の応力を用いる既定方式と�
 
 ### 円形柱のせん断破壊防止
 
-#### 採用式と根拠
+#### SEPIKAの採用式
 
-せん断耐力には、等面積正方形に対する大宮ほか（2003）式(1)の修正荒川min式を用います。
+円形柱本体のせん断破壊防止には、[等面積正方形の幅・有効せい・応力中心間距離](#円形柱の応力度と引張鉄筋比)を使った修正荒川min式を採用します。部材種別の表を読むときと、耐力を求めるときで**引張主筋量の取り方が異なります**。
 
-この耐力式では全主筋断面積の1/3を引張主筋面積に用い、補強筋比は正方形幅 \\(b\\) と材軸方向の帯筋間隔 \\(s\\) から \\(p_w=(\pi/4)a_w/(bs)\\) とします。\\(a_w\\) は1組のせん断補強筋断面積です。 [大宮ほか（2003）式(1)](https://data.jci-net.or.jp/data_pdf/25/025-01-2178.pdf#page=3)
+| 用途 | 引張主筋面積 |
+| --- | --- |
+| 部材種別の表の引張鉄筋比 | 等面積正方形の引張側一辺にある主筋（隅筋を含む）の面積 |
+| せん断耐力 \\(Q_{su}\\) | 全主筋断面積 \\(a_g\\) の1/3 |
+
+帯筋1組の断面積を \\(a_w\\) [mm²]、帯筋間隔を \\(s\\) [mm]、帯筋の設計用降伏強度を \\(\sigma_{wy}\\) [N/mm²] とします。
+
+\\[
+p_w=\frac{\pi}{4}\frac{a_w}{bs},\qquad
+p_t=100\frac{a_g/3}{bd},\qquad k_p=0.82p_t^{0.23}
+\\]
+
+\\(p_w\\) は小数、\\(p_t\\) は百分率で代入します。\\(A_g\\) は柱の全断面積 [mm²]、\\(N\\) は圧縮を正とする軸力 [N] です。
 
 \\[
 Q_{su}=b j \left(
@@ -360,17 +372,26 @@ Q_{su}=b j \left(
 \right)
 \\]
 
-\\(k_p=0.82(100(a_g/3)/(bd))^{0.23}\\) とし、\\(a_g\\) は全主筋断面積、\\(\sigma_{wy}\\) は帯筋の設計用降伏強度です。
-
 #### SEPIKAの適用範囲
 
-寸法補正 \\(k_u\\) には、曲線から確認した値を有効せいの区分ごとに下側に採ります。\\(d\\) が160、260、270、280 mm以下の順に1.00、0.83、0.82、0.80とし、280 mmを超える場合は0.72を使います。 [寸法補正の読取値](https://www.jstage.jst.go.jp/article/aijs/65/532/65_KJ00004087886/_pdf#page=4) [寸法補正曲線](https://thesis.pwri.go.jp/files/doken_kyoudoukenkyu_0494_00.pdf#page=71)
+寸法補正 \\(k_u\\) は有効せい \\(d\\) を次の区分に当てはめて決めます。区分間の補間はしません。
 
-自動照査は、充実円形断面、円周一段の通し主筋、十分に定着した普通強度の一重円形スパイラル筋を前提とします。圧縮軸力比 \\(N/(A_gF_c)\\) は0〜0.10、正方形換算後のせん断スパン比 \\(M/(Qd)\\) は1.85〜2.45で、両端の値を含みます。
+| \\(d\\) [mm] | \\(0<d\le160\\) | \\(160<d\le260\\) | \\(260<d\le270\\) | \\(270<d\le280\\) | \\(280<d\\) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| \\(k_u\\) | 1.00 | 0.83 | 0.82 | 0.80 | 0.72 |
 
-補正前のせん断スパン比で適用範囲を確認します。コンクリートの設計基準強度は21〜55 N/mm²、帯筋の設計用降伏強度は345 N/mm²以下、補正後の補強筋比は0.418%以下です。
+充実円形断面で、円周一段の通し主筋と十分に定着した普通強度の一重円形スパイラル筋を前提とします。次の条件をすべて確認します。
 
-耐力式に用いる引張鉄筋比の適用上限は2.5%です。結果欄で帯筋の前提を確認できます。溶接閉鎖型、独立したフック付き円形フープ、その他の形式や適用範囲外は設計者が別途照査します。
+| 確認項目 | 自動照査の範囲 |
+| --- | --- |
+| 圧縮軸力比 \\(N/(A_gF_c)\\) | 0以上0.10以下 |
+| 等面積正方形でのせん断スパン比 \\(\lambda=M/(Qd)\\) | 1.85以上2.45以下。補正前の比で確認し、その値を式に使用 |
+| \\(F_c\\) | 21〜55 N/mm² |
+| 帯筋の設計用降伏強度 | 345 N/mm²以下 |
+| 補正後の帯筋比 \\(p_w\\) | 0.00418以下（0.418%以下） |
+| 耐力用の引張鉄筋比 \\(p_t\\) | 2.5%以下 |
+
+帯筋の前提は結果欄に表示します。溶接閉鎖型、独立したフック付き円形フープ、その他の形式や範囲外の条件では別途照査が必要です。
 
 増分解析の到達判定には、[円形柱の荒川mean式系](../../ultimate/10_02_線材のせん断降伏判定用耐力.md#形状方向からの選択)を用います。
 
@@ -475,6 +496,16 @@ Q_y=\frac{|M_{u,i}|+|M_{u,j}|}{L_0}
 
 <div class="impl-ref">
 
-**実装参照**　形状条件は `crates/sepika-design-jp/src/secondary/rc_column_shape.rs`・`crates/sepika-design-jp/src/secondary/ds_group.rs`、構面内の実面は `crates/sepika-core/src/face_distance/rc_column.rs`、RC柱の採用点の照合は `crates/sepika-app/src/app/actions/design/holding/rc_column.rs`、方向別の確認入力と柱の評価は `crates/sepika-design-jp/src/secondary/rc_column_confirmation.rs`・`crates/sepika-design-jp/src/secondary/rc_column_evaluation.rs`、採用点での応答の収集は `crates/sepika-job/src/holding/rc_column.rs`、確定内力の記録は `crates/sepika-solver/src/nonlinear/pushover/member_response.rs`、部材種別・せん断と段別付着の計算は `crates/sepika-design-jp/src/secondary/rc_column_ds.rs`・`crates/sepika-design-jp/src/secondary/rc_column_ds/resistance.rs`・`crates/sepika-design-jp/src/secondary/rc_column_ds_bond.rs`、圧縮の確認は `crates/sepika-design-jp/src/secondary/rc_column_ds/compression.rs`・`crates/sepika-section/src/rc_capacity.rs`、矩形梁の候補は `rank_new_rc_beam`（`crates/sepika-design-jp/src/secondary/holding_members.rs`）。
+**実装参照**
+
+- 形状条件　`crates/sepika-design-jp/src/secondary/rc_column_shape.rs`、`crates/sepika-design-jp/src/secondary/ds_group.rs`
+- 構面内の実面　`crates/sepika-core/src/face_distance/rc_column.rs`
+- 採用点の照合・応答の収集　`crates/sepika-app/src/app/actions/design/holding/rc_column.rs`、`crates/sepika-job/src/holding/rc_column.rs`
+- 確定内力の記録　`crates/sepika-solver/src/nonlinear/pushover/member_response.rs`
+- 方向別の確認入力・柱の評価　`crates/sepika-design-jp/src/secondary/rc_column_confirmation.rs`、`crates/sepika-design-jp/src/secondary/rc_column_evaluation.rs`
+- 部材種別・せん断耐力　`crates/sepika-design-jp/src/secondary/rc_column_ds.rs`、`crates/sepika-design-jp/src/secondary/rc_column_ds/resistance.rs`
+- 段別付着　`crates/sepika-design-jp/src/secondary/rc_column_ds_bond.rs`
+- 圧縮の照査　`crates/sepika-design-jp/src/secondary/rc_column_ds/compression.rs`、`crates/sepika-section/src/rc_capacity.rs`
+- 矩形梁の候補　`rank_new_rc_beam`（`crates/sepika-design-jp/src/secondary/holding_members.rs`）
 
 </div>

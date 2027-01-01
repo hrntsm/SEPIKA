@@ -140,7 +140,14 @@ K_{2,\gamma}=\frac{Q_u-Q_c}{\gamma_u-\gamma_c}=hK_2
 
 図は上表の接続例です。実線の参考3点と、破線の終局割線を区別して読んでください。
 終局点以降の区間や除荷・再載荷の経路は、この参考3点に定義していません。
-断面検定の参考骨格欄にはQc用面積と第2区間剛性、Q–δ・Q–γの3点を表示します。
+断面検定の「せん断参考骨格」は、実際の解析ばねには使いません。算定できた壁では次の値を記録します。
+
+| 記録 | 値と単位 |
+| --- | --- |
+| ひび割れ耐力 \\(Q_c\\) 用の面積 | 実壁厚×柱心距離（mm²） |
+| 第2区間剛性 | ひび割れ点と終局点を結ぶ勾配（N/mm） |
+| 剛性低下率 \\(\beta_s\\) | 終局割線剛性と純せん断初期剛性の比 |
+| \\(Q\\)–\\(\delta\\)、\\(Q\\)–\\(\gamma\\) | 原点・ひび割れ点・終局点の順で各3点。せん断力はN、純せん断変位はmm、純せん断角はrad |
 
 照合用に桁を残すと、βs=0.151308333333333、δu=26.436085256375 mm、
 γu=0.008812028418792、第2区間勾配は120700.626544296 N/mmです。
@@ -206,7 +213,7 @@ Quの横筋寄与の上限は、等価壁厚換算後の1.2%と、実壁厚基�
 - Fc・実壁厚・柱心距離の欠落、0・負・NaN・∞、面積の積やQcのoverflow
 - βsが0–1の内部にない、Qc≥Qu、非有限値の発生、初期剛性が非正、終局変形がひび割れ変形以下
 
-断面検定の「せん断参考骨格」欄には「未検定」と理由を表示し、参考グラフは表示しません。ゼロ骨格やクランプで有効な結果へ救済しません。
+この場合、「せん断参考骨格」は未検定となり、理由を記録します。値をゼロに置き換えたり上下限に補正したりして骨格を作ることはありません。
 
 **入力変更後**は旧結果を現行結果として再利用せず、現在の入力で再検定してください。
 
@@ -234,6 +241,10 @@ Qcが大きいほど同じ初期剛性で参考ひび割れ点の変形は大き
 
 <div class="impl-ref">
 
-**実装参照**　壁高さと柱心距離の適用範囲は `wall_shear_beta_s_geometry_supported`（`crates/sepika-section/src/rc_wall_capacity.rs`）。`sepika_element::rc_beam_backbone`（`crates/sepika-element/src/rc_beam_backbone.rs`）、`sepika_element::factory::springs`（`crates/sepika-element/src/factory/springs.rs`）、`sepika_design_jp::rc::wall_nonlinear`（`crates/sepika-design-jp/src/rc/wall_nonlinear.rs`）。
+**実装参照**
+
+- 壁高さと柱心距離の適用範囲　`wall_shear_beta_s_geometry_supported`（`crates/sepika-section/src/rc_wall_capacity.rs`）
+- ひび割れ耐力・剛性低下率と折点　`crates/sepika-design-jp/src/rc/wall_nonlinear.rs`
+- 壁ごとの照査と記録　`crates/sepika-design-jp/src/joint_wiring/wall.rs`、`crates/sepika-design-jp/src/wall_check.rs`
 
 </div>

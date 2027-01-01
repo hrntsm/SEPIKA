@@ -22,7 +22,14 @@
 
 最大点指向型で進行方向の第1折点を超えた経験がない場合は、その第1折点を候補として降伏後の勾配による補正を判定します。弾完全塑性リターンマッピング、履歴ばね、ファイバー壁柱との連成のいずれでも、その方向の耐力を使います。
 
-モデル化表示には正負両方のQuを表示します。採用した解析結果がない場合や入力が一致しない場合は未解決と表示します。表示のために初期耐力を再計算しません。
+### 解析結果に残る初期耐力
+
+| 解析 | 記録する内容 |
+| --- | --- |
+| 増分解析・非線形時刻歴解析 | その解析で初期ばねに採用した壁ごとの局所正・負の \\(Q_u\\)（N） |
+| 線形時刻歴解析 | 初期ばねの耐力は記録しない |
+
+現在の入力と対応する解析結果がない場合、別の解析の初期耐力は使えません。初期ばねの値と、[増分中の応力で判定する壁のせん断耐力](shear.md)は区別します。
 
 ## 設定不備による停止
 
@@ -41,6 +48,9 @@ RC 壁では、これに加えて次を検出します。
 
 <div class="impl-ref">
 
-**実装参照**　`crates/sepika-element/src/wall/wall_element.rs`、`crates/sepika-solver/src/nonlinear/wall_reference.rs`。
+**実装参照**
+
+- 初期耐力と静的一次参照　`crates/sepika-element/src/wall/wall_element.rs`、`crates/sepika-solver/src/nonlinear/wall_reference.rs`
+- 増分・時刻歴の結果　`crates/sepika-solver/src/nonlinear/pushover/types.rs`、`crates/sepika-solver/src/dynamic/timehistory/result.rs`
 
 </div>

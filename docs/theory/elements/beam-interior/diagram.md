@@ -32,6 +32,6 @@
 
 <div class="impl-ref">
 
-**実装参照**　断面力の分布は `sepika_element::frame::beam::BeamElement::recover_forces` と `sepika_element::frame::member_load::fixed_internal_local`（`crates/sepika-element/src/frame/member_load.rs`）です。
+**実装参照**　断面力の分布は `BeamElement::recover_forces`（`crates/sepika-element/src/frame/beam/forces.rs`）と `fixed_internal_local`（`crates/sepika-element/src/frame/member_load.rs`）です。
 
 </div>

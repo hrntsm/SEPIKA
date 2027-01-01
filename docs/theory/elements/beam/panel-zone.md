@@ -35,7 +35,7 @@
 
 <div class="impl-ref">
 
-**実装参照**　`sepika_core::panel_zone::panel_connection_offset`、`sepika_element::frame::rigid_arm`（`crates/sepika-element/src/frame/rigid_arm.rs`）です。
+**実装参照**　`panel_connection_offset`（`crates/sepika-core/src/panel_zone.rs`）、`sepika_element::frame::rigid_arm`（`crates/sepika-element/src/frame/rigid_arm.rs`）です。
 
 </div>
 

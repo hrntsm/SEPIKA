@@ -10,23 +10,46 @@
 
 『2025年版 建築物の構造関係技術基準解説書』第2版 6.2.4 イ）（pp.365–370）および 6.4.4（2）2）～3）（pp.425–427）のうち、RC 造・S 造の評価点に関係する条件を整理します。
 
-- Quは全体・部分・局部の崩壊形を考慮します。崩壊形に至る前でも、全層で必要保有水平耐力を超えれば、確認できた耐力をQuとする取扱いがあります。
-- Ds算定で脆性部材を無視した場合は、Quの確認でも同じ部材を除きます。収束、終了目標への到達、数値的な特異のいずれも、それだけでは採用の根拠になりません。
-- Qu算定の外力分布はAi分布が原則です。Qun分布を用いるには、Ai分布での全体崩壊形、又は部分・局部崩壊時の非崩壊部分について別途全体崩壊形等の条件を確認する必要があります。非崩壊層をQun分布で評価しても、崩壊層はAi分布で評価します。特別な調査研究による扱いは別途確認が必要です。
-- RCのDs判定では、全体崩壊形ならその時の応力を用います。部分・局部崩壊形で崩壊していない階は、さらに水平力が作用した場合の崩壊形と応力を別途求めます。解析最終点を無条件に流用できません。余耐力法の利用にも応力比・応力分布等の適用確認が必要であり、自動適用しません。
-- せん断破壊するRC耐力壁を含む階は、壁のせん断破壊時がQuの状態となり、その時の各部材の水平せん断力でDsのβuを評価します。Ds用部材種別の判定、非崩壊部分及び急激な耐力低下の防止を併せて確認してください。
+| 項目 | 解説書で扱う状態 |
+|---|---|
+| Quの評価 | 全体・部分・局部の崩壊形を考慮。増分解析で崩壊形に至る前でも、全層で必要保有水平耐力を超えれば確認した耐力をQuとする扱いがある（p.366） |
+| 脆性部材 | Ds算定で無視した部材はQuの確認でも除く |
+| RCのDs（全体崩壊形） | 崩壊形に達したときの応力を使う |
+| RCのDs（部分・局部崩壊形） | 崩壊していない階では、さらに水平力を加えた場合の崩壊形と応力を別途求める。余耐力法には応力比・応力分布等の適用条件がある |
+| せん断破壊するRC耐力壁を含む階 | 壁のせん断破壊時をQuの状態とし、その時の各部材の水平せん断力でDsのβuを評価。部材種別、非崩壊部分、急激な耐力低下の防止も確認する |
+
+**Qu算定の外力分布**はAi分布が原則です。Qun分布を使う場合は次の条件を確認します。
+
+- Ai分布での全体崩壊形、または部分・局部崩壊時の非崩壊部分について別途確認した全体崩壊形等が必要です。
+- 非崩壊層をQun分布で評価しても、崩壊層はAi分布で評価します。特別な調査研究による扱いは別途確認が必要です。
+
+### SEPIKAの評価点と採用条件
+
+収束、終了目標への到達、数値的な特異のいずれも、それだけで採用を決める条件にはなりません。非崩壊階に解析最終点を無条件に使うことや、余耐力法の自動適用は行いません。
 
 ## 許容変形量での耐力不足
 
-同解説書6.2.4 イ）1）p.366の未崩壊時の取扱いとは別に、SEPIKAでは設計者が定めた[終了目標](../../../theory/analysis/pushover/step-size.md)での耐力を確認します。塑性回転しながら抵抗を維持できる梁端の曲げヒンジでは載荷を続けます。ヒンジが一つも発生していない場合も、目標に達すればQu評価点を選びます。
+SEPIKAは設計者が定めた[終了目標](../../../theory/analysis/pushover/step-size.md)での耐力を、階ごとに確認します。
 
-各階の層切断面力と必要保有水平耐力Qunを算定できる場合、評価点でQuがQunに届かない階は耐力不足です。
+- 梁端の曲げヒンジが塑性回転しながら抵抗を維持できる間は、載荷を続けます。ヒンジが一つも発生していない場合も、目標に達すればQu評価点を選びます。
+- RC耐力壁や指定したRC梁・柱のせん断破壊が許容変形量内で先に確定した場合は、その破壊に応じた評価点と対象階を使います。
+- 非収束や接線剛性の求解失敗、ヒンジ数だけでは架構の不安定や常時荷重の支持喪失を特定できません。
 
-例えば1階がQunの1.10倍、2階が0.95倍なら、2階の不足量は同階のQunの5%です。目標超過後の耐力増加は見込みません。この比較は指定条件での判定です。Dsなどの採用条件が未確認なら、建物全体の合否は保留します。
+### 層ごとの比較と診断
 
-RC梁・柱の付着が未確認の階では、未確定の種別に依存するQunを比較に使いません。他の階や、[付着照査で設計上FDが確定した階](../../ultimate/02_02_RC梁_柱の大地震時の付着照査.md#sepikaでの部材種別とquの採用条件)など、Ds候補からQunを求められる階では、許容変形量での耐力不足を表示します。比較ができても、付着によるQuの採用保留は解除しません。
+評価点での層切断面力の絶対値を \\(Q_u\\)、必要保有水平耐力を \\(Q_{un}\\) とします。目標を超えた後の耐力増加は見込みません。
 
-RC耐力壁や指定したRC梁・柱のせん断破壊が許容変形量内で先に確定した場合は、その破壊に応じた評価点と対象階を用います。非収束や接線剛性の求解失敗、ヒンジ数だけでは架構の不安定や常時荷重の支持喪失を特定できません。
+| 比較できた層の結果 | 診断 |
+|---|---|
+| \\(Q_u \ge Q_{un}\\) | 等しい場合を含め、耐力不足の警告は出さない |
+| \\(Q_u < Q_{un}\\) で、比較用の解析が終了目標に到達 | D07042「許容変形量で耐力不足」 |
+| \\(Q_u < Q_{un}\\) で、比較用の解析が他の理由で終了 | D07042「評価点で耐力不足」 |
+
+例えば1階がQunの1.10倍、2階が0.95倍なら、2階の不足量は同階のQunの5%です。Dsなどの採用条件が未確認なら、建物全体の合否は保留します。
+
+**付着照査が未確認の階**では、未確定の部材種別に依存するQunを比較に使いません。
+
+他の階や、[付着照査で設計上FDが確定した階](../../ultimate/02_02_RC梁_柱の大地震時の付着照査.md#sepikaでの部材種別とquの採用条件)など、Ds候補からQunを求められる階では不足を表示します。比較ができても、付着によるQuの採用保留は解除しません。
 
 ## 指定したRC梁・柱のせん断破壊時のQu
 
@@ -83,7 +106,7 @@ SEPIKA では、両方向とも実梁面間でせん断力が一定と確認で�
 - 先に解析ばねが限界を超えた。
 - 破壊の先後や同時性を確認できない。
 
-Dsに使うには、Ds判定用の解析を保存し、下記の「別途確認した他の崩壊形」で同時点の崩壊形と根拠を登録してください。先行する崩壊が確認された場合はその時点を用います。
+Dsに使うには、Ds判定用の解析を保存し、[別途確認した崩壊形](#別途確認した崩壊形を使う場合)として、同じ確定ステップの崩壊形と根拠を登録してください。先行する崩壊が確認された場合はその時点を用います。
 
 梁・柱の初到達だけでは崩壊形は確定しません。同解説書 pp.425–427 の壁の破壊時のβuの扱いをそのまま梁・柱には適用しません。[非崩壊階で Ds を求める時点](#非崩壊階の応力を用いる場合の注意)も確認してください。
 
@@ -166,6 +189,7 @@ SEPIKA が保持する解析と確定状態は目的ごとに一つです。非�
 - 計算書第12章には加力方向ごとに設計採用を保留した件数と理由を箇条書きで示します。件数は `holding.json` の `reason` の行数です。旧形式で圧縮履歴が保存されていない場合は、増分解析から再実行してください。
 - 個別確認票の対象は、[耐力壁の曲げ圧縮破壊防止](../member-rank/rc-wall.md)を自動判定できない部分、群判定に伴う部材除去時の局部崩壊、設計用FD梁の抵抗維持です。該当する行だけが出力されます。耐力超過は根拠を登録しても解除できません。確認票が空でも計算書に超過や未算定が残る場合は設計に採用できません。
 - 保存する確定応答と壁せん断照査の各ステップには、生成入力のSHA-256を記録します。実行時の入力と照合できない履歴は採用できません。以前の解析結果は再解析が必要です。
+
 ### 個別確認票の書き出し
 
 この操作は SEPIKA のソース一式を使うコマンドです。保存した増分解析結果のある OVIKA ファイルが必要です。方向・符号ごとに Ds 評価点を保存し、必要な Qu 評価点や付着などの入力を確定します。
@@ -399,6 +423,15 @@ RC梁・柱のせん断破壊を伴う部分・局部崩壊を別途確認した
 
 <div class="impl-ref">
 
-**実装参照**　指定部材の適用判定と耐力比は `brittle_shear_ratios`（`crates/sepika-design-jp/src/ultimate/brittle.rs`）、荷重区間の探索は `try_load_step`（`crates/sepika-solver/src/nonlinear/pushover/driver.rs`）、初到達の確認は `brittle_qu`（`crates/sepika-job/src/brittle.rs`）、`PushoverResult::brittle_qu`（`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`）。評価点の照合は `crates/sepika-job/src/holding/points.rs`、層別の比較と採用保留の判定は `DsEvaluation::compare_layers`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、応答の収集は `HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`）。最大Dsの指定は `App::set_holding_maximum_ds_layers`、結果の採用は `App::compute_holding_capacity`、`App::noncollapsed_story_design_ds`（`crates/sepika-app/src/app/actions/design/holding.rs`）、別途解析は `App::separate_steel_ds` と `crates/sepika-job/src/holding/separate.rs`、個別確認は `MemberReview`（`crates/sepika-design-jp/src/secondary/adoption/member_review.rs`）、登録は `App::set_holding_member_reviews`（`crates/sepika-app/src/app/actions/design/holding.rs`）、全体の採用保留の理由は `evaluated_reasons`（`crates/sepika-design-jp/src/secondary/adoption.rs`）。
+**実装参照**
+
+- 指定部材の耐力比　`brittle_shear_ratios`（`crates/sepika-design-jp/src/ultimate/brittle.rs`）
+- 荷重区間の探索　`try_load_step`（`crates/sepika-solver/src/nonlinear/pushover/driver.rs`）
+- せん断破壊への初到達　`crates/sepika-job/src/brittle.rs`、`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`
+- 評価点の照合・応答の収集　`crates/sepika-job/src/holding/points.rs`、`crates/sepika-job/src/holding/mod.rs`
+- 層別の比較と不足の診断　`DsEvaluation::compare_layers`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、`LayerCapacity::compare` と `LayerCapacity::shortfall`（`crates/sepika-design-jp/src/secondary/holding_capacity.rs`）
+- 最大Ds・非崩壊階・個別確認の登録　`App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）
+- 鉄骨の別途解析　`crates/sepika-job/src/holding/separate.rs`
+- 個別確認・採用保留の理由　`crates/sepika-design-jp/src/secondary/adoption/member_review.rs`、`evaluated_reasons`（`crates/sepika-design-jp/src/secondary/adoption.rs`）
 
 </div>
