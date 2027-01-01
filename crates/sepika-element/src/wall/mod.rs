@@ -17,10 +17,9 @@ pub(crate) fn add_surrounding_frame(
     model: &mut sepika_core::model::Model,
     wall: &sepika_core::model::ElementData,
 ) {
-    use sepika_core::ids::{ElemId, SectionId};
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis, Section,
-    };
+    use crate::frame_members::beam;
+    use sepika_core::ids::SectionId;
+    use sepika_core::model::{ElementData, FrameSectionUse, Section};
 
     let g = wall_element::wall_element_geometry(wall, model).expect("壁の幾何を取得できない");
     let base = model.elements.iter().map(|e| e.id.0).max().unwrap_or(0) + 1;
@@ -34,19 +33,8 @@ pub(crate) fn add_surrounding_frame(
         .enumerate()
     {
         model.elements.push(ElementData {
-            id: ElemId(base + i as u32),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![a, b],
             section: Some(section_id),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
+            ..beam(base + i as u32, a.0, b.0)
         });
     }
 }

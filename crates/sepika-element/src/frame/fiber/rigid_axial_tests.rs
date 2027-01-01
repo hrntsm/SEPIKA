@@ -1,7 +1,7 @@
 use super::*;
 use crate::factory::StrengthBasis;
 use approx::assert_relative_eq;
-use sepika_core::model::{ElementKind, EndCondition, PropertyBasis, RigidZone};
+use sepika_core::model::{EndCondition, PropertyBasis, RigidZone};
 
 fn axial_trial(member: &mut dyn ElementBehavior, delta: f64, previous: &mut f64, ctx: &Ctx) -> f64 {
     let mut du = LocalVec {
@@ -15,7 +15,6 @@ fn axial_trial(member: &mut dyn ElementBehavior, delta: f64, previous: &mut f64,
 
 #[test]
 fn usual_factory_rigid_axial_yield_unloading_and_work_use_node_length_and_actual_section() {
-    let kind = ElementKind::Beam;
     for end in [
         EndCondition::Fixed,
         EndCondition::Pinned,
@@ -23,7 +22,6 @@ fn usual_factory_rigid_axial_yield_unloading_and_work_use_node_length_and_actual
     ] {
         for sign in [-1.0, 1.0] {
             let mut model = super::tests::build_test_model(Some(80000.0));
-            model.elements[0].kind = kind;
             model.elements[0].end_cond = [end, end];
             model.elements[0].rigid_zone = RigidZone {
                 length_i: 100.0,
@@ -154,7 +152,7 @@ fn usual_factory_rigid_axial_yield_unloading_and_work_use_node_length_and_actual
                 0.0,
                 epsilon = 1e-3
             );
-            println!("{kind:?} {end:?} sign={sign}: Lnode=3000 Lfree=2850 Lp={lp}, Npeak={peak:.12e}, residual_delta={residual_delta:.12e}");
+            println!("{end:?} sign={sign}: Lnode=3000 Lfree=2850 Lp={lp}, Npeak={peak:.12e}, residual_delta={residual_delta:.12e}");
         }
     }
 }

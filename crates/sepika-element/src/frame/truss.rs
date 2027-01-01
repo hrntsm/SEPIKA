@@ -178,86 +178,9 @@ impl ElementBehavior for TrussElement {
 mod tests {
     use super::*;
     use crate::behavior::LocalVec;
-    use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Material, MaterialCategory,
-        Node, RigidZone, Section,
-    };
-
-    fn make_model(p0: [f64; 3], p1: [f64; 3]) -> (Model, ElementData) {
-        let model = Model {
-            nodes: vec![
-                Node {
-                    id: NodeId(0),
-                    coord: p0,
-                    restraint: Default::default(),
-                    mass: None,
-                    story: None,
-                    support_spring: None,
-                },
-                Node {
-                    id: NodeId(1),
-                    coord: p1,
-                    restraint: Default::default(),
-                    mass: None,
-                    story: None,
-                    support_spring: None,
-                },
-            ],
-            sections: vec![Section {
-                frame_use: None,
-                id: SectionId(0),
-                name: "brace".to_string(),
-                area: 2000.0,
-                iy: 5.0e6,
-                iz: 5.0e6,
-                j: 0.0,
-                depth: 100.0,
-                width: 100.0,
-                as_y: 0.0,
-                as_z: 0.0,
-                floor: None,
-                panel_thickness: None,
-                thickness: None,
-                shape: None,
-                material: Some(MaterialId(0)),
-                rebar_material: None,
-                shear_rebar_material: None,
-                property_basis: Default::default(),
-            }],
-            materials: vec![Material {
-                approved_rebar: Default::default(),
-                strength_factor: None,
-                concrete_class: Default::default(),
-                id: MaterialId(0),
-                name: "steel".to_string(),
-                category: MaterialCategory::Steel,
-                young: 205000.0,
-                poisson: 0.3,
-                density: 7.85e-9,
-                shear: None,
-                fc: None,
-                fy: Some(235.0),
-            }],
-            ..Default::default()
-        };
-        let data = ElementData {
-            id: ElemId(0),
-            kind: ElementKind::Brace,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Pinned, EndCondition::Pinned],
-            force_regime: ForceRegime::default(),
-            rigid_zone: RigidZone::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        };
-        (model, data)
-    }
+    use crate::frame::test_support::brace_model;
+    use sepika_core::ids::{MaterialId, NodeId, SectionId};
+    use sepika_core::model::{ElementKind, ForceRegime, MaterialCategory};
 
     fn assert_total_mass(behavior: &dyn ElementBehavior, expected: f64) {
         for mode in [MassOption::Lumped, MassOption::Consistent] {
@@ -301,7 +224,7 @@ mod tests {
                     15600.0 - (4.0 - std::f64::consts::PI) * (30.0_f64.powi(2) - 20.0_f64.powi(2)),
                 ),
             ] {
-                let (mut model, data) = make_model([0.0; 3], end);
+                let (mut model, data) = brace_model(end);
                 let mut section = shape.to_section(SectionId(0), "直接入力保護".into());
                 let supplied_area = section.area;
                 section.property_basis.area = PropertyBasis::Supplied;
@@ -391,7 +314,7 @@ mod tests {
                 }
                 _ => unreachable!(),
             };
-            let (mut model, data) = make_model([0.0; 3], [3000.0, 0.0, 0.0]);
+            let (mut model, data) = brace_model([3000.0, 0.0, 0.0]);
             model.sections[0] = section;
             let truss = TrussElement::try_new(&data, &model).unwrap();
             assert_eq!(truss.a, entry.area);
@@ -410,7 +333,7 @@ mod tests {
             horizontal_thick: 10.0,
             corner_r: None,
         };
-        let (mut model, data) = make_model([0.0; 3], [3000.0, 0.0, 0.0]);
+        let (mut model, data) = brace_model([3000.0, 0.0, 0.0]);
         let mut section = shape
             .input_section(SectionId(0), "未知寸法".into())
             .unwrap();
@@ -430,7 +353,7 @@ mod tests {
         let table_only = TrussElement::try_new(&data, &model).unwrap();
         assert_total_mass(&table_only, 7.85e-9 * 8184.0 * 3000.0);
         for r in [Some(-1.0), Some(f64::NAN), Some(f64::INFINITY), Some(151.0)] {
-            let (mut model, data) = make_model([0.0; 3], [3000.0, 0.0, 0.0]);
+            let (mut model, data) = brace_model([3000.0, 0.0, 0.0]);
             model.sections[0].shape = Some(SectionShape::SteelBox {
                 height: 500.0,
                 width: 300.0,
@@ -447,7 +370,7 @@ mod tests {
 
     #[test]
     fn shapeless_direct_properties_keep_both_brace_mass_modes() {
-        let (model, data) = make_model([0.0; 3], [1000.0, 2000.0, 2000.0]);
+        let (model, data) = brace_model([1000.0, 2000.0, 2000.0]);
         let truss = TrussElement::try_new(&data, &model).unwrap();
         assert_eq!(truss.a, 2000.0);
         assert_total_mass(&truss, 0.0471);
@@ -455,7 +378,7 @@ mod tests {
 
     #[test]
     fn test_global_stiffness_matches_t_tt_projection() {
-        let (model, data) = make_model([0.0, 0.0, 0.0], [3000.0, 0.0, 4000.0]);
+        let (model, data) = brace_model([3000.0, 0.0, 4000.0]);
         let truss = TrussElement::new(&data, &model);
         let ctx = Ctx { model: &model };
         let k_global = truss.tangent_stiffness(&ctx);
@@ -487,7 +410,7 @@ mod tests {
 
     #[test]
     fn test_rigid_body_translation_gives_zero_force() {
-        let (model, data) = make_model([0.0, 0.0, 0.0], [3000.0, 4000.0, 0.0]);
+        let (model, data) = brace_model([3000.0, 4000.0, 0.0]);
         let mut truss = TrussElement::new(&data, &model);
         let du = LocalVec {
             data: SmallVec::from_vec(vec![
@@ -504,7 +427,7 @@ mod tests {
 
     #[test]
     fn test_axial_force_matches_ea_over_l() {
-        let (model, data) = make_model([0.0, 0.0, 0.0], [4000.0, 0.0, 0.0]);
+        let (model, data) = brace_model([4000.0, 0.0, 0.0]);
         let mut truss = TrussElement::new(&data, &model);
         let ctx = Ctx { model: &model };
         let ea_l = truss.e * truss.a / truss.length;
@@ -523,7 +446,7 @@ mod tests {
     fn defaults_follow_member_use_before_orientation_and_ignore_material() {
         use sepika_core::model::FrameSectionUse;
         use ForceRegime::{ByRole, ConcentratedSpring, Fiber};
-        let (mut model, mut member) = make_model([0.; 3], [5000., 0., 0.]);
+        let (mut model, mut member) = brace_model([5000., 0., 0.]);
         member.force_regime = ByRole;
         for category in [MaterialCategory::Steel, MaterialCategory::Concrete] {
             model.materials[0].category = category;
@@ -562,7 +485,7 @@ mod tests {
     #[test]
     fn incremental_steel_brace_caps_force_and_unloads_from_the_committed_extension() {
         use crate::factory::{build_nonlinear_behavior, AnalysisKind, StrengthBasis};
-        let (mut model, data) = make_model([0.; 3], [5000., 0., 0.]);
+        let (mut model, data) = brace_model([5000., 0., 0.]);
         model.sections[0].iz = 20.0e6;
         model.elements.push(data.clone());
         let ctx = Ctx { model: &model };
@@ -634,7 +557,7 @@ mod tests {
             ),
         ] {
             for reverse in [false, true] {
-                let (mut model, mut data) = make_model([0.0; 3], [3000.0, 4000.0, 0.0]);
+                let (mut model, mut data) = brace_model([3000.0, 4000.0, 0.0]);
                 data.end_offsets_mm = offsets;
                 if reverse {
                     data.nodes.reverse();
@@ -759,7 +682,7 @@ mod tests {
 
     #[test]
     fn xyz_brace_invalid_end_geometry_is_a_checked_error() {
-        let (model, data) = make_model([0.0; 3], [3000.0, 4000.0, 0.0]);
+        let (model, data) = brace_model([3000.0, 4000.0, 0.0]);
         let mut invalid = data.clone();
         invalid.end_offsets_mm = [[0.0; 3], [-3000.0, -4000.0, 0.0]];
         assert!(TrussElement::try_new(&invalid, &model).is_err());
@@ -782,7 +705,7 @@ mod tests {
             .err()
             .unwrap()
             .contains("断面"));
-        let mut invalid = model.clone();
+        let mut invalid = model;
         invalid.materials.clear();
         assert!(TrussElement::try_new(&data, &invalid)
             .err()

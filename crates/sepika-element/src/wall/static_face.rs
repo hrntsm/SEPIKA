@@ -595,44 +595,39 @@ mod tests {
     }
 
     #[test]
-    fn frame_representations_preserve_common_face_and_reject_invalid_bindings() {
-        let kind = ElementKind::Beam;
+    fn 同一の壁脚状態で両せん断式を照合し不正な側柱を拒否する() {
         let mut model = fixture::expanded_model();
-        for frame in &mut model.elements[..4] {
-            frame.kind = kind;
-        }
         let state = recover(&model, &rows()).unwrap();
         assert_eq!(state.compression_n, 1_200_000.0);
         assert_eq!(state.shear_n, 200_000.0);
         assert_eq!(state.moment_nmm, -1.29e9);
         assert_eq!(state.physical_area_mm2, 1_332_000.0);
         assert_eq!(state.depth_mm, 4600.0);
-        if kind == ElementKind::Beam {
-            // 柱脚の主筋を左右で減増しても、せん断ばねの正負の耐力は中央断面で決まる。
-            for (column, bar_count) in [(ElemId(0), 3), (ElemId(1), 6)] {
-                let mut foot = model.sections[0].clone();
-                let id = sepika_core::ids::SectionId(model.sections.len() as u32);
-                foot.id = id;
-                let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut foot.shape else {
-                    unreachable!()
-                };
-                rebar.x = vec![bar_count];
-                model.sections.push(foot);
-                model.set_member_end_sections(column, [Some(id), None]);
-            }
-            let original_method = model.stress_cfg.rc_wall_shear_method;
-            for (method, expected) in [
-                (
-                    sepika_core::model::RcWallShearMethod::ArakawaMin,
-                    2_006_534.471365995,
-                ),
-                (
-                    sepika_core::model::RcWallShearMethod::ArakawaMean,
-                    2_676_420.1354640694,
-                ),
-            ] {
-                model.stress_cfg.rc_wall_shear_method = method;
-                let qu =
+        // 柱脚の主筋を左右で減増しても、せん断ばねの正負の耐力は中央断面で決まる。
+        for (column, bar_count) in [(ElemId(0), 3), (ElemId(1), 6)] {
+            let mut foot = model.sections[0].clone();
+            let id = sepika_core::ids::SectionId(model.sections.len() as u32);
+            foot.id = id;
+            let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut foot.shape else {
+                unreachable!()
+            };
+            rebar.x = vec![bar_count];
+            model.sections.push(foot);
+            model.set_member_end_sections(column, [Some(id), None]);
+        }
+        let original_method = model.stress_cfg.rc_wall_shear_method;
+        for (method, expected) in [
+            (
+                sepika_core::model::RcWallShearMethod::ArakawaMin,
+                2_006_534.471365995,
+            ),
+            (
+                sepika_core::model::RcWallShearMethod::ArakawaMean,
+                2_676_420.1354640694,
+            ),
+        ] {
+            model.stress_cfg.rc_wall_shear_method = method;
+            let qu =
                 super::super::wall_element::WallElement::directional_shear_capacity_at_reference(
                     &model.elements[4],
                     &model,
@@ -641,11 +636,10 @@ mod tests {
                     [6450.0 / 4600.0; 2],
                 )
                 .unwrap();
-                assert!((qu[0] - expected).abs() < 1e-6);
-                assert_eq!(qu[0], qu[1]);
-            }
-            model.stress_cfg.rc_wall_shear_method = original_method;
+            assert!((qu[0] - expected).abs() < 1e-6);
+            assert_eq!(qu[0], qu[1]);
         }
+        model.stress_cfg.rc_wall_shear_method = original_method;
         model.sections[0].frame_use = None;
         let error = recover(&model, &rows()).unwrap_err();
         assert!(error.contains("側柱には柱用断面が必要"), "{error}");

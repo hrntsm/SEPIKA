@@ -318,10 +318,10 @@ pub fn apply_auto_panel_zones(model: &mut Model) -> Result<Vec<GeneratedPanel>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::dof::Dof6Mask;
+    use crate::frame_members::node;
+    use crate::panel_joint_model::{h_beam, h_col, l_frame_geometry, member, rc_rect_shape};
     use sepika_core::ids::{MaterialId, SectionId};
-    use sepika_core::model::{FrameSectionUse, Material, Node, Section};
-    use sepika_core::model::{MaterialCategory, PanelZoneMode};
+    use sepika_core::model::{FrameSectionUse, Material, MaterialCategory, PanelZoneMode, Section};
     use sepika_core::panel_zone::resolve_panel_joint;
 
     use sepika_core::section_shape::SectionShape;
@@ -389,31 +389,9 @@ mod tests {
         }
     }
 
-    fn member(id: u32, n0: u32, n1: u32, sec: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(n0), NodeId(n1)],
-            section: Some(SectionId(sec)),
-            local_axis: LocalAxis {
-                ref_vector: if sec == 1 {
-                    [1.0, 0.0, 0.0]
-                } else {
-                    [0.0, 0.0, 1.0]
-                },
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
-
     /// 柱 1 本・梁 1 本の S 造 L 型接合部モデル。`col_shape` で柱断面を差し替える。
     fn l_frame(col_shape: SectionShape) -> Model {
-        l_frame_with_beam(col_shape, h_shape(600.0, 200.0, 11.0, 17.0), 600.0)
+        l_frame_with_beam(col_shape, h_beam(), 600.0)
     }
 
     fn rectangular_tube_frame() -> Model {
@@ -432,44 +410,21 @@ mod tests {
         beam_shape: SectionShape,
         beam_depth: f64,
     ) -> Model {
-        let node = |id: u32, coord: [f64; 3]| Node {
-            id: NodeId(id),
-            coord,
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        };
+        let mut column = section(1, col_shape, 400.0);
+        column.frame_use = Some(FrameSectionUse::Column);
         Model {
-            nodes: vec![
-                node(0, [0.0, 0.0, 3000.0]),
-                node(1, [6000.0, 0.0, 3000.0]),
-                node(2, [0.0, 0.0, 0.0]),
-            ],
-            sections: vec![
-                {
-                    let mut section = section(0, beam_shape, beam_depth);
-                    section.frame_use = Some(FrameSectionUse::Girder);
-                    section
-                },
-                {
-                    let mut section = section(1, col_shape, 400.0);
-                    section.frame_use = Some(FrameSectionUse::Column);
-                    section
-                },
-            ],
+            sections: vec![section(0, beam_shape, beam_depth), column],
             materials: vec![
                 test_material(0, MaterialCategory::Steel),
                 test_material(1, MaterialCategory::Concrete),
             ],
-            elements: vec![member(0, 0, 1, 0), member(1, 2, 0, 1)],
-            ..Default::default()
+            ..l_frame_geometry()
         }
     }
 
     #[test]
     fn test_panel_generation_offsets_and_disabled_mode_lifecycle() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
+        let mut model = l_frame(h_col());
         let panels = apply_auto_panel_zones(&mut model).unwrap();
         assert_eq!(panels.len(), 1);
         assert_eq!(panels[0].node, NodeId(0));
@@ -564,30 +519,9 @@ mod tests {
         assert_eq!(model.elements[0].rigid_zone.panel_offset_j, 200.0);
     }
 
-    /// RC 矩形柱断面。
-    fn rc_shape(b: f64, d: f64) -> SectionShape {
-        use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
-        SectionShape::RcColumnRect {
-            b,
-            d,
-            rebar: RcRectColumnRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(25.0),
-                x: vec![4],
-                y: vec![4],
-                cover: 40.0,
-                hoop: RectColumnHoop {
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs_x: 2,
-                    legs_y: 2,
-                },
-            },
-        }
-    }
-
     #[test]
     fn test_rc_column_gets_no_panel() {
-        let rc = rc_shape(700.0, 700.0);
+        let rc = rc_rect_shape(700.0, 700.0);
         let mut model = l_frame(rc);
         model.sections[1].material = Some(MaterialId(1));
         let panels = apply_auto_panel_zones(&mut model).unwrap();
@@ -618,11 +552,7 @@ mod tests {
 
     #[test]
     fn test_rc_beam_gets_no_panel_even_with_steel_column() {
-        let mut model = l_frame_with_beam(
-            h_shape(400.0, 400.0, 13.0, 21.0),
-            rc_shape(400.0, 700.0),
-            700.0,
-        );
+        let mut model = l_frame_with_beam(h_col(), rc_rect_shape(400.0, 700.0), 700.0);
         model.sections[0].material = Some(MaterialId(1));
         let panels = apply_auto_panel_zones(&mut model).unwrap();
         assert!(panels.is_empty(), "RC 梁の接合部は対象外");
@@ -631,18 +561,11 @@ mod tests {
 
     #[test]
     fn test_mixed_beams_get_no_panel() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
-        model.nodes.push(Node {
-            id: NodeId(3),
-            coord: [0.0, 6000.0, 3000.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
+        let mut model = l_frame(h_col());
+        model.nodes.push(node(3, [0.0, 6000.0, 3000.0]));
         model
             .sections
-            .push(section_with_mat(2, rc_shape(400.0, 700.0), 700.0, 1));
+            .push(section_with_mat(2, rc_rect_shape(400.0, 700.0), 700.0, 1));
         model.elements.push(member(2, 0, 3, 2));
 
         let panels = apply_auto_panel_zones(&mut model).unwrap();
@@ -694,7 +617,7 @@ mod tests {
             if disabled {
                 candidate.panel_zone = PanelZoneMode::None;
             } else {
-                candidate.sections[0].shape = Some(rc_shape(400.0, 600.0));
+                candidate.sections[0].shape = Some(rc_rect_shape(400.0, 600.0));
                 candidate.sections[0].material = Some(MaterialId(1));
             }
             apply_auto_panel_zones(&mut candidate).unwrap();
@@ -799,15 +722,8 @@ mod tests {
 
     #[test]
     fn test_diagonal_member_does_not_get_panel_offset() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
-        model.nodes.push(Node {
-            id: NodeId(3),
-            coord: [3000.0, 0.0, 6000.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
+        let mut model = l_frame(h_col());
+        model.nodes.push(node(3, [3000.0, 0.0, 6000.0]));
         let mut brace_section = model.sections[0].clone();
         brace_section.id = SectionId(2);
         brace_section.frame_use = Some(FrameSectionUse::Brace);
@@ -835,7 +751,7 @@ mod tests {
 
     #[test]
     fn test_rigid_length_takes_larger_of_zone_and_offset() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
+        let mut model = l_frame(h_col());
         model.elements[0].rigid_zone.length_i = 500.0;
         model.elements[0].rigid_zone.source_i = sepika_core::model::ZoneSource::Manual;
         model.elements[1].rigid_zone.length_j = 10.0;
@@ -857,7 +773,7 @@ mod tests {
 
     #[test]
     fn test_offsets_survive_rigid_zone_recomputation() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
+        let mut model = l_frame(h_col());
         apply_auto_panel_zones(&mut model).unwrap();
         let before: Vec<_> = model
             .elements
@@ -886,14 +802,7 @@ mod tests {
 
         let build = |upper_first: bool| {
             let mut model = l_frame(thick.clone());
-            model.nodes.push(Node {
-                id: NodeId(3),
-                coord: [0.0, 0.0, 6000.0],
-                restraint: Dof6Mask::FREE,
-                mass: None,
-                story: None,
-                support_spring: None,
-            });
+            model.nodes.push(node(3, [0.0, 0.0, 6000.0]));
             let mut thin_section = section(2, thin.clone(), 400.0);
             thin_section.frame_use = Some(FrameSectionUse::Column);
             model.sections.push(thin_section);
@@ -925,7 +834,7 @@ mod tests {
 
     #[test]
     fn test_column_only_node_gets_no_panel() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
+        let mut model = l_frame(h_col());
         model.elements.remove(0);
         model.elements[0].id = ElemId(0);
         let panels = apply_auto_panel_zones(&mut model).unwrap();
@@ -933,7 +842,7 @@ mod tests {
     }
     #[test]
     fn panel_504_shape_depth_and_manual_reason_survive_generation() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
+        let mut model = l_frame(h_col());
         model.sections[0].depth = 650.0;
         model.sections[0].shape = Some(h_shape(600.0, 200.0, 11.0, 20.0));
         let panels = apply_auto_panel_zones(&mut model).unwrap();
@@ -958,7 +867,7 @@ mod tests {
     }
     #[test]
     fn panel_505_old_panel_is_rejected_and_regeneration_removes_unsupported_panel() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
+        let mut model = l_frame(h_col());
         apply_auto_panel_zones(&mut model).unwrap();
         let old = model.elements.last().unwrap().clone();
         let mut other = model.sections[0].clone();
@@ -993,7 +902,7 @@ mod tests {
     }
     #[test]
     fn invalid_lower_column_fails_public_generation_without_changing_existing_panels() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
+        let mut model = l_frame(h_col());
         let mut upper_node = model.nodes[2].clone();
         upper_node.id = NodeId(3);
         upper_node.coord[2] = 6000.0;
@@ -1023,7 +932,7 @@ mod tests {
         use sepika_core::ids::LoadCaseId;
         use sepika_core::model::{LoadCase, LoadCaseKind, MemberLoad, MemberLoadKind};
 
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
+        let mut model = l_frame(h_col());
         apply_auto_panel_zones(&mut model).unwrap();
         assert!(model.elements.iter().any(|element| {
             element.rigid_zone.panel_offset_i > 0.0 || element.rigid_zone.panel_offset_j > 0.0
@@ -1081,7 +990,7 @@ mod tests {
                 thick: 20.0,
             }),
         ] {
-            let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
+            let mut model = l_frame(h_col());
             let mut upper_node = model.nodes[2].clone();
             upper_node.id = NodeId(3);
             upper_node.coord[2] = 6000.0;

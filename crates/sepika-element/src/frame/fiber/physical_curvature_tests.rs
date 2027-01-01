@@ -1,7 +1,7 @@
 use super::*;
 use crate::factory::StrengthBasis;
 use approx::assert_relative_eq;
-use sepika_core::model::{AnalysisKind, ElementKind, Model};
+use sepika_core::model::{AnalysisKind, Model};
 
 #[test]
 fn pure_bending_displacement_field_reproduces_physical_fiber_strain_at_both_ends() {
@@ -191,7 +191,6 @@ fn asymmetric_material_and_geometry_keep_physical_compression_side_and_boundary_
 fn usual_rc_fiber_factory_keep_top_bottom_bending_under_end_swap_and_quarter_turn() {
     use sepika_core::ids::{MaterialId, SectionId};
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, SectionShape};
-    let kind = ElementKind::Beam;
     for reverse in [false, true] {
         for rotate in [false, true] {
             for curvature in [-1e-8, 1e-8] {
@@ -215,7 +214,6 @@ fn usual_rc_fiber_factory_keep_top_bottom_bending_under_end_swap_and_quarter_tur
                 model.sections[0].material = Some(MaterialId(0));
                 model.sections[0].rebar_material = Some(MaterialId(1));
                 model.sections[0].shear_rebar_material = Some(MaterialId(1));
-                model.elements[0].kind = kind;
                 model.elements[0].plastic_zone = Some(250.0);
                 let mut u = [0.0; 12];
                 for end in 0..2 {
@@ -271,7 +269,12 @@ fn usual_rc_fiber_factory_keep_top_bottom_bending_under_end_swap_and_quarter_tur
                     let mut physical_q = [0.0; 3];
                     for (index, fiber) in section.fibers.iter().enumerate() {
                         if fiber.material == 1 {
-                            assert!(fiber.strain*curvature*fiber.y < 0.0,"{kind:?} reverse={reverse} rotate={rotate} κ={curvature} y={} ε={}",fiber.y,fiber.strain);
+                            assert!(
+                                fiber.strain * curvature * fiber.y < 0.0,
+                                "reverse={reverse} rotate={rotate} κ={curvature} y={} ε={}",
+                                fiber.y,
+                                fiber.strain
+                            );
                             if fiber.y > 0.0 {
                                 top += 1;
                             } else {

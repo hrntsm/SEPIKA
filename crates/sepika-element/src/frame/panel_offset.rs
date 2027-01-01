@@ -544,7 +544,7 @@ mod tests {
         let base = model_with_panel(200.0);
         let ends = resolve(&base.elements[0], &base).expect("梁");
 
-        let mut moved = base.clone();
+        let mut moved = base;
         for e in &mut moved.elements {
             e.rigid_zone.face_i = Some(9999.0);
             e.rigid_zone.face_j = Some(0.0);

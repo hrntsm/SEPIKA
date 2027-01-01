@@ -61,46 +61,27 @@ impl LocalFrame {
         sepika_core::geom::vec3::local_frame_axes(p_i, p_j, ref_vec).map(|rot| Self { rot })
     }
 
-    fn make_r12(&self) -> Vec<f64> {
-        let n = 12;
-        let mut r = vec![0.0; n * n];
-        for b in 0..4 {
-            let base = b * 3;
+    fn make_r12(&self) -> [[f64; 12]; 12] {
+        let mut r = [[0.0; 12]; 12];
+        for base in [0, 3, 6, 9] {
             for i in 0..3 {
-                for j in 0..3 {
-                    r[(base + i) * n + (base + j)] = self.rot[i][j];
-                }
+                r[base + i][base..base + 3].copy_from_slice(&self.rot[i]);
             }
         }
         r
     }
 
-    fn make_r12_transpose(&self) -> Vec<f64> {
-        let n = 12;
-        let mut rt = vec![0.0; n * n];
-        for b in 0..4 {
-            let base = b * 3;
-            for i in 0..3 {
-                for j in 0..3 {
-                    rt[(base + i) * n + (base + j)] = self.rot[j][i];
-                }
-            }
-        }
-        rt
-    }
-
     pub fn to_global(&self, k_local: &LocalMat) -> LocalMat {
         let n = 12;
-        let rt = self.make_r12_transpose();
         let r = self.make_r12();
-        let mut tmp = vec![0.0; n * n];
+        let mut tmp = [[0.0; 12]; 12];
         for i in 0..n {
             for j in 0..n {
                 let mut s = 0.0;
                 for k in 0..n {
-                    s += k_local.get(i, k) * r[k * n + j];
+                    s += k_local.get(i, k) * r[k][j];
                 }
-                tmp[i * n + j] = s;
+                tmp[i][j] = s;
             }
         }
         let mut kg = LocalMat::zeros(n);
@@ -108,7 +89,7 @@ impl LocalFrame {
             for j in 0..n {
                 let mut s = 0.0;
                 for k in 0..n {
-                    s += rt[i * n + k] * tmp[k * n + j];
+                    s += r[k][i] * tmp[k][j];
                 }
                 kg.set(i, j, s);
             }
@@ -118,19 +99,18 @@ impl LocalFrame {
 
     pub fn to_local(&self, k_global: &LocalMat) -> LocalMat {
         let r = self.make_r12();
-        let rt = self.make_r12_transpose();
-        let mut tmp = vec![0.0; 144];
+        let mut tmp = [[0.0; 12]; 12];
         for i in 0..12 {
             for j in 0..12 {
                 for k in 0..12 {
-                    tmp[i * 12 + j] += r[i * 12 + k] * k_global.get(k, j);
+                    tmp[i][j] += r[i][k] * k_global.get(k, j);
                 }
             }
         }
         let mut local = LocalMat::zeros(12);
         for i in 0..12 {
             for j in 0..12 {
-                let value = (0..12).map(|k| tmp[i * 12 + k] * rt[k * 12 + j]).sum();
+                let value = (0..12).map(|k| tmp[i][k] * r[j][k]).sum();
                 local.set(i, j, value);
             }
         }
@@ -138,12 +118,12 @@ impl LocalFrame {
     }
 
     pub fn rotate_to_global(&self, v_local: &[f64; 12]) -> [f64; 12] {
-        let rt = self.make_r12_transpose();
+        let r = self.make_r12();
         let mut vg = [0.0; 12];
         for i in 0..12 {
             let mut s = 0.0;
             for j in 0..12 {
-                s += rt[i * 12 + j] * v_local[j];
+                s += r[j][i] * v_local[j];
             }
             vg[i] = s;
         }
@@ -156,7 +136,7 @@ impl LocalFrame {
         for i in 0..12 {
             let mut s = 0.0;
             for j in 0..12 {
-                s += r[i * 12 + j] * v_global[j];
+                s += r[i][j] * v_global[j];
             }
             vl[i] = s;
         }

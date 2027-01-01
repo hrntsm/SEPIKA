@@ -190,8 +190,6 @@ fn equivalent_beam(
         as_y: 1000.,
         as_z: 1000.,
         length: m.length,
-        mass_properties: SectionMassProperties::default(),
-        mass_properties_error: None,
         nodes: m.nodes,
         axis: m.axis,
         rigid: sepika_core::model::RigidZone {
@@ -200,19 +198,8 @@ fn equivalent_beam(
             ..Default::default()
         },
         end_cond: [condition; 2],
-        rotations: [[None; 3]; 2],
-        column_base: None,
-        post_restraints: None,
-        torsion_release: [false; 2],
-        full_span_girder_loads: false,
         eval_sections: m.eval_sections.clone(),
-        section: None,
-        material: None,
-        committed_disp: [0.; 12],
-        trial_disp: [0.; 12],
-        committed_member_loads: Vec::new(),
-        trial_member_loads: Vec::new(),
-        local_stiffness_cache: std::sync::OnceLock::new(),
+        ..crate::frame::test_support::make_test_beam()
     }
 }
 

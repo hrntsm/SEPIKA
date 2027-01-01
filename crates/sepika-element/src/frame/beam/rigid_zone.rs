@@ -400,22 +400,10 @@ pub fn try_apply_auto_rigid_zones(model: &mut Model, rule: &RigidZoneRule) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_members::{beam, node};
     use crate::wall::misc_wall::InFrameMiscWallGeometry;
     use sepika_core::ids::{ElemId, NodeId, SectionId, WallPlateId};
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node,
-    };
-
-    fn node(id: u32, coord: [f64; 3]) -> Node {
-        Node {
-            id: NodeId(id),
-            coord,
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
+    use sepika_core::model::{ElementData, LocalAxis};
 
     /// 左辺（節点 0-3）の柱と、それに取り付く壁 1 枚を持つモデル。
     fn column_with_wall() -> (Model, ElementData) {
@@ -429,19 +417,11 @@ mod tests {
             ..Default::default()
         };
         let column = ElementData {
-            id: ElemId(0),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(3)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
+            ..beam(0, 0, 3)
         };
         (model, column)
     }
@@ -450,12 +430,13 @@ mod tests {
     fn 接合する柱脚と梁のj端の外形を方向別に使う() {
         use sepika_core::model::Section;
         let (mut m, col) = column_with_wall();
-        let mut beam = col.clone();
-        beam.id = ElemId(1);
-        beam.nodes = smallvec::smallvec![NodeId(1), NodeId(0)];
-        beam.local_axis.ref_vector = [0., 0., 1.];
-        beam.section = Some(SectionId(1));
-        m.elements = vec![col, beam];
+        m.elements = vec![
+            col,
+            ElementData {
+                section: Some(SectionId(1)),
+                ..beam(1, 1, 0)
+            },
+        ];
         for (id, (depth, width)) in [(600., 400.), (1000., 350.), (800., 500.), (1200., 350.)]
             .into_iter()
             .enumerate()
@@ -493,16 +474,17 @@ mod tests {
         use sepika_core::model::Section;
         let (mut m, col) = column_with_wall();
         m.nodes.push(node(4, [0., -4000., 0.]));
-        let mut x = col.clone();
-        x.id = ElemId(1);
-        x.nodes[1] = NodeId(1);
-        x.local_axis.ref_vector = [0., 0., 1.];
-        x.section = Some(SectionId(1));
-        let mut y = x.clone();
-        y.id = ElemId(2);
-        y.nodes[1] = NodeId(4);
-        y.section = Some(SectionId(2));
-        m.elements = vec![col, x, y];
+        m.elements = vec![
+            col,
+            ElementData {
+                section: Some(SectionId(1)),
+                ..beam(1, 0, 1)
+            },
+            ElementData {
+                section: Some(SectionId(2)),
+                ..beam(2, 0, 4)
+            },
+        ];
         for (id, (depth, width)) in [(600., 400.), (1000., 350.), (800., 350.)]
             .into_iter()
             .enumerate()
@@ -568,19 +550,8 @@ mod tests {
     fn 梁際スリットのある側は剛域の腰壁張り出しを持たない() {
         let (model, _column) = column_with_wall();
         let beam = ElementData {
-            id: ElemId(1),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
+            ..beam(1, 0, 1)
         };
         let depth = 600.0;
 

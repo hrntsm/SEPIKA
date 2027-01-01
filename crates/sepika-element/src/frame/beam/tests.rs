@@ -1,46 +1,10 @@
 use super::*;
-use crate::transform::LocalFrame;
+use crate::frame::test_support::make_test_beam;
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
     ElementData, ElementKind, EndCondition, LocalAxis, Material, MaterialCategory, Model, Node,
-    RigidZone, Section, SectionMassProperties,
+    RigidZone, Section,
 };
-
-fn make_test_beam() -> BeamElement {
-    BeamElement {
-        id: ElemId(0),
-        e: 205000.0,
-        g: 78846.15,
-        a: 80000.0,
-        iy: 1.0666667e9,
-        iz: 1.0666667e9,
-        j: 0.0,
-        as_y: 66666.67,
-        as_z: 66666.67,
-        length: 3000.0,
-        mass_properties: SectionMassProperties::default(),
-        mass_properties_error: None,
-        nodes: [NodeId(0), NodeId(1)],
-        axis: LocalFrame {
-            rot: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        },
-        rigid: RigidZone::default(),
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        rotations: [[None; 3]; 2],
-        column_base: None,
-        post_restraints: None,
-        torsion_release: [false, false],
-        full_span_girder_loads: false,
-        eval_sections: vec![0.0, 0.5, 1.0],
-        section: None,
-        material: None,
-        committed_disp: [0.0; 12],
-        trial_disp: [0.0; 12],
-        committed_member_loads: Vec::new(),
-        trial_member_loads: Vec::new(),
-        local_stiffness_cache: std::sync::OnceLock::new(),
-    }
-}
 
 #[test]
 fn 間柱の鉛直滑りと両端ピンで軸荷重と直交荷重を別々の端に伝える() {
@@ -520,13 +484,11 @@ fn specified_rc_slab_and_eccentric_connection_keep_independent_stiffness_and_mas
         for element in &mut model.elements {
             element.end_offsets_mm = [[0.0, 0.0, e_mm]; 2];
         }
-        let kind = ElementKind::Beam;
-        let mut shifted = model.elements[0].clone();
-        shifted.kind = kind;
+        let shifted = &model.elements[0];
         model.validate_local_frames().unwrap();
-        let beam = BeamElement::try_new(&shifted, &model).unwrap();
+        let beam = BeamElement::try_new(shifted, &model).unwrap();
         assert!((beam.iz - 10800000000.0).abs() < 1e-5);
-        let behavior = crate::factory::build_behavior(&shifted, &model);
+        let behavior = crate::factory::build_behavior(shifted, &model);
         let k = behavior.tangent_stiffness(&Ctx { model: &model });
         let m = behavior.mass_matrix(MassOption::Consistent);
         assert!((k.data[4] - e_mm * axial_stiffness_n_per_mm).abs() < 1e-6);

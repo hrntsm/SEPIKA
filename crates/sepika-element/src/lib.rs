@@ -9,6 +9,16 @@
 //! - [`wall`] —      壁要素
 //! - [`factory`] —   要素データから振る舞いを生成するディスパッチャ
 
+#[cfg(test)]
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
+#[cfg(test)]
+#[path = "../../sepika-core/tests/support/panel_joint_model.rs"]
+mod panel_joint_model;
+#[cfg(test)]
+#[path = "../../sepika-core/tests/support/rc_rebar_model.rs"]
+mod rc_rebar_model;
+
 pub mod behavior;
 pub mod factory;
 pub mod frame;

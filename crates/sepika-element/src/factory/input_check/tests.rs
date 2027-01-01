@@ -381,7 +381,7 @@ fn adopted_shear_modulus_is_checked_for_regular_rc_and_steel_beams() {
                 }
             }
         }
-        let mut explicit = baseline.clone();
+        let mut explicit = baseline;
         explicit.materials[adopted].shear = Some(80000.0);
         let beam = BeamElement::try_new(&explicit.elements[0], &explicit).unwrap();
         assert_eq!(beam.g, 80000.0);
@@ -1311,7 +1311,7 @@ fn rc_reference_cracking_uses_the_same_rectangular_geometry_as_alpha_and_yield()
         .unwrap()
     };
     let before = view(&model);
-    let mut supplied = model.clone();
+    let mut supplied = model;
     supplied.sections[0].depth = 1200.0;
     supplied.sections[0].property_basis.depth = sepika_core::model::PropertyBasis::Supplied;
     assert!(ensure_nonlinear_input(&supplied).is_ok());
@@ -1336,7 +1336,7 @@ fn rc_alpha_checks_each_material_before_their_ratio() {
             assert!(error.to_string().contains(role), "{error}");
         }
     }
-    let mut both_negative = model.clone();
+    let mut both_negative = model;
     both_negative.materials[0].young = -20000.0;
     both_negative.materials[1].young = -200000.0;
     assert!(crate::factory::springs::flexural_alpha_y_checked(
@@ -1399,7 +1399,7 @@ fn explicit_rc_basis_rejects_every_other_resolved_element_path() {
         model.elements[0].kind = element_kind;
         variants.push(model);
     }
-    let mut column = base.clone();
+    let mut column = base;
     column.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
     variants.push(column);
     for model in variants {
@@ -1542,9 +1542,7 @@ fn rc_reference_backbone_diagnostics_follow_the_actual_strength_basis() {
 fn finite_extreme_g_rejects_computed_beam_stiffness_without_a_material_upper_limit() {
     use crate::behavior::{ElementBehavior, MassOption};
     use crate::frame::beam::BeamElement;
-    let kind = ElementKind::Beam;
     let mut model = beam_model(steel_h_section(), steel_material());
-    model.elements[0].kind = kind;
     for end_cond in [
         [EndCondition::Fixed; 2],
         [EndCondition::Pinned, EndCondition::Fixed],
