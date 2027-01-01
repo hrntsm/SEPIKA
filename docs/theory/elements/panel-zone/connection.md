@@ -4,7 +4,7 @@
 
 仕口パネル要素が設けられた節点では、部材は節点そのものではなく、仕口パネル要素の寸法分だけ離れた接合位置で接合します。節点の変位（せん断変形角を含む 8 成分）と部材端の変位（6 成分）は次式で適合します。
 
-\\[ \{d\}=\{D\}+[B_0]\bigl(\{\Phi\}+\zeta\boldsymbol B\boldsymbol A\boldsymbol\gamma\bigr),\qquad \{\phi\}=\{\Phi\}+\zeta\boldsymbol B\boldsymbol A\boldsymbol\gamma \\]
+\\[ \\{d\\}=\\{D\\}+[B_0]\bigl(\\{\Phi\\}+\zeta\boldsymbol B\boldsymbol A\boldsymbol\gamma\bigr),\qquad \\{\phi\\}=\\{\Phi\\}+\zeta\boldsymbol B\boldsymbol A\boldsymbol\gamma \\]
 
 \\[ [B_0]=\begin{bmatrix}0&Z_0&-Y_0\\\\-Z_0&0&X_0\\\\Y_0&-X_0&0\end{bmatrix} \\]
 
@@ -16,13 +16,15 @@
 
 接合部から他端へ向かう部材材軸に沿って、[部材端の接合面とオフセット](face.md)で解決した距離を与えます。梁端の実接合面距離と柱端の梁半せいは、実効体積に用いる抵抗板の寸法とは区別します。
 
-仕口パネル要素分のオフセットは部材の**剛体アーム長**へ算入します（[仕口パネル要素の剛域長への反映](../beam/panel-zone.md)）。剛体アーム \\( [B\_0] \\) は剛域変換が担い、せん断降伏の内法高さにも同じ可撓長を用います。剛域長とオフセットは入力・表示上区別し、オフセットはパネル配置の再生成時に現在の配置から更新します。
+仕口パネル要素分のオフセットは部材の**剛体アーム長**へ算入します（[仕口パネル要素の剛域長への反映](../beam/panel-zone.md)）。剛体アーム \\( [B\_0] \\) は剛域変換が担い、せん断降伏の内法高さにも同じ可撓長を用います。
+
+剛域長とオフセットは入力・表示上区別し、オフセットは仕口パネルの配置の再生成時に現在の配置から更新します。
 
 このオフセットは、断面算定の危険断面位置とは**独立**に定めます。危険断面位置は設計上の評価位置であって、部材が実際にどこで接合するかとは別に定まるためです。
 
 <div class="impl-ref">
 
-**実装参照**：柱端の梁半せいは `sepika_core::panel_zone::panel_beam_half_extent`（`crates/sepika-core/src/panel_zone.rs`）を参照してください。
+**実装参照**　柱端の梁半せいは `sepika_core::panel_zone::panel_beam_half_extent`（`crates/sepika-core/src/panel_zone.rs`）を参照してください。
 
 </div>
 

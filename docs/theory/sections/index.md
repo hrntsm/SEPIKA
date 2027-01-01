@@ -2,11 +2,11 @@
 
 形状から求める幾何性能と、E・Gを掛けた剛性EA・EI・GAs・GJを区別します。
 
-断面公式・Ec式・換算式の採用条件と、未算定・近似・適用限界は各ページに示します。数値が得られることを、全条件での原典適合や安全側の保証とは解釈しないでください。材料入力の意味と変更可否は[材料定数・強度](../materials/index.md)を参照してください。
+断面公式・Ec式・換算式の採用条件と、未算定・近似・適用限界は各ページに示します。材料入力の意味と変更可否は[材料定数・強度](../materials/index.md)を参照してください。
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_core::section_shape`（`crates/sepika-core/src/section_shape/mod.rs`）が断面諸量を算定します。
+**実装参照**　`sepika_core::section_shape`（`crates/sepika-core/src/section_shape/mod.rs`）が断面諸量を算定します。
 
 </div>
 

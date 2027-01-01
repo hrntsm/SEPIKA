@@ -31,15 +31,23 @@ k^{s}\_{p} & (p=q), \\\\
 
 ## 基礎の偏心と反力
 
-柱芯から実支持位置への偏心を全体座標系のベクトル e = (ex, ey, 0) [mm] とします。柱芯支持では上部架構の拘束・ばねは柱芯に置きます。柱芯の反力 F [N] と反力モーメント Mc [N·mm] を支持位置に移したときのモーメントは Ms = Mc − e × F です。支持位置への換算は上部架構の変位や応力を変えません。
+柱芯から実支持位置への偏心を全体座標系のベクトル e = (ex, ey, 0) [mm] とします。柱芯支持では上部架構の拘束・ばねは柱芯に置きます。
 
-実支持位置への剛体接続では、ばねと拘束を実支点に置き、柱芯の拘束・ばねを外します。実支点の並進を us [mm]、回転を θ [rad] とし、微小回転を仮定して柱芯の並進を uc = us − θ × e、回転を θ とします。柱芯の節点力をこの変換の転置で実支点に集約し、固定方向には残差、ばね方向には地盤からの反力を用います。実支点反力への偏心モーメントの再加算はしません。
+柱芯の反力 F [N] と反力モーメント Mc [N·mm] を支持位置に移したときのモーメントは Ms = Mc − e × F です。支持位置への換算は上部架構の変位や応力を変えません。
+
+実支持位置への剛体接続では、ばねと拘束を実支点に置き、柱芯の拘束・ばねを外します。実支点の並進を us [mm]、回転を θ [rad] とし、微小回転を仮定して柱芯の並進を uc = us − θ × e、回転を θ とします。
+
+柱芯の節点力をこの変換の転置で実支点に集約し、固定方向には残差、ばね方向には地盤からの反力を用います。実支点反力への偏心モーメントの再加算はしません。
 
 柱芯と実支点が剛床に含まれる場合は両方を同一の剛床に所属させ、実支点を介して柱芯の変位を決めます。柱芯と実支点に別々の剛床や追加の節点間拘束を指定することはできません。全方向をばねだけで支持する場合も、架構全体が安定する支持条件が必要です。
 
-[入力と適用範囲](../../../guide/model/index.md#新画面で基礎と支点を入力する)
+[入力と適用範囲](../../../guide/model/index.md#基礎と支点を入力する)
 
-**実装参照**　[剛体変位変換](../../../../crates/sepika-solver/src/common/constraint.rs)・[支点反力](../../../../crates/sepika-solver/src/nonlinear/pushover/physical_response.rs)・[柱芯反力の換算](../../../../crates/sepika-solver/src/statics/linear/mod.rs)
+<div class="impl-ref">
+
+**実装参照**　剛体変位変換 `crates/sepika-solver/src/common/constraint.rs`、支点反力 `crates/sepika-solver/src/nonlinear/pushover/physical_response.rs`、柱芯反力の換算 `crates/sepika-solver/src/statics/linear/mod.rs`。
+
+</div>
 
 ## 記号・単位
 
@@ -63,6 +71,6 @@ k^{s}\_{p} & (p=q), \\\\
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_element::springs::spring` および `sepika_solver::common::assemble` が算定します。画面は `crates/sepika-desktop/src/editing/foundation.rs` を参照してください。
+**実装参照**　`sepika_element::springs::spring` および `sepika_solver::common::assemble` が算定します。画面は `crates/sepika-desktop/src/editing/foundation.rs` を参照してください。
 
 </div>

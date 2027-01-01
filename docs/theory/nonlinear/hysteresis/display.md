@@ -6,6 +6,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_core::model::hysteresis`（`crates/sepika-core/src/model/hysteresis.rs`）、`sepika_material::hysteresis`（`crates/sepika-material/src/hysteresis/mod.rs`）、材端ばねの生成条件は `sepika_element::factory::springs`（`crates/sepika-element/src/factory/springs.rs`）。
+**実装参照**　`sepika_core::model::hysteresis`（`crates/sepika-core/src/model/hysteresis.rs`）、`sepika_material::hysteresis`（`crates/sepika-material/src/hysteresis/mod.rs`）、材端ばねの生成条件は `sepika_element::factory::springs`（`crates/sepika-element/src/factory/springs.rs`）。
 
 </div>

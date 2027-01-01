@@ -5,6 +5,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_solver::dynamic::timehistory`（`crates/sepika-solver/src/dynamic/timehistory/mod.rs`）と `sepika_job::compute`（`crates/sepika-job/src/compute.rs`）が立体時刻歴の入口です。
+**実装参照**　`sepika_solver::dynamic::timehistory`（`crates/sepika-solver/src/dynamic/timehistory/mod.rs`）と `sepika_job::compute`（`crates/sepika-job/src/compute.rs`）が立体時刻歴の入口です。
 
 </div>

@@ -23,3 +23,9 @@ K\_x & 0 & -K\_x r\_y \\\\
 非線形時、X・Y の並進ばねは各方向のトリリニア（最大点指向型）、ねじりは KR の線形ばねのままです。
 3 次元のモード形状は各階 \\( (U\_x, U\_y, \theta\_z) \\) で、頂部水平変位のノルムで正規化します。
 X・Y 入力別に[刺激係数・刺激関数と有効質量](convergence.md#刺激係数刺激関数と有効質量)を算定します。
+
+<div class="impl-ref">
+
+**実装参照**　`crates/sepika-solver/src/dynamic/lumped_mass/spatial.rs`、`crates/sepika-job/src/lumped_mass.rs`。
+
+</div>

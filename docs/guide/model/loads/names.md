@@ -8,6 +8,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-core/src/model/load.rs`、`crates/sepika-desktop/src/editing/loads.rs`。
+**実装参照**　`crates/sepika-core/src/model/load.rs`、`crates/sepika-desktop/src/editing/loads.rs`。
 
 </div>

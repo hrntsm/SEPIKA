@@ -1,10 +1,10 @@
 # モデル入出力（ファイル形式）
 
-構造モデルの保存・読込には OVIKA（`.ovika`）を使います。GUI のファイルメニューから操作できます。読込に失敗した場合は、現在のモデルを保持します。
+構造モデルの保存・読込には OVIKA（`.ovika`）を使います。[物件の開き方と保存先](project/gui.md)を参照してください。読込に失敗した場合は、現在のモデルを保持します。
 
 <div class="impl-ref">
 
-**実装参照**：`.ovika` は `sepika_io::ovika`（`save_ovika` / `load_ovika`、`crates/sepika-io/src/ovika.rs`）が入出力を担います。
+**実装参照**　`.ovika` は `sepika_io::ovika`（`save_ovika` / `load_ovika`、`crates/sepika-io/src/ovika.rs`）が入出力を担います。
 
 </div>
 

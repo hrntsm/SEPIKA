@@ -1,19 +1,22 @@
-# Windows 版とWeb版の画面と基本操作
+# Windows 版とWeb 版の画面と基本操作
+
+- **初めて使う**　[例題での操作](#例題で断面を変更する)・[図の操作](#図の操作)・[入力と確認](#入力と確認)・[保存と復元](#自動保存と復元)
+- **Web版**　[スマートフォン・iPad](#web-版をスマートフォンipad-で操作する)・[起動と更新](#web-版の起動と更新)
 
 ## スタートから物件を開く
 
-Web版は[ドキュメントサイト](https://hiron.dev/SEPIKA/)の「Web版を開く」から起動します。動作確認の基準は WebGPU が使える PC の Chrome と Edge です。スマートフォン・iPad でも起動には WebGPU が必要です。初回はインターネット接続が必要です。
+Web 版は[ドキュメントサイト](https://hiron.dev/SEPIKA/)の「Web 版を開く」から起動します。動作確認の基準は WebGPU が使える PC の Chrome と Edge です。スマートフォン・iPad でも起動には WebGPU が必要です。初回はインターネット接続が必要です。
 
-Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファイルを指定して起動すると、その物件を直接開きます。通常の起動では、Windows 版・Web版ともに利用状況に応じてスタート画面を表示します。
+Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファイルを指定して起動すると、その物件を直接開きます。通常の起動では、Windows 版・Web 版ともに利用状況に応じてスタート画面を表示します。
 
 - 初回は「例題を開く」「新規作成」「物件を開く」「操作ガイド」から選びます。Enter で例題を開けます。例題を開いて見るだけでは履歴に追加しません。
-- 履歴がある場合は物件一覧を表示します。前回の物件を選ぶか、物件名を入力して絞り込みます。Windows 版では開いた物件や保存した物件のパスを直近30件まで記録します。Web版では同じブラウザ内に保存した物件を表示します。
+- 履歴がある場合は物件一覧を表示します。前回の物件を選ぶか、物件名を入力して絞り込みます。Windows 版では開いた物件や保存した物件のパスを直近30件まで記録します。Web 版では同じブラウザ内に保存した物件を表示します。
 - 「新規作成」では架構・柱のみ・通り芯のみ・空の建物から選びます。X方向スパン、Y方向スパン、階高を mm で入力し、各項目を `/` で区切ります。例えば `6000,9000 / 6000 / 3600,3600` です。「作成する」で伏図を開きます。[架構の作成手順](../03_架構作成ウィザード.md)も参照してください。
 - 「物件を開く」（Ctrl＋O）で OVIKA ファイルを選べます。作業中にスタートへ戻るには、編集を終了して保存し、画面左上のイカを押すか `start` を実行します。
 
 ## 例題で断面を変更する
 
-スタート画面の「青葉事務所」は S造3階の練習用物件です。1階・2階・3階・R階に事務室用途の床板を配置し、壁は「版なし」としています。計算書の[1階RC造・2階S造の例題](../../preparation/11_出力と保存.md)とは建物・荷重条件が異なります。
+スタート画面の「青葉事務所」は S造3階の練習用物件です。1階・2階・3階・R階に事務室用途の床板を配置し、壁は「版なし」としています。計算書の[1階RC造・2階S造の例題](../../preparation/report-office.md)とは建物・荷重条件が異なります。
 
 1. 「例題を開く」で、2階 Y1 通り X2〜X3 の大梁 G1 を立体図・伏図・軸組図で確認します。
 2. 「① 一括検定」で長期・短期の検定比を確認します。画面を開いてから最初に確認した値が比較元です。
@@ -21,9 +24,11 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファ�
 4. 「③ 再検定」で、最初に選んだ梁の初回と現在の検定比・荷重組合せ・検定項目を比較します。例題の変更案では、長期の検定比が下がっても短期は 1 を超えたままです。「短期」に切り替えて、ほかの部材や未検定の表示、診断も確認します。
 5. 計算書用の記録を残すには「計算実行」で断面算定まで実行して保存します。例題は開くたびに元の入力から始まります。比較用の初回値は物件に保存されません。
 
-## Web版をスマートフォン・iPad で操作する
+## Web 版をスマートフォン・iPad で操作する
 
-指での操作が主な端末やブラウザの表示領域が狭いときは、画面上部で伏図・立体図・軸組図を切り替えます。画面を回転しても、選んだ部材と図ごとの拡大率が引き継がれます。図面に横幅が取れるときは「二図」で立体図と伏図または軸組図を並べられます。パネルを開いて表示幅が足りなくなったときは一図に戻ります。
+指での操作が主な端末やブラウザの表示領域が狭いときは、画面上部で伏図・立体図・軸組図を切り替えます。画面を回転しても、選んだ部材と図ごとの拡大率が引き継がれます。
+
+図面に横幅が取れるときは「二図」で立体図と伏図または軸組図を並べられます。パネルを開いて表示幅が足りなくなったときは一図に戻ります。
 
 | したいこと | 操作 |
 | --- | --- |
@@ -46,7 +51,9 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファ�
 3. 小梁・床板は伏図、間柱・壁は軸組図で、配置する領域の内側をタップします。例えば小梁を中央に 1 本配置するには、等分数を「1/2」にして架ける方向を確認します。
 4. 図上の案を確認します。狭い画面では「変更案」を開くと、床板の引継ぎなどの詳細を読めます。「確定」を押すと物件に反映します。連続入力中は次の配置に進みます。
 
-線材の作図では設定から作業平面とスナップを変更できます。「123」で数字キーを開くと、座標（mm）や節点番号を入力できます。例えば始点を指定してから `@3000,0,0` を入力すると、始点から X 方向に 3,000 mm 離れた位置を指定できます。文字が残っているときは「入力」で送信するか、消去してから図面をタップしてください。
+線材の作図では設定から作業平面とスナップを変更できます。「123」で数字キーを開くと、座標（mm）や節点番号を入力できます。
+
+例えば始点を指定してから `@3000,0,0` を入力すると、始点から X 方向に 3,000 mm 離れた位置を指定できます。文字が残っているときは「入力」で送信するか、消去してから図面をタップしてください。
 
 「1点戻す」で直前の点を指定し直せます。「消去」は入力欄と作成中の案を消し、「終了」は未確定の案を破棄して作図を終了します。確定後は「作図」または「履歴」から元に戻せます。既存の部材を移動・回転・複写・削除するときは、先に図上で対象を選んで「作図」を開きます。
 
@@ -59,7 +66,7 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファ�
 | 断面登録 | 「断面登録」で用途・登録階・符号を指定し、規格寸法を選ぶか寸法を入力します。 |
 | 断面詳細 | 部材を 1 本選んで「断面詳細」を開きます。階別の変更ができる場合は選択階と共有先すべてのどちらを対象とするか確認します。変更案で断面性能と対象部材・断面位置を確認します。 |
 | 端部の変更 | 対象材を選び、「端部断面・ハンチ」「端部断面」「鉄骨の継手」「材端偏心」から目的の項目を選びます。 |
-| 材料 | 「材料登録」で SEPIKA 標準または物件固有の材料を登録します。「標準・階別」で標準を設定し、「断面」で個別指定を確認します。Windows 版のユーザー標準は Web版では扱いません。 |
+| 材料 | 「材料登録」で SEPIKA 標準または物件固有の材料を登録します。「標準・階別」で標準を設定し、「断面」で個別指定を確認します。Windows 版のユーザー標準は Web 版では扱いません。 |
 | 解析条件 | 「共通」で建物の設定を変更します。個別条件は対象材を選び、剛域・材端条件・部材剛性・スラブ・仕口パネルを切り替えます。 |
 | 地震力条件 | 地域係数 Z と標準せん断力係数 C0 は欄を選んで数字キーで入力します。地盤種別と周期の設定を確認し、「適用・再計算」で標準 EX・EY の結果を確認します。「取消」で入力前に戻ります。 |
 
@@ -80,11 +87,15 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファ�
 
 ### 診断の該当箇所と層応答を確認する
 
-「計算」の「モデル診断・層応答」から「全体チェック」「選択材」「準備計算」を選びます。工程と Error・Warn・Info を組み合わせて絞り込み、「図で確認」で該当箇所に移動します。診断の「問合せ」はその行から下書きを作成します。「履歴」では直近の操作とメッセージを確認できます。
+「計算」の「モデル診断・層応答」から「全体チェック」「選択材」「準備計算」を選びます。工程と Error・Warn・Info を組み合わせて絞り込み、「図で確認」で該当箇所に移動します。
+
+診断の「問合せ」はその行から下書きを作成します。「履歴」では直近の操作とメッセージを確認できます。
 
 準備計算後の「重量内訳」では、階を選ぶと伏図と内訳が切り替わります。「選択材」で部材の自重と受けた荷重を確認できます。「階重量・地震力」では採用重量・地震力と伏図の載荷位置を確認します。
 
-「層応答」で標準 EX・EY を切り替え、層せん断力・層間変位・層間変形角を確認します。層をタップすると上端床の伏図に移り、最大層間変位の位置を確認できます。未算定や別途照査の表示がある場合は、その理由と対象も確認してください。これらの確認操作では計算書用の記録は更新されません。
+「層応答」で標準 EX・EY を切り替え、層せん断力・層間変位・層間変形角を確認します。層をタップすると上端床の伏図に移り、最大層間変位の位置を確認できます。
+
+未算定や別途照査の表示がある場合は、その理由と対象も確認してください。これらの確認操作では計算書用の記録は更新されません。
 
 ## 図の操作
 
@@ -117,7 +128,7 @@ Windows 版の実行ファイルは `sepika-desktop.exe` です。物件ファ�
 
 ## ご意見・お問い合わせ
 
-Windows 版とWeb版のどちらでも、スタートや作業画面の「お問い合わせ」から、GitHub の公開 Issue の下書きを作れます。作業中はコマンド `reportissue` でも開けます。
+Windows 版とWeb 版のどちらでも、スタートや作業画面の「お問い合わせ」から、GitHub の公開 Issue の下書きを作れます。作業中はコマンド `reportissue` でも開けます。
 
 1. 計算結果について質問するときは、対象の部材や照査位置を選んでからフォームを開きます。診断については該当する行から開きます。
 2. 種類を選び、件名と困っていることを入力します。例えば「短期の検定で、梁の分割点のどちら側の応力を採用したか確認したい」と書き、比較した条件や単位、規準の版・条項を添えると状況が伝わります。
@@ -125,13 +136,15 @@ Windows 版とWeb版のどちらでも、スタートや作業画面の「お問
 4. 「内容を確認」で公開する文章を読みます。「GitHub」を開くと、件名や短い本文は URL に含まれ、履歴に残ることがあります。長文は本文をクリップボードにコピーするので、GitHub の本文欄に貼り付けてください。
 5. GitHub にログインし、本文と添付を確認して投稿します。通信できないときは「内容をコピー」で手元に控えてください。フォームを閉じると下書きは消えます。
 
-画像を添える場合は、フォームを開く前に必要な範囲だけを切り取ります。Windows では Win＋Shift＋S が使えます。「クリップボードの画像を確認」で PNG 画像を確認し、GitHub に本文を入力した後に「画像をコピー」で画像を貼り付けます。Web版で読み取りを求められたら、クリップボードの内容を確認して許可してください。
+画像を添える場合は、フォームを開く前に必要な範囲だけを切り取ります。Windows では Win＋Shift＋S が使えます。
+
+「クリップボードの画像を確認」で PNG 画像を確認し、GitHub に本文を入力した後に「画像をコピー」で画像を貼り付けます。Web 版で読み取りを求められたら、クリップボードの内容を確認して許可してください。
 
 **投稿内容は一般公開されます。** 物件名、顧客名、ファイルパスなどは除いてください。他社製品との違いは、ご自身の言葉と架空の入力例で説明してください。公開権限のない資料の抜粋や画面は添付しないでください。脆弱性の報告には[専用の窓口](https://github.com/hrntsm/SEPIKA/blob/main/SECURITY.md)を使ってください。
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-desktop/src/ui/contact.rs`、`crates/sepika-desktop/src/ui/contact/context.rs`、`crates/sepika-desktop/src/ui/contact/draft.rs`、`crates/sepika-desktop/src/ui/contact/view.rs`、`crates/sepika-desktop/web/bridge.js`。
+**実装参照**　`crates/sepika-desktop/src/ui/contact.rs`、`crates/sepika-desktop/src/ui/contact/context.rs`、`crates/sepika-desktop/src/ui/contact/draft.rs`、`crates/sepika-desktop/src/ui/contact/view.rs`、`crates/sepika-desktop/web/bridge.js`。
 
 </div>
 
@@ -141,21 +154,21 @@ Windows 版とWeb版のどちらでも、スタートや作業画面の「お問
 
 - Windows 版では、物件ファイルとは別に `%LOCALAPPDATA%\SEPIKA\Recovery` に復元用コピーを作ります。「復元用に保存」と表示されても、物件ファイルへの保存は必要です。正式に保存するか、変更を破棄すると復元用コピーを削除します。
 - 異常終了した場合は、物件を指定せずに Windows 版を起動してください。使用中のコピーを除き、最も新しいコピーの復元を提案します。「復元する」で内容を確認し、改めて保存先を選んでください。スタート画面で「あとで」を選ぶとコピーは残ります。
-- Web版では、同じブラウザの同じプロファイルに作業を保存します。次回は物件一覧から選んで再開します。サイトデータを消すと作業も消えるため、残したい物件は「OVIKA 出力」でファイルに保存してください。Windows 版に引き継げます。Web版での計算書出力は HTML 形式です。
+- Web 版では、同じブラウザの同じプロファイルに作業を保存します。次回は物件一覧から選んで再開します。サイトデータを消すと作業も消えるため、残したい物件は「OVIKA 出力」でファイルに保存してください。Windows 版に引き継げます。Web 版での計算書出力は HTML 形式です。
 
-「保存失敗・再試行」が表示されたら、空き容量や保存先を確認してボタンを押してください。失敗が続く場合は、Windows 版では「別名保存」、Web版では「OVIKA 出力」で物件を退避してから切り替えてください。
+「保存失敗・再試行」が表示されたら、空き容量や保存先を確認してボタンを押してください。失敗が続く場合は、Windows 版では「別名保存」、Web 版では「OVIKA 出力」で物件を退避してから切り替えてください。
 
-## Web版の起動と更新
+## Web 版の起動と更新
 
 初回はインターネットに接続して開き、「オフライン対応」と表示されるまで待ってください。以降は同じブラウザとプロファイルで、サイトデータが残っていればオフラインでも起動できます。
 
-Web版の起動には WebAssembly と WebGPU が必要です。Relaxed SIMD に対応していないブラウザでも起動を試せます。iPad やスマートフォンではコンパクトな画面を使います。一部の操作には PC の広い画面やマウス、キーボードが必要です。
+Web 版の起動には WebAssembly と WebGPU が必要です。Relaxed SIMD に対応していないブラウザでも起動を試せます。iPad やスマートフォンではコンパクトな画面を使います。一部の操作には PC の広い画面やマウス、キーボードが必要です。
 
 WebGPU を利用できない、または WebAssembly を読み込めないと表示されたら、OS とブラウザを更新して開き直してください。保存済みの物件は、同じブラウザで「物件一覧」を開ければ「出力」で退避できます。サイトデータを消すと保存済みの物件も消えます。
 
 「更新あり」と表示されたら、保存の完了を確認し、SEPIKA のタブをすべて閉じてから開き直してください。更新に必要なファイルの取得や照合に失敗した場合は、前の版を引き続き使用します。
 
-Windows 版に引き継ぐには、Web版の「OVIKA 出力」で保存したファイルを Windows 版の「開く」で選択します。設計に使う場合は Windows 版で再計算し、結果を確認してください。
+Windows 版に引き継ぐには、Web 版の「OVIKA 出力」で保存したファイルを Windows 版の「開く」で選択します。設計に使う場合は Windows 版で再計算し、結果を確認してください。
 
 ## 計算結果の扱い
 
@@ -165,6 +178,6 @@ Windows 版に引き継ぐには、Web版の「OVIKA 出力」で保存したフ
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/src/ui/mobile.rs`、`crates/sepika-desktop/src/ui/mobile/view/tools.rs`、`crates/sepika-desktop/src/ui/mobile/view/grid.rs`、`crates/sepika-desktop/src/ui/batch.rs`、`crates/sepika-desktop/src/ui/build/sections_panel.rs`、`crates/sepika-desktop/src/ui/build/materials_panel.rs`、`crates/sepika-desktop/src/ui/build/frame_panel.rs`、`crates/sepika-desktop/src/ui/review/conditions.rs`、`crates/sepika-desktop/src/ui/build/drawing.rs`、`crates/sepika-desktop/web/touch.js`、`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/storage.js`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
+**実装参照**　`crates/sepika-desktop/src/ui.rs`、`crates/sepika-desktop/src/ui/start.rs`、`crates/sepika-desktop/src/ui/lesson.rs`、`crates/sepika-app/src/frame_input/initial.rs`、`crates/sepika-io/src/preferences.rs`、`crates/sepika-desktop/src/ui/ribbon.rs`、`crates/sepika-desktop/src/ui/viewport.rs`、`crates/sepika-desktop/src/ui/autosave.rs`、`crates/sepika-desktop/src/ui/files.rs`、`crates/sepika-io/src/recovery.rs`、`crates/sepika-desktop/src/ui/storage.rs`、`crates/sepika-desktop/src/ui/ratios.rs`、`crates/sepika-app/src/app/calculation.rs`、`crates/sepika-desktop/src/ui/mobile.rs`、`crates/sepika-desktop/src/ui/mobile/view/tools.rs`、`crates/sepika-desktop/src/ui/mobile/view/grid.rs`、`crates/sepika-desktop/src/ui/batch.rs`、`crates/sepika-desktop/src/ui/build/sections_panel.rs`、`crates/sepika-desktop/src/ui/build/materials_panel.rs`、`crates/sepika-desktop/src/ui/build/frame_panel.rs`、`crates/sepika-desktop/src/ui/review/conditions.rs`、`crates/sepika-desktop/src/ui/build/drawing.rs`、`crates/sepika-desktop/web/touch.js`、`crates/sepika-desktop/web/startup.js`、`crates/sepika-desktop/web/storage.js`、`crates/sepika-desktop/web/sw.js`、`crates/sepika-desktop/src/ui/output.rs`、`crates/sepika-desktop/src/scene.rs`、`crates/sepika-desktop/src/scene/solid.rs`、`crates/sepika-desktop/src/scene/selection.rs`、`crates/sepika-desktop/src/gpu/solid.rs`。
 
 </div>

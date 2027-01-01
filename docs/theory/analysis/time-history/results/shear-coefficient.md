@@ -22,3 +22,9 @@
 | \\( W\_j \\) | j 階自身の地震用重量 | N |
 | \\( \bar{a}\_i \\) | i 階の質量加重平均した絶対加速度 | mm/s² |
 | \\( m\_{\text{dof}} \\) | 自由度の質量 | t |
+
+<div class="impl-ref">
+
+**実装参照**　`crates/sepika-solver/src/dynamic/timehistory/recording.rs`、`crates/sepika-app/src/story_response.rs`。
+
+</div>

@@ -19,7 +19,17 @@
 | \\(Z=(x_z,0)\\) | 除荷枝のゼロ力交点 |
 | \\(g_d(t)\\)、\\(G(x)\\) | 方向別の正値骨格と符号付き骨格。\\(G(x)=d g_d(\lvert x\rvert)\\)、\\(d=\operatorname{sgn}x\\) |
 
-トリリニア骨格は次式です。\\(K_{0,d}=F_{c,d}/x_{c,d}\\)、\\(K_{cy,d}=(F_{y,d}-F_{c,d})/(x_{y,d}-x_{c,d})\\)、\\(K_{yu,d}=(F_{u,d}-F_{y,d})/(x_{u,d}-x_{y,d})\\) とします。
+トリリニア骨格の各区間の勾配を、折れ点の座標から求めます。
+
+\\[
+\begin{aligned}
+ K_{0,d} &= \frac{F_{c,d}}{x_{c,d}}\\\\[4pt]
+ K_{cy,d} &= \frac{F_{y,d}-F_{c,d}}{x_{y,d}-x_{c,d}}\\\\[4pt]
+ K_{yu,d} &= \frac{F_{u,d}-F_{y,d}}{x_{u,d}-x_{y,d}}
+\end{aligned}
+\\]
+
+この勾配を用いて、方向別の正値骨格を次のように表します。
 
 \\[
 g_d(t)=\begin{cases}
@@ -30,10 +40,16 @@ F_{u,d} & t>x_{u,d}
 \end{cases}
 \\]
 
-原点指向型はひび割れ点を持たず、原点〜降伏点の勾配を \\(F_{y,d}/x_{y,d}\\) とするバイリニアです。これらの骨格は終局超過後も終局耐力を保持します。後述する標準型の梁端移動硬化と鉄骨横座屈型には、それぞれ別の骨格を用います。
+原点指向型はひび割れ点を持たず、原点〜降伏点の勾配を \\(F_{y,d}/x_{y,d}\\) とするバイリニアです。これらの骨格は終局超過後も終局耐力を保持します。[標準型の梁端移動硬化](standard.md)と[鉄骨横座屈型](buckling.md)には、それぞれ別の骨格を用います。
 
 点 \\(A=(x_a,F_a)\\) から \\(B=(x_b,F_b)\\) への直線を次のように表します。到達とは、進行方向に \\(x_b\\) へ達することです。
 
 \\[
 L_{AB}(x)=F_a+\frac{F_b-F_a}{x_b-x_a}(x-x_a)
 \\]
+
+<div class="impl-ref">
+
+**実装参照**　`crates/sepika-material/src/hysteresis/rule.rs`、`crates/sepika-material/src/hysteresis/material.rs`。
+
+</div>

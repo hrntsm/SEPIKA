@@ -16,6 +16,6 @@ I_y=\frac{BH^3-(B-t_w)h_w^3}{12}
 
 <div class="impl-ref">
 
-**実装参照**：`SectionShape::SteelChannel` の断面諸量（`crates/sepika-core/src/section_shape/properties.rs`）。
+**実装参照**　`SectionShape::SteelChannel` の断面諸量（`crates/sepika-core/src/section_shape/properties.rs`）。
 
 </div>

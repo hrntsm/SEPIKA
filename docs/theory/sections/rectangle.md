@@ -18,10 +18,10 @@
 
 採用式の係数3.36および1/12について、原典の書名・版・式番号・掲載位置は未特定です。
 この辺長比の全域について、厳密級数解や実験値に対する誤差の大きさと符号は未確認であり、確認済みの精度範囲はありません。
-正方形を含めた数値精度や、安全側であることを保証するものではありません。
+正方形を含む各形状での数値精度は未確認です。
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_core::section_shape::geometry::rect_torsion_j`（`crates/sepika-core/src/section_shape/geometry.rs`）が算定します。
+**実装参照**　`sepika_core::section_shape::geometry::rect_torsion_j`（`crates/sepika-core/src/section_shape/geometry.rs`）が算定します。
 
 </div>
