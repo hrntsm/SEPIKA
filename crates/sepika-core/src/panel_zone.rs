@@ -1815,6 +1815,8 @@ mod tests {
     }
 
     use super::*;
+    use crate::frame_members::node;
+    use crate::panel_joint_model::{h_beam, h_col, l_frame_geometry, member, rc_rect_shape};
 
     #[test]
     fn vertical_panel_axes_undo_two_direction_tilt_and_follow_column_reversal() {
@@ -1973,7 +1975,7 @@ mod tests {
     }
 
     #[test]
-    fn panel_member_axes_and_orientation_do_not_depend_on_frame_representation() {
+    fn 線材の単位軸は節点順に従い梁柱の判定は断面用途に従う() {
         let mut model = Model {
             nodes: vec![node(0, [0.0; 3]), node(1, [3000.0, 0.0, 0.0])],
             ..Default::default()
@@ -1981,22 +1983,8 @@ mod tests {
         let mut section = Section::zero(crate::ids::SectionId(0), "G1".into());
         section.frame_use = Some(FrameSectionUse::Girder);
         model.sections.push(section);
-        let kind = ElementKind::Beam;
-        let element = ElementData {
-            id: ElemId(0),
-            kind,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(crate::ids::SectionId(0)),
-            local_axis: crate::model::LocalAxis {
-                ref_vector: [0.0, 1.0, 0.0],
-            },
-            end_cond: [crate::model::EndCondition::Fixed; 2],
-            force_regime: crate::model::ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        };
+        let mut element = member(0, 0, 1, 0);
+        element.local_axis.ref_vector = [0.0, 1.0, 0.0];
         assert_eq!(member_unit_axis(&model, &element), Some([1.0, 0.0, 0.0]));
         assert_eq!(
             member_orientation(&model, &element),
@@ -2008,8 +1996,8 @@ mod tests {
             member_orientation(&model, &element),
             Some(MemberOrientation::Column)
         );
-        model.sections[0].frame_use = Some(FrameSectionUse::Girder);
     }
+
     use crate::ids::{MaterialId, SectionId};
     use crate::model::{ElementKind, MaterialCategory};
 
@@ -2149,82 +2137,6 @@ mod tests {
         assert!(PanelGeometry::from_column(&s).is_none());
     }
 
-    fn node(id: u32, coord: [f64; 3]) -> crate::model::Node {
-        crate::model::Node {
-            id: NodeId(id),
-            coord,
-            restraint: crate::dof::Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn member(id: u32, n0: u32, n1: u32, sec: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(n0), NodeId(n1)],
-            section: Some(crate::ids::SectionId(sec)),
-            local_axis: crate::model::LocalAxis {
-                ref_vector: if sec == 1 {
-                    [1.0, 0.0, 0.0]
-                } else {
-                    [0.0, 0.0, 1.0]
-                },
-            },
-            end_cond: [
-                crate::model::EndCondition::Fixed,
-                crate::model::EndCondition::Fixed,
-            ],
-            force_regime: crate::model::ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
-
-    fn h_col() -> SectionShape {
-        SectionShape::SteelH {
-            root_r: Some(0.0),
-            height: 400.0,
-            width: 400.0,
-            web_thick: 13.0,
-            flange_thick: 21.0,
-        }
-    }
-
-    fn h_beam() -> SectionShape {
-        SectionShape::SteelH {
-            root_r: Some(0.0),
-            height: 600.0,
-            width: 200.0,
-            web_thick: 11.0,
-            flange_thick: 17.0,
-        }
-    }
-
-    /// RC 矩形断面。
-    fn rc_rect_shape(b: f64, d: f64) -> SectionShape {
-        SectionShape::RcColumnRect {
-            b,
-            d,
-            rebar: crate::section_shape::RcRectColumnRebar {
-                main_dia: crate::section_shape::RebarSize::DiameterMm(25.0),
-                x: vec![4],
-                y: vec![4],
-                cover: 40.0,
-                hoop: crate::section_shape::RectColumnHoop {
-                    dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs_x: 2,
-                    legs_y: 2,
-                },
-            },
-        }
-    }
-
     fn mat(id: u32, category: MaterialCategory) -> crate::model::Material {
         crate::model::Material {
             approved_rebar: Default::default(),
@@ -2265,18 +2177,12 @@ mod tests {
         let mut col_sec = sec_with_mat(col, 400.0, None, 1, col_mat);
         col_sec.frame_use = Some(FrameSectionUse::Column);
         Model {
-            nodes: vec![
-                node(0, [0.0, 0.0, 3000.0]),
-                node(1, [6000.0, 0.0, 3000.0]),
-                node(2, [0.0, 0.0, 0.0]),
-            ],
             sections: vec![beam_sec, col_sec],
             materials: vec![
                 mat(0, MaterialCategory::Steel),
                 mat(1, MaterialCategory::Concrete),
             ],
-            elements: vec![member(0, 0, 1, 0), member(1, 2, 0, 1)],
-            ..Default::default()
+            ..l_frame_geometry()
         }
     }
 
@@ -2533,19 +2439,24 @@ mod tests {
     }
 
     #[test]
-    fn test_rc_beam_disqualifies_joint() {
-        let m = joint_model_with_mats(rc_rect_shape(400.0, 700.0), 700.0, h_col(), 1, 0);
-        assert!(resolve_panel_joint(&m, NodeId(0), &m.elements)
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
-    fn test_rc_column_disqualifies_joint() {
-        let m = joint_model_with_mats(h_beam(), 600.0, rc_rect_shape(400.0, 700.0), 0, 1);
-        assert!(resolve_panel_joint(&m, NodeId(0), &m.elements)
-            .unwrap()
-            .is_none());
+    fn test_rc_beam_or_column_disqualifies_joint() {
+        for (part, m) in [
+            (
+                "梁",
+                joint_model_with_mats(rc_rect_shape(400.0, 700.0), 700.0, h_col(), 1, 0),
+            ),
+            (
+                "柱",
+                joint_model_with_mats(h_beam(), 600.0, rc_rect_shape(400.0, 700.0), 0, 1),
+            ),
+        ] {
+            assert!(
+                resolve_panel_joint(&m, NodeId(0), &m.elements)
+                    .unwrap()
+                    .is_none(),
+                "RC{part}"
+            );
+        }
     }
 
     #[test]
@@ -3083,23 +2994,15 @@ mod tests {
     }
 
     #[test]
-    fn test_diagonal_beam_uses_section_use() {
-        let mut m = joint_model(h_beam(), 600.0, h_col());
-        m.nodes[1].coord = [4000.0, 0.0, 6000.0];
-        assert_eq!(
-            member_orientation(&m, &m.elements[0]),
-            Some(MemberOrientation::Beam)
-        );
-    }
-
-    #[test]
-    fn test_diagonal_column_uses_section_use() {
-        let mut m = joint_model(h_beam(), 600.0, h_col());
-        m.nodes[2].coord = [1000.0, 0.0, 0.0];
-        assert_eq!(
-            member_orientation(&m, &m.elements[1]),
-            Some(MemberOrientation::Column)
-        );
+    fn test_diagonal_members_use_section_use() {
+        for (node, coord_mm, elem, expected) in [
+            (1, [4000.0, 0.0, 6000.0], 0, MemberOrientation::Beam),
+            (2, [1000.0, 0.0, 0.0], 1, MemberOrientation::Column),
+        ] {
+            let mut m = joint_model(h_beam(), 600.0, h_col());
+            m.nodes[node].coord = coord_mm;
+            assert_eq!(member_orientation(&m, &m.elements[elem]), Some(expected));
+        }
     }
 
     #[test]
@@ -3456,7 +3359,7 @@ mod tests {
         let mut steeper = model.clone();
         steeper.nodes[1].coord = [-2400.0, 0.0, 1200.0];
         steeper.nodes[2].coord = [2400.0, 0.0, 4800.0];
-        assert!(resolve_panel_joint_placeholder(&steeper));
+        assert!(resolve_panel_joint(&steeper, NodeId(0), &steeper.elements).is_err());
         assert!(resolve_vertical_panel_joint(&steeper, NodeId(0), &steeper.elements).is_ok());
         let cuts = |model: &Model, upper, lower| {
             steel_panel_column_sections(
@@ -3512,7 +3415,7 @@ mod tests {
             member(3, 0, 4, 0),
         ];
         assert!(panel_column_is_inclined(&model, &model.elements[1]));
-        let mut near_vertical = model.clone();
+        let mut near_vertical = model;
         near_vertical.nodes[1].coord[0] = -1e-15;
         near_vertical.nodes[2].coord[0] = 1e-15;
         assert!(!panel_column_is_inclined(
@@ -3536,9 +3439,5 @@ mod tests {
         )
         .unwrap_err();
         assert!(reason.contains("偏心"), "{reason}");
-    }
-
-    fn resolve_panel_joint_placeholder(model: &Model) -> bool {
-        resolve_panel_joint(model, NodeId(0), &model.elements).is_err()
     }
 }

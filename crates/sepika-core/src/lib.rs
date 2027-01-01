@@ -1,3 +1,18 @@
+#[cfg(test)]
+extern crate self as sepika_core;
+#[cfg(test)]
+#[path = "../tests/support/frame_members.rs"]
+mod frame_members;
+#[cfg(test)]
+#[path = "../tests/support/grid_model.rs"]
+mod grid_model;
+#[cfg(test)]
+#[path = "../tests/support/panel_joint_model.rs"]
+mod panel_joint_model;
+#[cfg(test)]
+#[path = "../tests/support/rc_rebar_model.rs"]
+mod rc_rebar_model;
+
 pub mod adjacency;
 pub mod axis_gen;
 pub mod dof;

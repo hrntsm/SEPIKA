@@ -62,7 +62,7 @@ fn built_box_geometry_matches_independent_outer_minus_inner_rectangles() {
                     .unwrap_err()
                     .contains("せん断性能"));
                 assert!(shape.try_to_section(SectionId(0), "BOX".into()).is_err());
-                let mut supplied = section.clone();
+                let mut supplied = section;
                 supplied.property_basis.j = PropertyBasis::Supplied;
                 supplied.j = 1.0;
                 assert!(supplied.resolved_j().is_err());

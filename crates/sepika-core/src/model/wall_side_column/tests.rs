@@ -41,7 +41,7 @@ fn material(id: u32, category: MaterialCategory) -> Material {
     }
 }
 
-fn fixture(kind: ElementKind) -> Model {
+fn fixture() -> Model {
     let mut model = Model::default();
     for (i, coord) in [
         [0., 0., 0.],
@@ -81,10 +81,10 @@ fn fixture(kind: ElementKind) -> Model {
     }
     model.elements = vec![
         member(0, ElementKind::Wall, &[0, 1, 2, 3], 0),
-        member(1, kind, &[0, 1], 1),
-        member(2, kind, &[3, 2], 1),
-        member(3, kind, &[0, 3], 2),
-        member(4, kind, &[1, 2], 2),
+        member(1, ElementKind::Beam, &[0, 1], 1),
+        member(2, ElementKind::Beam, &[3, 2], 1),
+        member(3, ElementKind::Beam, &[0, 3], 2),
+        member(4, ElementKind::Beam, &[1, 2], 2),
     ];
     model
 }
@@ -101,9 +101,8 @@ fn classify(model: &Model, id: u32) -> WallSideColumnClassification {
 }
 
 #[test]
-fn c00_c01_c02_beam_and_fiber_have_identical_physical_roles() {
-    let kind = ElementKind::Beam;
-    let model = fixture(kind);
+fn c00_c01_c02_壁の左右の側柱を辺と法線に対応付ける() {
+    let model = fixture();
     let index = WallSideColumnIndex::build(&model);
     assert_eq!(
         index
@@ -124,8 +123,7 @@ fn c00_c01_c02_beam_and_fiber_have_identical_physical_roles() {
 
 #[test]
 fn c03_wall_free_frames_are_explicit_non_side_columns() {
-    let kind = ElementKind::Beam;
-    let mut model = fixture(kind);
+    let mut model = fixture();
     model.elements.remove(0);
     assert!(has(
         &classify(&model, 3),
@@ -136,7 +134,7 @@ fn c03_wall_free_frames_are_explicit_non_side_columns() {
 
 #[test]
 fn c04_horizontal_diagonal_and_remote_members_are_not_side_columns() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     assert!(has(&classify(&model, 2), WallSideColumnReason::NotVertical));
     model
         .elements
@@ -165,7 +163,7 @@ fn c04_horizontal_diagonal_and_remote_members_are_not_side_columns() {
 
 #[test]
 fn c05_exact_both_endpoint_ids_are_required() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     for id in [4, 5] {
         model.nodes.push(Node {
             id: NodeId(id),
@@ -186,7 +184,7 @@ fn c05_exact_both_endpoint_ids_are_required() {
 #[test]
 fn c06_inactive_walls_retain_candidates_and_reasons() {
     for variant in 0..4 {
-        let mut model = fixture(ElementKind::Beam);
+        let mut model = fixture();
         if variant == 0 {
             model.sections[0].thickness = Some(119.);
         }
@@ -214,7 +212,7 @@ fn c06_inactive_walls_retain_candidates_and_reasons() {
 
 #[test]
 fn c07_no_generated_wall_and_five_node_wall_never_release_columns() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     model.elements[0].nodes.push(NodeId(0));
     let index = WallSideColumnIndex::build(&model);
     assert!(index.bindings().is_empty());
@@ -229,7 +227,7 @@ fn c07_no_generated_wall_and_five_node_wall_never_release_columns() {
 #[test]
 fn c08_missing_material_and_inconsistent_shapes_never_default_to_rc() {
     for wall in [false, true] {
-        let mut model = fixture(ElementKind::Beam);
+        let mut model = fixture();
         model.sections[if wall { 0 } else { 2 }].material = None;
         let result = classify(&model, 3);
         assert!(has(&result, WallSideColumnReason::MissingMaterial));
@@ -240,7 +238,7 @@ fn c08_missing_material_and_inconsistent_shapes_never_default_to_rc() {
             assert_eq!(result.bindings[0].column_structure, None);
         }
     }
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     model.sections[0].shape = Some(SectionShape::RcWall {
         thickness: 150.,
         bars: {
@@ -258,14 +256,14 @@ fn c08_missing_material_and_inconsistent_shapes_never_default_to_rc() {
         Some(FrameSectionUse::Girder),
         Some(FrameSectionUse::Brace),
     ] {
-        let mut model = fixture(ElementKind::Beam);
+        let mut model = fixture();
         model.sections[2].frame_use = usage;
         assert!(has(
             &classify(&model, 3),
             WallSideColumnReason::ColumnUseRequired
         ));
     }
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     model.sections[2].material = Some(MaterialId(99));
     let result = classify(&model, 3);
     assert_eq!(result.bindings[0].column_structure, None);
@@ -274,7 +272,7 @@ fn c08_missing_material_and_inconsistent_shapes_never_default_to_rc() {
 
 #[test]
 fn general_section_geometry_does_not_override_explicit_primary_material() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     model.sections[2].shape = Some(SectionShape::SteelH {
         height: 600.,
         width: 400.,
@@ -289,7 +287,7 @@ fn general_section_geometry_does_not_override_explicit_primary_material() {
 
 #[test]
 fn brace_and_wrong_girder_usage_are_reported_without_discarding_candidates() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     model.elements[3].kind = ElementKind::Brace;
     model.sections[1].frame_use = Some(FrameSectionUse::Column);
     let result = classify(&model, 3);
@@ -300,7 +298,7 @@ fn brace_and_wrong_girder_usage_are_reported_without_discarding_candidates() {
 
 #[test]
 fn c09_duplicate_candidates_report_all_stable_ids() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     model
         .elements
         .push(member(8, ElementKind::Beam, &[3, 0], 2));
@@ -364,7 +362,7 @@ fn add_shared_wall(model: &mut Model, perpendicular: bool, reverse: bool) {
 #[test]
 fn c10_c11_parallel_shared_walls_accept_opposite_normals_and_registration_order() {
     for reverse in [false, true] {
-        let mut model = fixture(ElementKind::Beam);
+        let mut model = fixture();
         add_shared_wall(&mut model, false, reverse);
         let result = classify(&model, 3);
         assert_eq!(
@@ -383,7 +381,7 @@ fn c10_c11_parallel_shared_walls_accept_opposite_normals_and_registration_order(
 
 #[test]
 fn c12_nonparallel_shared_walls_report_all_wall_ids_in_stable_order() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     add_shared_wall(&mut model, true, false);
     let result = classify(&model, 3);
     let entry = result
@@ -400,7 +398,7 @@ fn c12_nonparallel_shared_walls_report_all_wall_ids_in_stable_order() {
 #[test]
 fn c16_rc_wall_with_steel_column_or_girder_is_material_conflict() {
     for section in [1, 2] {
-        let mut model = fixture(ElementKind::Beam);
+        let mut model = fixture();
         model.sections[section].material = Some(MaterialId(1));
         assert!(has(
             &classify(&model, 3),
@@ -411,8 +409,7 @@ fn c16_rc_wall_with_steel_column_or_girder_is_material_conflict() {
 
 #[test]
 fn steel_wall_is_rejected_without_classifying_side_columns() {
-    let kind = ElementKind::Beam;
-    let mut model = fixture(kind);
+    let mut model = fixture();
     model.sections[0].material = Some(MaterialId(1));
     let index = WallSideColumnIndex::build(&model);
     let wall = &model.elements[0];
@@ -426,9 +423,9 @@ fn steel_wall_is_rejected_without_classifying_side_columns() {
 
 #[test]
 fn c21_element_and_node_id_permutation_preserves_normalized_roles() {
-    let model = fixture(ElementKind::Beam);
+    let model = fixture();
     let reference = classify(&model, 3);
-    let mut permuted = model.clone();
+    let mut permuted = model;
     let ids = [2, 0, 3, 1];
     let element_ids = [4, 2, 0, 1, 3];
     for node in &mut permuted.nodes {
@@ -454,7 +451,7 @@ fn c21_element_and_node_id_permutation_preserves_normalized_roles() {
 
 #[test]
 fn inactive_wall_girder_usage_does_not_poison_active_replacement() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     add_shared_wall(&mut model, false, true);
     let mut inactive = model.sections[0].clone();
     inactive.id = SectionId(3);
@@ -498,7 +495,7 @@ fn inactive_wall_girder_usage_does_not_poison_active_replacement() {
 
 #[test]
 fn unknown_material_on_inactive_shared_wall_is_not_hidden() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     add_shared_wall(&mut model, false, true);
     let mut unknown = model.sections[0].clone();
     unknown.id = SectionId(3);
@@ -531,7 +528,7 @@ fn unknown_material_on_inactive_shared_wall_is_not_hidden() {
 
 #[test]
 fn invalid_nonparallel_candidate_retains_cause_without_plane_conflict() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     add_shared_wall(&mut model, true, false);
     let mut girder = model.sections[1].clone();
     girder.id = SectionId(3);
@@ -556,7 +553,7 @@ fn invalid_nonparallel_candidate_retains_cause_without_plane_conflict() {
 
 #[test]
 fn invalid_only_candidates_are_not_selected_as_no_matching_wall() {
-    let mut model = fixture(ElementKind::Beam);
+    let mut model = fixture();
     model.sections[2].frame_use = None;
     let index = WallSideColumnIndex::build(&model);
     let errors = index.replacement_bindings(ElemId(3)).unwrap_err();

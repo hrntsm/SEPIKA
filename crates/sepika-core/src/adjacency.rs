@@ -96,20 +96,9 @@ impl NodeAdjacency {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dof::Dof6Mask;
+    use crate::frame_members::node;
     use crate::ids::{ElemId, SectionId};
-    use crate::model::{EndCondition, ForceRegime, LocalAxis, Node};
-
-    fn node(id: u32) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [id as f64 * 1000.0, 0.0, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
+    use crate::model::{EndCondition, ForceRegime, LocalAxis};
 
     fn elem(id: u32, kind: ElementKind, nodes: &[u32]) -> ElementData {
         ElementData {
@@ -131,7 +120,9 @@ mod tests {
 
     fn model() -> Model {
         Model {
-            nodes: (0..4).map(node).collect(),
+            nodes: (0..4)
+                .map(|id| node(id, [id as f64 * 1000.0, 0.0, 0.0]))
+                .collect(),
             elements: vec![
                 elem(0, ElementKind::Beam, &[0, 1]),
                 elem(1, ElementKind::Beam, &[1, 2]),

@@ -272,19 +272,9 @@ pub fn expand_wall_elements_owned(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_members::node;
     use crate::ids::{NodeId, SectionId, WallRegionId};
-    use crate::model::{Node, Section, WallPlate, WallRegion};
-
-    fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [x, y, z],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
+    use crate::model::{Section, WallPlate, WallRegion};
 
     fn section(id: u32) -> Section {
         Section {
@@ -337,7 +327,7 @@ mod tests {
             (2, (4000.0, 0.0, 3000.0)),
             (3, (0.0, 0.0, 3000.0)),
         ] {
-            m.nodes.push(node(id, x, y, z));
+            m.nodes.push(node(id, [x, y, z]));
         }
         m.sections.push(section(0));
         m
@@ -567,7 +557,7 @@ mod tests {
     #[test]
     fn test_skips_non_quad_boundary() {
         let mut m = base_model();
-        m.nodes.push(node(4, 2000.0, 0.0, 3000.0));
+        m.nodes.push(node(4, [2000.0, 0.0, 3000.0]));
         let plate = quad_plate(0, Some(SectionId(0)));
         m.add_enclosed_wall_plate_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(2), NodeId(4), NodeId(3)],

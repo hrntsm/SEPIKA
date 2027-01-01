@@ -428,16 +428,15 @@ impl RigidZone {
         self.face_i.is_some() && self.face_j.is_some()
     }
 
-    /// 節点間長 `geom_len` から両端剛体アーム長を控除した**可撓長** `[mm]`。
-    ///
-    /// `geom_len − rigid_length_i − rigid_length_j`。控除後が実質 0 以下
-    /// （1e-6 mm 以下）の異常入力では `geom_len` へフォールバックする
-    /// （剛域長の過大指定で可撓長が 0 付近に縮退するのを防ぐ）。
-    ///
-    /// 座屈の内法長・プッシュオーバーせん断の内法スパン・材端バネの可撓長が
-    /// 共通で用いる（剛域フェイス距離 [`Self::clear_span_from`] とは別物）。
+    /// 節点間長から両端の剛体アーム長を控除した値 `[mm]`。ゼロ・負の値もそのまま返す。
+    pub fn raw_flexible_length_mm(&self, geom_len_mm: f64) -> f64 {
+        geom_len_mm - self.rigid_length_i() - self.rigid_length_j()
+    }
+
+    /// 両端の剛体アーム長を控除した可撓長 `[mm]`。
+    /// 控除後が 1e-6 mm を超えない場合は節点間長を返す。
     pub fn flexible_length_from(&self, geom_len: f64) -> f64 {
-        let net = geom_len - self.rigid_length_i() - self.rigid_length_j();
+        let net = self.raw_flexible_length_mm(geom_len);
         if net > 1e-6 {
             net
         } else {
@@ -518,6 +517,30 @@ impl ElementData {
 mod tests {
     use super::*;
     use crate::frame_gen::{frame_model, FrameSpec};
+
+    #[test]
+    fn test_effective_clear_span_falls_back_when_non_positive() {
+        for (length_i, net_mm, expected_mm) in [
+            (2000.0, -500.0, 3000.0),
+            (1500.0, 0.0, 3000.0),
+            (1200.0, 300.0, 300.0),
+        ] {
+            let zone = RigidZone {
+                length_i,
+                length_j: 1500.0,
+                ..Default::default()
+            };
+            assert_eq!(zone.raw_flexible_length_mm(3000.0), net_mm);
+            assert_eq!(zone.flexible_length_from(3000.0), expected_mm);
+        }
+
+        let zone = RigidZone {
+            panel_offset_j: 1e-6,
+            ..Default::default()
+        };
+        assert_eq!(zone.raw_flexible_length_mm(2e-6), 1e-6);
+        assert_eq!(zone.flexible_length_from(2e-6), 2e-6);
+    }
 
     #[test]
     fn 部材荷重の対象は二節点の梁とブレースに限る() {

@@ -176,39 +176,9 @@ fn assign_posts(model: &mut Model, boundaries: &[WallRegionBoundary]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::{ElemId, NodeId, WallPlateId};
-    use crate::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node, WallPlate,
-    };
-
-    fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [x, y, z],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn beam(id: u32, i: u32, j: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
+    use crate::frame_members::{beam, node};
+    use crate::ids::{NodeId, WallPlateId};
+    use crate::model::WallPlate;
 
     /// 境界節点で囲まれた壁版を割当領域へ割り当てる（テスト用）。
     fn push_enclosed(model: &mut Model, boundary: &[u32]) {
@@ -232,10 +202,10 @@ mod tests {
     /// 柱 2 本・梁 2 本（頂部・柱脚）で閉じた矩形（4m×3m、Y=0 面）を持つ最小モデル。
     fn one_bay_wall_model() -> Model {
         let mut model = Model::default();
-        model.nodes.push(node(0, 0.0, 0.0, 0.0));
-        model.nodes.push(node(1, 4000.0, 0.0, 0.0));
-        model.nodes.push(node(2, 4000.0, 0.0, 3000.0));
-        model.nodes.push(node(3, 0.0, 0.0, 3000.0));
+        model.nodes.push(node(0, [0.0, 0.0, 0.0]));
+        model.nodes.push(node(1, [4000.0, 0.0, 0.0]));
+        model.nodes.push(node(2, [4000.0, 0.0, 3000.0]));
+        model.nodes.push(node(3, [0.0, 0.0, 3000.0]));
         model.elements.push(beam(0, 0, 3));
         model.elements.push(beam(1, 1, 2));
         model.elements.push(beam(2, 3, 2));
@@ -290,7 +260,7 @@ mod tests {
     #[test]
     fn 旧壁領域の頂点が一つでも構面から外れたら未対応に数える() {
         let mut model = one_bay_wall_model();
-        model.nodes.push(node(4, 4000.0, 3000.0, 3000.0));
+        model.nodes.push(node(4, [4000.0, 3000.0, 3000.0]));
         model.wall_regions.push(WallRegion::new(
             WallRegionId(0),
             vec![NodeId(0), NodeId(1), NodeId(4), NodeId(3)],
@@ -310,7 +280,7 @@ mod tests {
             (4, (2000.0, 4000.0)),
             (5, (0.0, 4000.0)),
         ] {
-            model.nodes.push(node(id, s, 0.0, z));
+            model.nodes.push(node(id, [s, 0.0, z]));
         }
         for i in 0..6 {
             model.elements.push(beam(i, i, (i + 1) % 6));
@@ -327,8 +297,8 @@ mod tests {
     #[test]
     fn test_rebuild_assigns_internal_post_only() {
         let mut model = one_bay_wall_model();
-        model.nodes.push(node(4, 2000.0, 0.0, 0.0));
-        model.nodes.push(node(5, 2000.0, 0.0, 3000.0));
+        model.nodes.push(node(4, [2000.0, 0.0, 0.0]));
+        model.nodes.push(node(5, [2000.0, 0.0, 3000.0]));
         model.unassigned_posts.push(post(2000.0));
 
         let report = rebuild_wall_regions(&mut model);
@@ -358,7 +328,7 @@ mod tests {
             (6, 3000.0, 2500.0),
             (7, 1000.0, 2500.0),
         ] {
-            model.nodes.push(node(id, x_mm, 0.0, z_mm));
+            model.nodes.push(node(id, [x_mm, 0.0, z_mm]));
             model.elements.push(beam(id, id, 4 + (id + 1) % 4));
         }
         let next = rebuild_wall_regions(&mut model);

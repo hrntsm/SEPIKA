@@ -47,8 +47,6 @@
 use super::{scan_faces, Edge};
 use crate::geom::{is_vertical_pair, MEMBER_AXIS_TOL_MM};
 use crate::ids::{ElemId, NodeId};
-#[cfg(test)]
-use crate::model::ElementKind;
 use crate::model::{ElementData, Model};
 use smallvec::SmallVec;
 use std::collections::HashMap;
@@ -433,36 +431,7 @@ pub(crate) fn project(origin: [f64; 2], direction: [f64; 2], coord: [f64; 3]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ElementData, EndCondition, ForceRegime, LocalAxis, Node};
-
-    fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [x, y, z],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn beam(id: u32, i: u32, j: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
+    use crate::frame_members::{beam, node};
 
     fn plane_frame(heading_deg: f64, n_bay: u32, n_story: u32) -> Model {
         let mut model = Model::default();
@@ -473,9 +442,11 @@ mod tests {
                 let s_mm = f64::from(ix) * 4000.0;
                 model.nodes.push(node(
                     idx(ix, iz),
-                    s_mm * theta.cos(),
-                    s_mm * theta.sin(),
-                    f64::from(iz) * 3000.0,
+                    [
+                        s_mm * theta.cos(),
+                        s_mm * theta.sin(),
+                        f64::from(iz) * 3000.0,
+                    ],
                 ));
             }
         }
@@ -531,7 +502,7 @@ mod tests {
             [ElemId(2), ElemId(1), ElemId(3), ElemId(0)]
         );
 
-        model.nodes.push(node(4, 4000.0, 2000.0, 3000.0));
+        model.nodes.push(node(4, [4000.0, 2000.0, 3000.0]));
         model.elements.push(beam(4, 3, 4));
         assert_eq!(generate_wall_region_boundaries(&model), boundaries);
 
@@ -588,12 +559,12 @@ mod tests {
     fn test_isolated_dangling_column_does_not_create_spurious_boundary() {
         let mut model = Model::default();
         // 方向を定めるもう一方の柱に中間節点があると、そちらにも退化閉路ができる。
-        model.nodes.push(node(0, 1000.0, 1000.0, 0.0));
-        model.nodes.push(node(1, 1000.0, 1000.0, 3000.0));
+        model.nodes.push(node(0, [1000.0, 1000.0, 0.0]));
+        model.nodes.push(node(1, [1000.0, 1000.0, 3000.0]));
         model.elements.push(beam(0, 0, 1));
 
         for (k, z) in [200.0, 4700.0, 8700.0, 12700.0].into_iter().enumerate() {
-            model.nodes.push(node(2 + k as u32, 13800.0, 7400.0, z));
+            model.nodes.push(node(2 + k as u32, [13800.0, 7400.0, z]));
         }
         for k in 0..3u32 {
             model.elements.push(beam(1 + k, 2 + k, 3 + k));

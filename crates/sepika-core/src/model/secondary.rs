@@ -1028,9 +1028,8 @@ impl SecondaryMember {
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
-    use crate::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node, SecondaryMemberKind,
-    };
+    use crate::frame_members::{beam as element_beam, node};
+    use crate::model::{ElementKind, SecondaryMemberKind};
 
     #[test]
     fn 局部横荷重の正の方向角は全体_xから_yへ向く() {
@@ -1170,35 +1169,6 @@ mod tests {
             display.actual_ends
         );
         assert_eq!(decoded.beam_placement(target).unwrap().axes, display.axes);
-    }
-
-    fn node(id: u32, coord: [f64; 3]) -> Node {
-        Node {
-            id: NodeId(id),
-            coord,
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn element_beam(id: u32, a: u32, b: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
     }
 
     #[test]

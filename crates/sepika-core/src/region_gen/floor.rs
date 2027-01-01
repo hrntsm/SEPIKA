@@ -36,8 +36,6 @@ use super::{scan_faces, Edge};
 use crate::geom::polygon;
 use crate::geom::{vec3, LEVEL_TOL_MM, MEMBER_AXIS_TOL_MM};
 use crate::ids::{ElemId, NodeId};
-#[cfg(test)]
-use crate::model::ElementKind;
 use crate::model::{Model, SecondaryMemberEnds, SupportMemberId};
 
 /// 面走査の対象とする梁の最小長さ [mm]。これ未満は方位角が定まらないため除外する。
@@ -133,7 +131,9 @@ pub fn scan_region_boundaries(model: &Model) -> RegionBoundaryScan {
         {
             continue;
         }
-        let xy: Vec<_> = coords.iter().map(|p| [p[0], p[1]]).collect();
+        let Some((xy, level)) = polygon::floor_projection(&coords) else {
+            continue;
+        };
         if polygon::triangulate_simple(&xy).is_err() {
             continue;
         }
@@ -159,7 +159,7 @@ pub fn scan_region_boundaries(model: &Model) -> RegionBoundaryScan {
             continue;
         };
         scan.boundaries.push(RegionBoundary {
-            level: coords.iter().map(|p| p[2]).sum::<f64>() / coords.len() as f64,
+            level,
             boundary: region.boundary.clone(),
             edges,
         });
@@ -389,36 +389,7 @@ fn faces_of_level(model: &Model, level: f64, edges: &[Edge]) -> (Vec<RegionBound
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ElementData, EndCondition, ForceRegime, LocalAxis, Node};
-
-    fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [x, y, z],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn beam(id: u32, i: u32, j: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
+    use crate::frame_members::{beam, node};
 
     /// 節点を格子状に並べたモデル。`nx`×`ny` 個の格子区画の梁格子を張る。
     fn grid(nx: usize, ny: usize, pitch: f64, z: f64) -> Model {
@@ -428,7 +399,7 @@ mod tests {
             for ix in 0..=nx {
                 model
                     .nodes
-                    .push(node(idx(ix, iy), ix as f64 * pitch, iy as f64 * pitch, z));
+                    .push(node(idx(ix, iy), [ix as f64 * pitch, iy as f64 * pitch, z]));
             }
         }
         let mut eid = 0;
@@ -481,7 +452,7 @@ mod tests {
     #[test]
     fn test_dangling_beam_makes_no_boundary() {
         let mut model = grid(1, 1, 4000.0, 0.0);
-        model.nodes.push(node(4, 6000.0, 0.0, 0.0));
+        model.nodes.push(node(4, [6000.0, 0.0, 0.0]));
         let eid = model.elements.len() as u32;
         model.elements.push(beam(eid, 1, 4));
         let boundaries = generate_region_boundaries(&model);
@@ -496,12 +467,7 @@ mod tests {
         let base_elems = model.elements.len() as u32;
         let upper = grid(1, 1, 4000.0, 4000.0);
         for (k, n) in upper.nodes.iter().enumerate() {
-            model.nodes.push(node(
-                base_nodes + k as u32,
-                n.coord[0],
-                n.coord[1],
-                n.coord[2],
-            ));
+            model.nodes.push(node(base_nodes + k as u32, n.coord));
         }
         for (k, e) in upper.elements.iter().enumerate() {
             model.elements.push(beam(
@@ -522,10 +488,10 @@ mod tests {
     #[test]
     fn test_only_horizontal_beams_are_used() {
         let mut model = grid(1, 1, 4000.0, 0.0);
-        model.nodes.push(node(4, 0.0, 0.0, 4000.0));
+        model.nodes.push(node(4, [0.0, 0.0, 4000.0]));
         let eid = model.elements.len() as u32;
         model.elements.push(beam(eid, 0, 4));
-        model.nodes.push(node(5, 4000.0, 0.0, 2000.0));
+        model.nodes.push(node(5, [4000.0, 0.0, 2000.0]));
         model.elements.push(beam(eid + 1, 1, 5));
         assert_eq!(generate_region_boundaries(&model).len(), 1);
     }
@@ -533,10 +499,10 @@ mod tests {
     #[test]
     fn test_crossing_beams_are_reported() {
         let mut model = grid(1, 1, 4000.0, 0.0);
-        model.nodes.push(node(4, 1000.0, 1000.0, 0.0));
-        model.nodes.push(node(5, 3000.0, 3000.0, 0.0));
-        model.nodes.push(node(6, 1000.0, 3000.0, 0.0));
-        model.nodes.push(node(7, 3000.0, 1000.0, 0.0));
+        model.nodes.push(node(4, [1000.0, 1000.0, 0.0]));
+        model.nodes.push(node(5, [3000.0, 3000.0, 0.0]));
+        model.nodes.push(node(6, [1000.0, 3000.0, 0.0]));
+        model.nodes.push(node(7, [3000.0, 1000.0, 0.0]));
         let eid = model.elements.len() as u32;
         model.elements.push(beam(eid, 4, 5));
         model.elements.push(beam(eid + 1, 6, 7));
@@ -550,8 +516,8 @@ mod tests {
     #[test]
     fn test_touching_beam_without_shared_node_is_reported() {
         let mut model = grid(1, 1, 4000.0, 0.0);
-        model.nodes.push(node(4, 2000.0, 0.0, 0.0));
-        model.nodes.push(node(5, 2000.0, 2000.0, 0.0));
+        model.nodes.push(node(4, [2000.0, 0.0, 0.0]));
+        model.nodes.push(node(5, [2000.0, 2000.0, 0.0]));
         let eid = model.elements.len() as u32;
         model.elements.push(beam(eid, 4, 5));
 
@@ -571,8 +537,8 @@ mod tests {
     #[test]
     fn test_near_collinear_touch_is_reported() {
         let mut model = grid(1, 1, 4000.0, 0.0);
-        model.nodes.push(node(4, 2000.0, 5.0, 0.0));
-        model.nodes.push(node(5, 2000.0, 2000.0, 0.0));
+        model.nodes.push(node(4, [2000.0, 5.0, 0.0]));
+        model.nodes.push(node(5, [2000.0, 2000.0, 0.0]));
         let eid = model.elements.len() as u32;
         model.elements.push(beam(eid, 4, 5));
         assert_eq!(
@@ -610,7 +576,7 @@ mod tests {
             (4000.0, 8000.0),
         ];
         for (i, (x, y)) in pts.iter().enumerate() {
-            model.nodes.push(node(i as u32, *x, *y, 0.0));
+            model.nodes.push(node(i as u32, [*x, *y, 0.0]));
         }
         let ring = [(0, 1), (1, 2), (2, 5), (5, 4), (4, 7), (7, 6), (6, 0)];
         for (k, (i, j)) in ring.iter().enumerate() {

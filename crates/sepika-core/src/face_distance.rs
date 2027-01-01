@@ -33,7 +33,8 @@ pub fn girder_column_faces(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
 ) -> Option<[Result<GirderColumnFace, String>; 2]> {
-    checked_girder_faces(elem, girder_column_face_candidates(model, elem, adjacency)?)
+    let faces = girder_column_face_candidates(model, elem, adjacency)?;
+    Some(checked_girder_faces(elem.id, faces))
 }
 
 /// S造接合部パネル用の梁の断面位置。鉛直化した下柱の側面を使い、梁自体の実柱面とは区別する。
@@ -52,34 +53,30 @@ pub fn vertical_panel_girder_faces(
     }) {
         return None;
     }
-    checked_girder_faces(
+    let faces = girder_face_candidates(
+        model,
         elem,
-        girder_face_candidates(
-            model,
-            elem,
-            adjacency,
-            ColumnFaceReference::VerticalPanel,
-            FaceSelection::All,
-        )?,
-    )
+        adjacency,
+        ColumnFaceReference::VerticalPanel,
+        FaceSelection::All,
+    )?;
+    Some(checked_girder_faces(elem.id, faces))
 }
 
 fn checked_girder_faces(
-    elem: &ElementData,
+    elem_id: ElemId,
     faces: [Result<GirderColumnFace, String>; 2],
-) -> Option<[Result<GirderColumnFace, String>; 2]> {
+) -> [Result<GirderColumnFace, String>; 2] {
     if let [Ok(i), Ok(j)] = &faces {
         if i.position_mm >= j.position_mm {
             let reason = format!(
                 "接続柱の側面間に梁区間がありません（i端 {} mm、j端 {} mm）",
                 i.position_mm, j.position_mm
             );
-            return Some(std::array::from_fn(|side| {
-                Err(girder_face_error(elem.id, side, &reason))
-            }));
+            return std::array::from_fn(|side| Err(girder_face_error(elem_id, side, &reason)));
         }
     }
-    Some(faces)
+    faces
 }
 
 /// 一般RC大梁の実材軸i端から両端の実柱面までの距離 [mm]。内法を確認できない場合は None。
@@ -210,16 +207,14 @@ pub fn girder_support_column_faces(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
 ) -> Option<[Result<GirderColumnFace, String>; 2]> {
-    checked_girder_faces(
+    let faces = girder_face_candidates(
+        model,
         elem,
-        girder_face_candidates(
-            model,
-            elem,
-            adjacency,
-            ColumnFaceReference::Actual(elem),
-            FaceSelection::Supporting,
-        )?,
-    )
+        adjacency,
+        ColumnFaceReference::Actual(elem),
+        FaceSelection::Supporting,
+    )?;
+    Some(checked_girder_faces(elem.id, faces))
 }
 
 /// 内法用の各端の柱面位置 [mm]。下柱があれば下柱だけを使い、交差しない端のみ鉛直柱の側面を延長する。
@@ -237,7 +232,7 @@ pub fn girder_clear_span_faces(
         ColumnFaceReference::Actual(elem),
         FaceSelection::SupportingOrExtended(&mut extended),
     )?;
-    let [i, j] = checked_girder_faces(elem, faces)?;
+    let [i, j] = checked_girder_faces(elem.id, faces);
     Some([
         i.map(|face| GirderSpanFace {
             face,
@@ -1014,21 +1009,9 @@ pub(crate) fn wall_support_faces_mm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ids::{ElemId, MaterialId, NodeId, SectionId};
-    use crate::model::{
-        ElementData, EndCondition, ForceRegime, LocalAxis, Node, RigidZone, Section,
-    };
-
-    fn node(id: u32, c: [f64; 3]) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: c,
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
+    use crate::frame_members::{beam, node};
+    use crate::ids::{ElemId, MaterialId, SectionId};
+    use crate::model::{ElementData, Section};
 
     fn section(id: u32, depth: f64) -> Section {
         Section {
@@ -1056,19 +1039,9 @@ mod tests {
 
     fn elem(id: u32, kind: ElementKind, a: u32, b: u32, sec: u32) -> ElementData {
         ElementData {
-            id: ElemId(id),
             kind,
-            nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
             section: Some(SectionId(sec)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: RigidZone::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
+            ..beam(id, a, b)
         }
     }
 
