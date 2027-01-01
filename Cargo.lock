@@ -6411,6 +6411,8 @@ dependencies = [
  "approx",
  "bincode",
  "faer",
+ "num-rational",
+ "num-traits",
  "rayon",
  "sepika-core",
  "sepika-element",

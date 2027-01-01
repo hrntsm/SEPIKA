@@ -8,6 +8,163 @@ use sepika_core::model::{
 };
 
 #[test]
+fn superposition_rounds_products_only_after_cancellation() {
+    let u = f64::EPSILON;
+    let tiny = f64::from_bits(1);
+    let half = 0.5 * u;
+    for (terms, expected) in [
+        ([(1. + u, 1. - u), (-1., 1.), (0., 0.)], -u * u),
+        ([(1. + u, 1. - u), (-0.5, 2.), (0., 0.)], -u * u),
+        ([(tiny, 0.5), (tiny, 0.5), (0., 0.)], tiny),
+        ([(1., 1.), (1., half), (tiny, 1.)], 1. + u),
+        ([(1., 1.), (1., half), (-tiny, 1.)], 1.),
+        ([(f64::MAX, 1.), (f64::MAX, 1.), (-f64::MAX, 1.)], f64::MAX),
+        ([(f64::MAX, 2.), (tiny, 1.), (f64::MAX, -2.)], tiny),
+    ] {
+        assert_eq!(weighted::sum(terms.into_iter()), expected);
+        assert_eq!(weighted::sum(terms.into_iter().rev()), expected);
+    }
+}
+
+#[test]
+fn superposition_keeps_both_cut_sides_column_ends_and_story_and_panel_responses() {
+    let id = ElemId(3);
+    let row = [-2., 3., -4., 5., -6., 7.];
+    let other = [8., 9., 10., 11., 12., 13.];
+    let beam = GirderColumnFaceForces {
+        face: GirderColumnFace {
+            position_mm: 50.,
+            length_mm: 3000.,
+            columns: vec![id],
+        },
+        forces: Ok(row),
+        opposite: Some(Ok(other)),
+    };
+    let column = RcColumnFaceForce {
+        face: sepika_core::face_distance::RcColumnGirderFace {
+            position_mm: 50.,
+            length_mm: 3000.,
+        },
+        forces: Ok(row.map(Ok)),
+        opposite: Some(Ok(other.map(Ok))),
+    };
+    let mut case = StaticOnce {
+        disp: vec![row],
+        story_shears: Some([vec![-2., 3.], vec![4., -5.]]),
+        member_forces: vec![(
+            id,
+            MemberForces {
+                at: vec![(0.5, row)],
+            },
+        )],
+        panel_moments: vec![(NodeId(1), [-3., 4.])],
+        girder_column_face_forces: vec![(id, [Ok(beam.clone()), Ok(beam)])],
+        rc_column_face_forces: vec![(id, [Some(Ok(column)), None])],
+        steel_panel_column_face_forces: vec![SteelPanelColumnFaceForce {
+            element: id,
+            position_mm: 50.,
+            axial_n: Ok(-2.),
+            forces: [Ok(row), Ok(other)],
+        }],
+        column_end_horizontal_forces: vec![(id, Ok([[-2., 4.], [7., 3.]]))],
+        column_end_axial_forces: vec![(id, Ok([-2., 3.]))],
+        ..StaticOnce::empty()
+    };
+    case.steel_panel_girder_face_forces
+        .clone_from(&case.girder_column_face_forces);
+    let mut continuous = case.clone();
+    for ends in [
+        &mut continuous.girder_column_face_forces,
+        &mut continuous.steel_panel_girder_face_forces,
+    ] {
+        ends[0].1[0].as_mut().unwrap().opposite = None;
+    }
+    continuous.rc_column_face_forces[0].1[0]
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .opposite = None;
+    let result = superpose_static(&[
+        (&continuous, f64::MAX),
+        (&case, 1.),
+        (&continuous, -f64::MAX),
+    ])
+    .unwrap();
+    assert_eq!(result.disp, case.disp);
+    assert_eq!(result.story_shears, case.story_shears);
+    assert_eq!(result.member_forces[0].1.at, [(0.5, row)]);
+    assert_eq!(result.panel_moments, case.panel_moments);
+    assert_eq!(
+        result.girder_column_face_forces,
+        case.girder_column_face_forces
+    );
+    assert_eq!(
+        result.steel_panel_girder_face_forces,
+        case.steel_panel_girder_face_forces
+    );
+    assert_eq!(
+        result.steel_panel_column_face_forces,
+        case.steel_panel_column_face_forces
+    );
+    assert_eq!(result.rc_column_face_forces, case.rc_column_face_forces);
+    assert_eq!(
+        result.column_end_horizontal_forces,
+        case.column_end_horizontal_forces
+    );
+    assert_eq!(result.column_end_axial_forces, case.column_end_axial_forces);
+}
+
+#[test]
+fn reaction_total_keeps_a_contribution_smaller_than_the_rounding_at_one_support() {
+    let reaction = |a, b| StaticOnce {
+        support_reactions: SupportReactions::from_nodes(vec![
+            (NodeId(0), [a; 6]),
+            (NodeId(1), [b; 6]),
+        ]),
+        ..StaticOnce::empty()
+    };
+    let total = superpose_static(&[(&reaction(1e20, -1e20), 1.), (&reaction(1., 0.), 1.)]).unwrap();
+    assert_eq!(total.support_reactions.unwrap().total_n, [1.; 3]);
+}
+
+#[test]
+fn nonfinite_components_are_identified_and_only_the_affected_column_end_results_are_lost() {
+    let mut case = StaticOnce {
+        member_forces: vec![(
+            ElemId(3),
+            MemberForces {
+                at: vec![(0.5, [2., 1., 0., 0., 0., 0.])],
+            },
+        )],
+        column_end_axial_forces: vec![(ElemId(3), Ok([2., 3.])), (ElemId(4), Ok([1., 0.]))],
+        ..StaticOnce::empty()
+    };
+    let sum = superpose_recorded_responses(&[(&case, f64::MAX)]).unwrap();
+    assert!(sum.column_end_axial_forces[0]
+        .1
+        .as_ref()
+        .unwrap_err()
+        .contains("非有限"));
+    assert_eq!(sum.column_end_axial_forces[1].1, Ok([f64::MAX, 0.]));
+    assert_eq!(sum.member_forces[0].1.at[0].1[1], f64::MAX);
+    for expected in ["部材 3", "合成変位", "仕口パネル"] {
+        let error = superpose_static(&[(&case, f64::MAX)])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(expected) && error.contains("非有限"),
+            "{error}"
+        );
+        if case.disp.is_empty() {
+            case.disp.push([2.; 6]);
+        } else {
+            case.panel_moments.push((NodeId(0), [2.; 2]));
+        }
+    }
+}
+
+#[test]
 fn combined_displacements_require_the_same_node_count_for_nonzero_terms() {
     let first = StaticOnce {
         disp: vec![[0.0; 6], [3.0; 6]],

@@ -80,9 +80,8 @@ pub fn superpose_rc_column_faces(terms: &[(&StaticOnce, f64)]) -> Vec<(ElemId, R
                 })
             };
             let sum_side = |opposite: bool| {
-                matching_faces().try_fold(
-                    std::array::from_fn(|_| Ok(0.0)),
-                    |mut acc, (face, factor)| {
+                let rows = matching_faces()
+                    .map(|(face, factor)| {
                         let source = face
                             .ok_or("合成対象ケースの実材端面応答が欠落または重複しています")?
                             .as_ref()
@@ -95,21 +94,18 @@ pub fn superpose_rc_column_faces(terms: &[(&StaticOnce, f64)]) -> Vec<(ElemId, R
                         } else {
                             &source.forces
                         };
-                        for (out, value) in
-                            acc.iter_mut().zip(forces.as_ref().map_err(Clone::clone)?)
-                        {
-                            if let Ok(sum) = *out {
-                                *out = value.as_ref().map_err(Clone::clone).and_then(|value| {
-                                    let next = sum + factor * value;
-                                    next.is_finite().then_some(next).ok_or_else(|| {
-                                        "合成した実材端面の断面力が非有限です".into()
-                                    })
-                                });
-                            }
-                        }
-                        Ok(acc)
-                    },
-                )
+                        Ok((forces.as_ref().map_err(Clone::clone)?, factor))
+                    })
+                    .collect::<Result<smallvec::SmallVec<[_; 4]>, String>>()?;
+                Ok(std::array::from_fn(|i| {
+                    super::weighted::checked(
+                        rows.iter().map(|&(row, k)| {
+                            row[i].as_ref().map(|&v| ([v], k)).map_err(Clone::clone)
+                        }),
+                        || format!("柱 ID {} の合成した実材端面の断面力が非有限です", id.0),
+                    )
+                    .map(|[v]| v)
+                }))
             };
             dest.forces = sum_side(false);
             dest.opposite = matching_faces()

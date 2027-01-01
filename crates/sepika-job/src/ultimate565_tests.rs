@@ -153,6 +153,42 @@ fn saved_frame_terms_combine_signed_components_before_demand_conversion() {
 }
 
 #[test]
+fn frame_gravity_cancellation_keeps_all_six_components_for_design_and_ultimate_checks() {
+    let (mut model, mut forces) = fixture();
+    let residual = [-500., 60., -42., 4., -300., 90.];
+    for (case, row) in forces
+        .iter_mut()
+        .zip([[f64::MAX; 6], residual, [-f64::MAX; 6]])
+    {
+        for (_, f) in &mut case[0].1.at {
+            *f = row;
+        }
+    }
+    for _ in 0..2 {
+        let design = sepika_solver::statics::linear::complete_design_gravity_forces(
+            &model.combinations[0].terms,
+            |id| Some(&forces[id.index()]),
+        )
+        .unwrap();
+        assert_eq!(design[0].1.at, [(0., residual), (1., residual)]);
+        let demand = complete_ultimate_static_demand(&model, |id| Ok(forces[id.index()].clone()))
+            .unwrap()[0]
+            .1;
+        assert_eq!(
+            (
+                demand.n_axial,
+                demand.q_long,
+                demand.q_long_weak,
+                demand.my,
+                demand.mz
+            ),
+            (500., Some(60.), Some(42.), 300., 90.)
+        );
+        model.combinations[0].terms.swap(1, 2);
+    }
+}
+
+#[test]
 fn incomplete_cases_positions_and_nonfinite_components_never_form_partial_demand() {
     let (model, forces) = fixture();
     assert!(
@@ -215,6 +251,7 @@ fn incomplete_cases_positions_and_nonfinite_components_never_form_partial_demand
         .message;
     for expected in [
         "gravity_sum_nonfinite:",
+        "任意組合せ",
         "member=0",
         "purpose=frame_long",
         "selected_terms=[case=0 coefficient=1",

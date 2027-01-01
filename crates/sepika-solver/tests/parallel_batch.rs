@@ -219,6 +219,55 @@ mod static_analysis_model {
 }
 
 #[test]
+fn distinct_case_cancellation_keeps_the_spring_and_member_load_shares_in_any_order() {
+    let mut model = static_analysis_model::scalar_model(ElementKind::Beam);
+    let [a, b, c] = [0, 1, 2].map(LoadCaseId);
+    for id in [b, c] {
+        let mut case = model.load_cases[0].clone();
+        case.id = id;
+        case.name = format!("荷重{}", id.0);
+        model.load_cases.push(case);
+    }
+    for scale in [1e20, f64::MAX] {
+        for terms in [
+            vec![(a, scale), (b, 1.), (c, -scale)],
+            vec![(a, scale), (c, -scale), (b, 1.)],
+        ] {
+            model.combinations.push(LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(model.combinations.len() as _),
+                name: "鉛直荷重の相殺".into(),
+                display_only: false,
+                terms,
+            });
+        }
+    }
+    let analysis = Analysis::prepare(&model).unwrap();
+    let batch = analysis.linear_combination_batch(&model.combinations);
+    for (combo, batched) in model.combinations.iter().zip(batch) {
+        let confirmed = analysis.confirmed_linear_combination(combo).unwrap();
+        for result in [
+            &analysis.linear_combination(combo).unwrap(),
+            confirmed.result(),
+            &batched.unwrap(),
+        ] {
+            assert!((result.member_forces[0].1.at[0].1[0] + 500.).abs() < 1e-9);
+            assert!((result.disp[1][2] + 0.0025).abs() < 1e-12);
+            assert!((result.support_reactions.as_ref().unwrap().total_n[2] - 1000.).abs() < 1e-9);
+        }
+    }
+    let mut overflow = model.combinations[0].clone();
+    overflow.terms = vec![(b, f64::MAX)];
+    let err = analysis
+        .linear_combination(&overflow)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(&overflow.name) && err.contains("非有限") && err.contains("支点反力"),
+        "{err}"
+    );
+}
+
+#[test]
 fn parallel_settings_use_two_stiffness_classes() {
     use sepika_core::model::LoadCaseKind;
     set_parallelism(Parallelism::Threads(2));
