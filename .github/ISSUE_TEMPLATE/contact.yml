@@ -12,7 +12,13 @@ body:
     id: report
     attributes:
       label: お問い合わせ内容
-      description: 本文が空欄の場合は SEPIKA の確認画面からコピーして貼り付けてください。画像は必要な範囲だけを追加してください。
-      placeholder: 入力条件、SEPIKA の結果、期待する動作などを分かる範囲でお書きください。
+      description: 本文が空欄の場合は SEPIKA の確認画面からコピーして貼り付けてください。画像や ZIP は添付時点でアップロードされます。OVIKA は全内容を公開できる架空モデルに限ります。
+      placeholder: 操作・再現手順、入力条件と単位、実際の結果、期待する動作、発生頻度や利用環境などを分かる範囲でお書きください。
     validations:
       required: true
+  - type: checkboxes
+    attributes:
+      label: 公開前の確認
+      options:
+        - label: 本文と添付は一般公開できます。実物件・個人の情報や公開権限のない資料を含まず、脆弱性の報告でもありません。
+          required: true

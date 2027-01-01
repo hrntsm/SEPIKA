@@ -150,6 +150,12 @@ impl App {
         }
         Ok(out)
     }
+    /// 現在の物件を model.ovika として添付用 ZIP に格納する。内容は匿名化しない。
+    pub fn ovika_attachment(&mut self) -> Result<Vec<u8>, String> {
+        let bytes = self.ovika_bytes()?;
+        sepika_io::report::report_archive(&[("model.ovika", bytes)]).map_err(|e| e.to_string())
+    }
+
     fn save_into(&mut self, destination: Destination<'_>, include_recording: Option<bool>) {
         self.core.scoped.last_error = None;
         if let Err(error) = self.core.model.validate_reference_ids() {

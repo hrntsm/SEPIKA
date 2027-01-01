@@ -168,21 +168,44 @@ async function test(channel) {
     await page.keyboard.press("Tab");
     await compose("はり");
     await cdp.send("Input.insertText", { text: "梁の検定条件" });
-    const reviewIssue = async () => {
+    await page.keyboard.press("Tab");
+    await cdp.send("Input.insertText", { text: "検定を開く" });
+    await page.keyboard.press("Shift+Tab");
+    const reviewIssue = async (withModel = false) => {
+      const count = await page.evaluate(() => globalThis.issueUrls.length);
       await page.keyboard.press("Control+Enter");
       await frame();
       await page.mouse.click(1180, 893);
       await frame();
+      assert.equal(await page.evaluate(() => globalThis.issueUrls.length), count);
+      for (const y of [140, 210, 275]) {
+        await page.mouse.click(875, y);
+        await frame();
+      }
+      if (withModel) {
+        await page.mouse.click(875, 520);
+        await frame();
+        const event = page.waitForEvent("download");
+        await page.mouse.click(930, 565);
+        const file = await event;
+        assert.equal(file.suggestedFilename(), "SEPIKA-model.zip");
+        const data = [];
+        for await (const chunk of await file.createReadStream()) data.push(chunk);
+        assert(Buffer.concat(data).includes("model.ovika"));
+      }
+      await page.mouse.click(1180, 893);
+      await frame();
       return new URL(await page.evaluate(() => globalThis.issueUrls.at(-1)));
     };
-    const issue = await reviewIssue();
+    const issue = await reviewIssue(true);
     assert.equal(issue.origin + issue.pathname, "https://github.com/hrntsm/SEPIKA/issues/new");
     assert.equal(issue.searchParams.get("template"), "contact.yml");
     assert.equal(issue.searchParams.get("title"), "G1 & A");
     const body = issue.searchParams.get("report");
     assert.match(body, /^【入力・操作性】/);
     assert.match(body, /梁の検定条件/);
-    assert.doesNotMatch(body, /青葉事務所|部材の位置|部材の入力条件/);
+    assert.match(body, /操作・再現手順\n検定を開く/);
+    assert.doesNotMatch(body, /青葉事務所|部材の位置|部材の入力条件|モデルの規模|直近のメッセージ|ovika/i);
     await page.keyboard.press("Escape");
     await frame();
     await page.keyboard.press("Control+a");

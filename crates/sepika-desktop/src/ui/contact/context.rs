@@ -51,6 +51,24 @@ impl Draft {
             _ if s.stage < 2 => 2,
             _ => 0,
         };
+        let model = s.project.model();
+        draft.add(
+            "モデルの規模",
+            format!(
+                "階定義 {} 件　節点 {} 件　要素 {} 件　荷重ケース {} 件",
+                model.stories.len(),
+                model.nodes.len(),
+                model.elements.len(),
+                model.load_cases.len()
+            ),
+            false,
+        );
+        if !matches!(source, Source::Message(_)) {
+            draft.recent_messages(&shell.history);
+        }
+        if let Some(reason) = &s.project.analysis_stop {
+            draft.add("解析停止の理由", reason, false);
+        }
         match source {
             Source::Message(i) => {
                 if let Some(line) = shell.history.get(i) {
@@ -88,6 +106,17 @@ impl Draft {
         }
         draft.selection(s, source);
         draft
+    }
+
+    fn recent_messages(&mut self, history: &[String]) {
+        let labels = [
+            "直近のメッセージ（最新）",
+            "直近のメッセージ（1 件前）",
+            "直近のメッセージ（2 件前）",
+        ];
+        for (label, line) in labels.into_iter().zip(history) {
+            self.add(label, line, false);
+        }
     }
 
     fn selection(&mut self, s: &State, source: Source) {
@@ -171,6 +200,24 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 直近の三件から選んだ行だけを公開用の本文に含める() {
+        let mut d = Draft::default();
+        d.recent_messages(&[
+            "非公開の物件名".into(),
+            "計算が停止しました".into(),
+            "保存先".into(),
+            "対象外".into(),
+        ]);
+        assert_eq!(d.evidence.len(), 3);
+        assert!(d.evidence.iter().all(|item| !item.included));
+        d.evidence[1].included = true;
+        assert_eq!(
+            d.issue().body.trim(),
+            "【計算結果の相違】\n\n\n### 直近のメッセージ（1 件前）\n\n    計算が停止しました"
+        );
+    }
 
     #[test]
     fn 部材詳細の初期表示とカーソル移動後の断面力を選べる() {
