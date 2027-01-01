@@ -247,9 +247,7 @@ impl Slab {
 
     /// 境界辺 k の両端節点。範囲外または節点で表せない境界では None。
     pub fn edge_nodes(&self, model: &Model, k: usize) -> Option<[NodeId; 2]> {
-        let nodes = self.boundary_nodes(model)?;
-        let n = nodes.len();
-        (n >= 3 && k < n).then(|| [nodes[k], nodes[(k + 1) % n]])
+        plate_boundary::edge_nodes(&self.boundary_nodes(model)?, k)
     }
 
     /// 割当領域の境界の先頭節点。節点を解決できなければ None。
@@ -259,11 +257,7 @@ impl Slab {
 
     /// 支持境界の平均Z `[mm]`。床上面Zとは区別し、境界を引けなければ `None`。
     pub fn level(&self, model: &Model) -> Option<f64> {
-        let coords = self.boundary_coords(model)?;
-        if coords.is_empty() {
-            return None;
-        }
-        Some(coords.iter().map(|c| c[2]).sum::<f64>() / coords.len() as f64)
+        crate::geom::polygon::mean_level_mm(&self.boundary_coords(model)?)
     }
 
     /// 分配方法。

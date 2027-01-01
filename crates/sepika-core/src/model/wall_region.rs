@@ -39,16 +39,12 @@ impl WallRegion {
 
     /// 境界多角形の座標列 `[mm]`。節点が引けない場合は `None`。
     pub fn boundary_coords(&self, model: &Model) -> Option<Vec<[f64; 3]>> {
-        self.boundary
-            .iter()
-            .map(|n| model.nodes.get(n.index()).map(|n| n.coord))
-            .collect()
+        model.region_boundary_coords(&self.boundary)
     }
 
     /// 境界の辺 `k` の両端節点。
     pub fn edge_nodes(&self, k: usize) -> Option<[NodeId; 2]> {
-        let n = self.boundary.len();
-        (n >= 3 && k < n).then(|| [self.boundary[k], self.boundary[(k + 1) % n]])
+        plate_boundary::edge_nodes(&self.boundary, k)
     }
 
     /// 領域を代表する節点（境界の先頭）。
@@ -76,14 +72,10 @@ impl Model {
     /// 壁領域の境界多角形の内側（境界を除く）に点 `p` `[mm]` があるか。
     /// 境界座標・構面が引けない場合は `false`。
     pub fn wall_region_contains_point(&self, id: WallRegionId, p: [f64; 3]) -> bool {
-        use crate::geom::vec3;
-        let Some((poly, to_2d, normal, origin)) = self.wall_region_polygon(id) else {
-            return false;
-        };
-        if vec3::dot(vec3::sub(p, origin), normal).abs() > crate::geom::MEMBER_AXIS_TOL_MM {
-            return false;
-        }
-        crate::geom::polygon::contains_excluding_boundary(&poly, to_2d(p))
+        self.wall_region_projection(id, p)
+            .is_some_and(|(poly, point)| {
+                crate::geom::polygon::contains_excluding_boundary(&poly, point)
+            })
     }
 
     /// 壁領域の境界多角形の内側または境界上（[`crate::geom::MEMBER_AXIS_TOL_MM`] 以内）に
@@ -93,28 +85,22 @@ impl Model {
         id: WallRegionId,
         p: [f64; 3],
     ) -> bool {
-        use crate::geom::vec3;
-        let Some((poly, to_2d, normal, origin)) = self.wall_region_polygon(id) else {
-            return false;
-        };
-        if vec3::dot(vec3::sub(p, origin), normal).abs() > crate::geom::MEMBER_AXIS_TOL_MM {
-            return false;
-        }
-        crate::geom::polygon::contains_within_tol(&poly, to_2d(p), crate::geom::MEMBER_AXIS_TOL_MM)
+        self.wall_region_projection(id, p)
+            .is_some_and(|(poly, point)| {
+                crate::geom::polygon::contains_within_tol(
+                    &poly,
+                    point,
+                    crate::geom::MEMBER_AXIS_TOL_MM,
+                )
+            })
     }
 
-    /// 壁領域の境界を構面の局所 2D 座標へ写す基底と多角形を返す。
-    /// `(多角形, 点を 2D へ写す関数, 構面の法線, 構面上の基準点)`。縮退は `None`。
-    #[allow(clippy::type_complexity)]
-    fn wall_region_polygon(
+    /// 壁領域と判定点を同じ構面に投影する。縮退または構面からの距離が許容差を超える点は None。
+    fn wall_region_projection(
         &self,
         id: WallRegionId,
-    ) -> Option<(
-        Vec<[f64; 2]>,
-        impl Fn([f64; 3]) -> [f64; 2],
-        [f64; 3],
-        [f64; 3],
-    )> {
+        point_mm: [f64; 3],
+    ) -> Option<(Vec<[f64; 2]>, [f64; 2])> {
         use crate::geom::vec3;
         let region = self.wall_region(id)?;
         let coords = region.boundary_coords(self)?;
@@ -129,13 +115,15 @@ impl Model {
             vec3::sub(coords[1], origin),
             vec3::sub(coords[2], origin),
         ))?;
+        if vec3::dot(vec3::sub(point_mm, origin), normal).abs() > crate::geom::MEMBER_AXIS_TOL_MM {
+            return None;
+        }
         let v = vec3::cross(normal, u);
-        let to_2d = move |q: [f64; 3]| {
+        let to_2d = |q: [f64; 3]| {
             let d = vec3::sub(q, origin);
             [vec3::dot(d, u), vec3::dot(d, v)]
         };
-        let poly: Vec<[f64; 2]> = coords.iter().map(|&c| to_2d(c)).collect();
-        Some((poly, to_2d, normal, origin))
+        Some((coords.into_iter().map(to_2d).collect(), to_2d(point_mm)))
     }
 }
 
@@ -148,20 +136,25 @@ mod tests {
 
     #[test]
     fn test_boundary_coords_and_area() {
-        let m = model_with_nodes(&[
+        let coords_mm = [
             [0.0, 0.0, 0.0],
             [4000.0, 0.0, 0.0],
             [4000.0, 0.0, 3000.0],
             [0.0, 0.0, 3000.0],
-        ]);
-        let r = WallRegion::new(
-            WallRegionId(0),
-            vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        );
-        let coords = r.boundary_coords(&m).expect("境界座標");
-        assert_eq!(coords.len(), 4);
-        assert!((r.area(&m) - 4000.0 * 3000.0).abs() < 1e-6);
+        ];
+        let mut m = model_with_nodes(&coords_mm);
+        let id = WallRegionId(0);
+        let r = WallRegion::new(id, vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)]);
+        assert_eq!(r.boundary_coords(&m).unwrap(), coords_mm);
+        assert!((r.area(&m) - 12_000_000.0).abs() < 1e-6);
         assert_eq!(r.reference_node(), Some(NodeId(0)));
         assert_eq!(r.edge_nodes(0), Some([NodeId(0), NodeId(1)]));
+
+        m.wall_regions.push(r);
+        let edge = [0.0, 0.0, 1500.0];
+        assert!(!m.wall_region_contains_point(id, edge));
+        assert!(m.wall_region_contains_point_including_boundary(id, edge));
+        assert!(m.wall_region_contains_point(id, [2000.0, 10.0, 1500.0]));
+        assert!(!m.wall_region_contains_point_including_boundary(id, [2000.0, 10.01, 1500.0]));
     }
 }

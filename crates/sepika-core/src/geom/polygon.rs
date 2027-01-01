@@ -143,6 +143,23 @@ pub fn area_3d(pts: &[[f64; 3]]) -> f64 {
     0.5 * super::vec3::norm(normal)
 }
 
+/// 頂点の平均 Z [mm]。空の境界は None。
+pub(crate) fn mean_level_mm(coords_mm: &[[f64; 3]]) -> Option<f64> {
+    if coords_mm.is_empty() {
+        return None;
+    }
+    Some(coords_mm.iter().map(|p| p[2]).sum::<f64>() / coords_mm.len() as f64)
+}
+
+/// 3 点以上の境界の XY 投影と平均 Z [mm]。
+pub(crate) fn floor_projection(coords_mm: &[[f64; 3]]) -> Option<(Vec<[f64; 2]>, f64)> {
+    if coords_mm.len() < 3 {
+        return None;
+    }
+    let xy_mm = coords_mm.iter().map(|p| [p[0], p[1]]).collect();
+    Some((xy_mm, mean_level_mm(coords_mm)?))
+}
+
 /// 多角形の面積重心。
 ///
 /// 縮退した多角形（頂点が 3 個未満、または一直線に並ぶもの）は面積重心が定まらないため、

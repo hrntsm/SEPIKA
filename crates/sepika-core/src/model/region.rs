@@ -47,13 +47,9 @@ impl Model {
     /// 床領域の境界多角形の内側（境界を除く）に点 `p` `[mm]` があるか。
     /// 境界座標やレベルが引けない場合は `false`。
     pub fn floor_region_contains_point(&self, id: FloorRegionId, p: [f64; 3]) -> bool {
-        let Some((poly, z)) = self.floor_region_polygon(id) else {
-            return false;
-        };
-        if (p[2] - z).abs() > crate::geom::LEVEL_TOL_MM {
-            return false;
-        }
-        crate::geom::polygon::contains_excluding_boundary(&poly, [p[0], p[1]])
+        self.floor_region_polygon_at(id, p[2]).is_some_and(|poly| {
+            crate::geom::polygon::contains_excluding_boundary(&poly, [p[0], p[1]])
+        })
     }
 
     /// 床領域の境界多角形の内側または境界上（[`crate::geom::MEMBER_AXIS_TOL_MM`] 以内）に
@@ -63,28 +59,23 @@ impl Model {
         id: FloorRegionId,
         p: [f64; 3],
     ) -> bool {
-        let Some((poly, z)) = self.floor_region_polygon(id) else {
-            return false;
-        };
-        if (p[2] - z).abs() > crate::geom::LEVEL_TOL_MM {
-            return false;
-        }
-        crate::geom::polygon::contains_within_tol(
-            &poly,
-            [p[0], p[1]],
-            crate::geom::MEMBER_AXIS_TOL_MM,
-        )
+        self.floor_region_polygon_at(id, p[2]).is_some_and(|poly| {
+            crate::geom::polygon::contains_within_tol(
+                &poly,
+                [p[0], p[1]],
+                crate::geom::MEMBER_AXIS_TOL_MM,
+            )
+        })
     }
 
-    /// 床領域の境界多角形を XY 投影と代表レベル Z [mm] で返す。3 点未満は `None`。
-    fn floor_region_polygon(&self, id: FloorRegionId) -> Option<(Vec<[f64; 2]>, f64)> {
+    fn floor_region_polygon_at(&self, id: FloorRegionId, z_mm: f64) -> Option<Vec<[f64; 2]>> {
         let region = self.floor_regions.iter().find(|r| r.id == id)?;
-        let coords = region.boundary_coords(self)?;
-        if coords.len() < 3 {
+        let (poly, level_mm) =
+            crate::geom::polygon::floor_projection(&region.boundary_coords(self)?)?;
+        if (z_mm - level_mm).abs() > crate::geom::LEVEL_TOL_MM {
             return None;
         }
-        let z = coords.iter().map(|c| c[2]).sum::<f64>() / coords.len() as f64;
-        Some((coords.iter().map(|c| [c[0], c[1]]).collect(), z))
+        Some(poly)
     }
 }
 
@@ -102,16 +93,12 @@ impl FloorRegion {
 
     /// 境界多角形の座標列 `[mm]`。節点が引けない場合は `None`。
     pub fn boundary_coords(&self, model: &Model) -> Option<Vec<[f64; 3]>> {
-        self.boundary
-            .iter()
-            .map(|n| model.nodes.get(n.index()).map(|n| n.coord))
-            .collect()
+        model.region_boundary_coords(&self.boundary)
     }
 
     /// 境界の辺 `k` の両端節点。
     pub fn edge_nodes(&self, k: usize) -> Option<[NodeId; 2]> {
-        let n = self.boundary.len();
-        (n >= 3 && k < n).then(|| [self.boundary[k], self.boundary[(k + 1) % n]])
+        plate_boundary::edge_nodes(&self.boundary, k)
     }
 
     /// 領域を代表する節点（境界の先頭）。
@@ -121,11 +108,7 @@ impl FloorRegion {
 
     /// 領域のレベル Z `[mm]`（境界座標の Z の平均）。境界が引けなければ `None`。
     pub fn level(&self, model: &Model) -> Option<f64> {
-        let coords = self.boundary_coords(model)?;
-        if coords.is_empty() {
-            return None;
-        }
-        Some(coords.iter().map(|c| c[2]).sum::<f64>() / coords.len() as f64)
+        crate::geom::polygon::mean_level_mm(&self.boundary_coords(model)?)
     }
 }
 
@@ -138,20 +121,27 @@ mod tests {
 
     #[test]
     fn test_boundary_coords() {
-        let m = model_with_nodes(&[
+        let coords_mm = [
             [0.0, 0.0, 0.0],
             [4000.0, 0.0, 0.0],
             [4000.0, 4000.0, 0.0],
             [0.0, 4000.0, 0.0],
-        ]);
-        let r = FloorRegion::new(
-            FloorRegionId(0),
-            vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        );
-        let coords = r.boundary_coords(&m).expect("境界座標");
-        assert_eq!(coords.len(), 4);
+        ];
+        let mut m = model_with_nodes(&coords_mm);
+        let id = FloorRegionId(0);
+        let r = FloorRegion::new(id, vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)]);
+        assert_eq!(r.boundary_coords(&m).unwrap(), coords_mm);
         assert_eq!(r.level(&m), Some(0.0));
         assert_eq!(r.reference_node(), Some(NodeId(0)));
         assert_eq!(r.edge_nodes(0), Some([NodeId(0), NodeId(1)]));
+        assert_eq!(r.edge_nodes(3), Some([NodeId(3), NodeId(0)]));
+        assert_eq!(r.edge_nodes(4), None);
+
+        m.floor_regions.push(r);
+        let edge = [0.0, 2000.0, 0.0];
+        assert!(!m.floor_region_contains_point(id, edge));
+        assert!(m.floor_region_contains_point_including_boundary(id, edge));
+        assert!(m.floor_region_contains_point(id, [2000.0, 2000.0, 1.0]));
+        assert!(!m.floor_region_contains_point_including_boundary(id, [2000.0, 2000.0, 1.01]));
     }
 }
