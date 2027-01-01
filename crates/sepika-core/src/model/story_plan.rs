@@ -1,6 +1,6 @@
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AuxiliaryLevel {
@@ -14,6 +14,17 @@ pub struct FloorGroup {
     pub nodes: Vec<NodeId>,
     /// 地震用重量の手入力 \[N\]。未指定なら所属節点から集計する。
     pub weight_n: Option<f64>,
+}
+
+impl FloorGroup {
+    /// 同一剛床内の重複を初出順に一度だけ数える。
+    pub fn unique_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let mut seen = HashSet::new();
+        self.nodes
+            .iter()
+            .copied()
+            .filter(move |id| seen.insert(*id))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,9 +52,9 @@ impl Story {
         weights: impl Iterator<Item = Option<f64>>,
     ) -> Result<(), String> {
         let mut total_n = 0.;
-        for value in weights {
+        for (index, value) in weights.enumerate() {
             total_n += value.filter(|v| v.is_finite() && *v > 0.).ok_or_else(|| {
-                format!("{name} の複数剛床には各剛床の有限の正の重量が必要です。")
+                format!("{name} の複数剛床には各剛床の有限の正の重量が必要です。剛床 {} の重量を確認してください。", index+1)
             })?;
         }
         Self::check_weight_sum(name, weight_n, total_n, "剛床重量合計")
@@ -109,7 +120,7 @@ impl Model {
     pub fn validate_story_plans(&self) -> Result<(), String> {
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
-        let mut assigned = HashSet::new();
+        let mut assigned = HashMap::new();
         for p in &self.story_plans {
             let story = self
                 .stories
@@ -138,21 +149,26 @@ impl Model {
                     story.name
                 ));
             }
-            for g in groups {
+            for (i, g) in groups.iter().enumerate() {
                 if g.nodes.is_empty() || g.weight_n.is_some_and(|w| !w.is_finite() || w <= 0.) {
                     return Err(format!(
                         "{} の剛床には所属節点と正の重量または自動集計が必要です",
                         story.name
                     ));
                 }
-                for id in &g.nodes {
-                    if self.node(*id).is_none()
-                        || self.generated_masters.contains(id)
-                        || !assigned.insert(*id)
-                    {
+                for id in g.unique_nodes() {
+                    if self.node(id).is_none() || self.generated_masters.contains(&id) {
                         return Err(format!(
-                            "{} の剛床の節点 N{} が不正または重複しています",
-                            story.name, id.0
+                            "{} の剛床 {} の節点 N{} が不正です",
+                            story.name,
+                            i + 1,
+                            id.0
+                        ));
+                    }
+                    if let Some((first, number)) = assigned.insert(id, (&story.name, i + 1)) {
+                        return Err(format!(
+                            "{first} の剛床 {number} と {} の剛床 {} で節点 N{} の所属が重複しています",
+                            story.name, i+1, id.0
                         ));
                     }
                 }

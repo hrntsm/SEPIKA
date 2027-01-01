@@ -61,6 +61,18 @@ pub fn structural_nodes(model: &Model) -> Vec<bool> {
     structural_nodes_with_constraints(model.nodes.len(), &model.elements, model.constraints.iter())
 }
 
+/// 剛床を組み直しても要素や他の拘束から自由度を持つ節点。
+pub fn structural_nodes_without_diaphragms(model: &Model) -> Vec<bool> {
+    structural_nodes_with_constraints(
+        model.nodes.len(),
+        &model.elements,
+        model
+            .constraints
+            .iter()
+            .filter(|c| !matches!(c, crate::model::Constraint::RigidDiaphragm { .. })),
+    )
+}
+
 pub(crate) fn structural_nodes_with_constraints<'a>(
     node_count: usize,
     elements: &[crate::model::ElementData],

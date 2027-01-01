@@ -1502,6 +1502,8 @@ fn seismic_generation_snapshot_id_visits_keep_keys_stale_and_drop_deleted_node_o
         seismic_weight_generation: Some(SeismicWeightGeneration {
             input_key: vec![1, 2],
             output_key: vec![3, 4],
+            master_coupling_t_mm: vec![(NodeId(4), [10., -15.])],
+            former_masters: vec![(NodeId(4), NodeId(3))],
             released_nodes: vec![ReleasedNodeWeight {
                 node: NodeId(3),
                 weight_n: 50.,
@@ -1523,6 +1525,8 @@ fn seismic_generation_snapshot_id_visits_keep_keys_stale_and_drop_deleted_node_o
     let record = model.seismic_weight_generation.as_ref().unwrap();
     assert_eq!(record.calculated_weights, vec![(StoryId(3), 123.0)]);
     assert_eq!(record.released_nodes[0].node, NodeId(5));
+    assert_eq!(record.master_coupling_t_mm, [(NodeId(6), [10., -15.])]);
+    assert_eq!(record.former_masters, [(NodeId(6), NodeId(5))]);
     assert_eq!(
         record.automatic_diaphragms,
         vec![Constraint::rigid_diaphragm(
@@ -1542,6 +1546,12 @@ fn seismic_generation_snapshot_id_visits_keep_keys_stale_and_drop_deleted_node_o
         .as_mut()
         .unwrap()
         .retain_node_references(|node| node != NodeId(5));
+    assert!(model
+        .seismic_weight_generation
+        .as_ref()
+        .unwrap()
+        .former_masters
+        .is_empty());
     assert!(model
         .seismic_weight_generation
         .as_ref()

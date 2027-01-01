@@ -226,212 +226,473 @@ fn planar_auto_generation_rejects_nonrigid_floors_without_changing_spatial_stati
 }
 
 #[test]
-fn two_diaphragms_require_unique_ownership_and_explicit_user_weights() {
-    let settings = sepika_job::AnalysisSettings::default();
-    let mut shared_heads = model_with_two_diaphragms();
-    for head in HEADS {
-        shared_heads.nodes[head.index()].mass = None;
-    }
-    add_seismic_live_weight(&mut shared_heads);
-
-    let mut dedicated = shared_heads.clone();
-    let reps = [NodeId(8), NodeId(9)];
-    let centers = [[0.0, 2_000.0], [2_000.0, 2_000.0]];
-    let mut restraint = Dof6Mask::FREE;
-    for dof in [Dof::Uz, Dof::Rx, Dof::Ry] {
-        restraint.set_fixed(dof);
-    }
-    for (id, [x, y]) in reps.into_iter().zip(centers) {
-        dedicated.nodes.push(Node {
-            id,
-            coord: [x, y, 3_000.0],
-            restraint,
-            mass: None,
-            story: Some(TOP),
-            support_spring: None,
-        });
-    }
-    dedicated.constraints = [
-        Constraint::rigid_diaphragm(TOP, reps[0], vec![HEADS[0], HEADS[2]]),
-        Constraint::rigid_diaphragm(TOP, reps[1], vec![HEADS[1], HEADS[3]]),
-    ]
-    .to_vec();
-
-    let mut missing = dedicated.clone();
-    let mut overlapping = dedicated.clone();
-    for (model, members) in [
-        (&mut missing, vec![HEADS[1]]),
-        (&mut overlapping, vec![HEADS[1], HEADS[2], HEADS[3]]),
-    ] {
-        model.constraints[1] = Constraint::rigid_diaphragm(TOP, reps[1], members);
-    }
-    let mut wrong_weight = dedicated.clone();
-    let mut with_weights = dedicated.clone();
-    for (model, weights) in [
-        (&mut wrong_weight, [19_613.30, 39_226.60]),
-        (&mut with_weights, [19_613.30; 2]),
-    ] {
-        for (constraint, input) in model.constraints.iter_mut().zip(weights) {
-            let Constraint::RigidDiaphragm { weight, .. } = constraint else {
-                unreachable!();
-            };
-            *weight = Some(input);
-        }
-    }
-    let mut with_representative_masses = with_weights.clone();
-    let rep_mass = [2.0, 2.0, 0.0, 0.0, 0.0, 8_000_000.0];
-    for rep in reps {
-        with_representative_masses.nodes[rep.index()].mass = Some(rep_mass);
-    }
-    let mut duplicate_mass = with_representative_masses.clone();
-    for head in HEADS {
-        duplicate_mass.nodes[head.index()].mass = Some([1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
-    }
-
-    let ownership_notice = "階 上階 の複数剛床へ重量・物理質量を一意に帰属できません";
-    for (name, mut model, expected_notice, current, expected_rep_mass, nodal_mass_t) in [
-        (
-            "柱頭兼用",
-            shared_heads,
-            Some(ownership_notice),
-            false,
-            None,
-            0.0,
-        ),
-        (
-            "所属不足",
-            missing,
-            Some(ownership_notice),
-            false,
-            None,
-            0.0,
-        ),
-        (
-            "所属重複",
-            overlapping,
-            Some(ownership_notice),
-            false,
-            None,
-            0.0,
-        ),
-        (
-            "専用代表のみ",
-            dedicated,
-            Some("各剛床の有限の正の重量が必要"),
-            true,
-            None,
-            0.0,
-        ),
-        (
-            "過大剛床重量",
-            wrong_weight,
-            Some("剛床重量合計と採用した階重量が一致しません"),
-            true,
-            None,
-            0.0,
-        ),
-        ("剛床重量設定", with_weights, None, true, None, 0.0),
-        (
-            "剛床重量・代表質量設定",
-            with_representative_masses,
-            None,
-            true,
-            Some(rep_mass),
-            4.0,
-        ),
-        (
-            "節点質量の二重入力",
-            duplicate_mass,
-            None,
-            true,
-            Some(rep_mass),
-            8.0,
-        ),
-    ] {
-        let input_floors: Vec<_> = model
-            .diaphragms_of(TOP)
-            .map(|floor| (floor.master, floor.slaves.to_vec(), floor.weight))
-            .collect();
-        let report = prepare_model_for_analysis(&mut model, &settings, None).unwrap();
-        let prepared_floors: Vec<_> = model
-            .diaphragms_of(TOP)
-            .map(|floor| (floor.master, floor.slaves.to_vec(), floor.weight))
-            .collect();
-        assert_eq!(prepared_floors, input_floors, "{name}");
-        if current {
-            assert!(model.diaphragms_of(model.stories[0].id).count() == 1);
-        }
-        assert_eq!(
-            weights_are_current(&model, settings.mass_method),
-            current,
-            "{name}"
-        );
-        for (axis, case_name) in [EX_CASE_NAME, EY_CASE_NAME].into_iter().enumerate() {
-            let case = model.load_cases.iter().find(|case| case.name == case_name);
-            if let Some(detail) = expected_notice {
-                assert!(case.is_none(), "{name} {case_name}");
-                assert!(
-                    report.notices.iter().any(|notice| {
-                        notice.starts_with(&format!("{case_name} の Ai 地震力"))
-                            && notice.contains(detail)
-                    }),
-                    "{name}: {:?}",
-                    report.notices
-                );
-            } else {
-                assert!(report.notices.is_empty(), "{name}: {:?}", report.notices);
+fn 柱頭と専用代表のどちらからでも剛床ごとに専用代表を再生成する() {
+    use sepika_solver::statics::analysis::seismic_layer_resultants;
+    for dedicated in [false, true] {
+        let mut model = two_floors(dedicated);
+        let original_nodes = model.nodes.clone();
+        let mut masters = Vec::new();
+        for (weights, notice) in [
+            ([None; 2], Some("各剛床の有限の正の重量が必要")),
+            (
+                [Some(19_613.30), Some(39_226.60)],
+                Some("剛床重量合計と採用した階重量が一致しません"),
+            ),
+            ([Some(19_613.30); 2], None),
+        ] {
+            set_floor_weights(&mut model, weights);
+            let report = prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+            assert!(weights_are_current(&model, model.mass_method));
+            assert_eq!(&model.nodes[..original_nodes.len()], &original_nodes);
+            assert_eq!(model.nodes.len(), original_nodes.len() + 3);
+            let floors: Vec<_> = model.diaphragms_of(TOP).collect();
+            assert_eq!(floors.len(), 2);
+            if masters.is_empty() {
+                masters.extend(floors.iter().map(|d| d.master));
+            }
+            for (i, d) in floors.iter().enumerate() {
+                assert_eq!(d.master, masters[i]);
+                assert!(model.generated_masters.contains(&d.master));
+                assert!(d.slaves.contains(&HEADS[i]) && d.slaves.contains(&HEADS[i + 2]));
+                assert_eq!(d.weight, weights[i]);
+                let rep = &model.nodes[d.master.index()];
+                assert_eq!(rep.coord, [[0., 2000., 3000.], [2000., 2000., 3000.]][i]);
+                assert_eq!(rep.mass, Some([2., 2., 0., 0., 0., 8_000_000.]));
+                assert_mass(&model, d.master, [2., 8_000_000., 0., 0.]);
+            }
+            let record = model.seismic_weight_generation.as_ref().unwrap();
+            close(record.calculated_weights[1].1, 39_226.60, 1e-8);
+            let top = &model.stories[TOP.index()];
+            close(top.seismic_weight.unwrap(), 39_226.60, 1e-8);
+            let mass = top.dynamic_mass.unwrap();
+            close(mass.mass_equiv_weight_n, 39_226.60, 1e-8);
+            assert_eq!(mass.center_xy_mm, [1000., 2000.]);
+            close(mass.inertia_t_mm2, 20_000_000., 1e-7);
+            for (axis, case_name) in [EX_CASE_NAME, EY_CASE_NAME].into_iter().enumerate() {
+                let case = model.load_cases.iter().find(|c| c.name == case_name);
+                if let Some(reason) = notice {
+                    assert!(case.is_none());
+                    assert!(
+                        report.notices.iter().any(|n| n.starts_with(case_name)
+                            && n.contains("上階")
+                            && n.contains(reason)
+                            && !n.contains("基礎")),
+                        "{:?}",
+                        report.notices
+                    );
+                    continue;
+                }
                 let case = case.unwrap();
-                assert_eq!(case.nodal.len(), 2, "{name} {case_name}");
-                for rep in reps {
-                    let load = case.nodal.iter().find(|load| load.node == rep).unwrap();
-                    assert!(load.source.is_auto(), "{name} {case_name}");
-                    for (i, value) in load.values.into_iter().enumerate() {
-                        close(value, if i == axis { 3_922.66 } else { 0.0 }, 1e-8);
+                assert_eq!(case.nodal.len(), 2);
+                for id in &masters {
+                    let load = case.nodal.iter().find(|l| l.node == *id).unwrap();
+                    assert!(load.source.is_auto());
+                    for (j, value) in load.values.into_iter().enumerate() {
+                        close(value, if j == axis { 3922.66 } else { 0. }, 1e-8);
                     }
                 }
+                let r = seismic_layer_resultants(&model, case)[0]
+                    .resultant
+                    .clone()
+                    .unwrap();
+                close(r.total_force_kn, 7.84532, 1e-8);
+                close(r.signed_moment_kn_m, [-15.69064, 7.84532][axis], 1e-8);
             }
         }
-        if current {
-            let record = model.seismic_weight_generation.as_ref().unwrap();
-            for (i, expected_n) in [0.0, 39_226.60].into_iter().enumerate() {
-                let story = &model.stories[i];
-                assert_eq!(record.calculated_weights[i].0, story.id, "{name}");
-                close(record.calculated_weights[i].1, expected_n, 1e-8);
-                close(story.seismic_weight.unwrap(), expected_n, 1e-8);
-                close(
-                    story.dynamic_mass.as_ref().unwrap().mass_equiv_weight_n,
-                    expected_n,
-                    1e-8,
-                );
-            }
-            let top_mass = model.stories[TOP.index()].dynamic_mass.as_ref().unwrap();
-            assert_eq!(top_mass.center_xy_mm, [1_000.0, 2_000.0], "{name}");
-            close(top_mass.inertia_t_mm2, 20_000_000.0, 1e-7);
-            for (rep, [x, y]) in reps.into_iter().zip(centers) {
-                assert_eq!(model.nodes[rep.index()].coord, [x, y, 3_000.0], "{name}");
-                assert_eq!(model.nodes[rep.index()].mass, expected_rep_mass, "{name}");
-            }
-            let dofmap = DofMap::build(&model);
-            let mass = assemble_global_m(&model, &dofmap, MassOption::Lumped)
-                .unwrap()
-                .to_dense();
-            for axis in 0..2 {
-                let sum_t: f64 = HEADS
-                    .into_iter()
-                    .chain(reps)
-                    .map(|node| {
-                        let i = dofmap.active(node.index() * DOF_PER_NODE + axis).unwrap() as usize;
-                        mass[(i, i)]
-                    })
-                    .sum();
-                close(sum_t, nodal_mass_t, 1e-10);
-            }
-        } else {
-            for story in &model.stories {
-                assert!(story.seismic_weight.is_none(), "{name}");
-                assert!(story.dynamic_mass.is_none(), "{name}");
-            }
-        }
-        eprintln!("{name}: {:?}", report.notices);
     }
+}
+
+fn two_floors(dedicated: bool) -> Model {
+    let mut model = model_with_two_diaphragms();
+    for id in HEADS {
+        model.nodes[id.index()].mass = None;
+    }
+    add_seismic_live_weight(&mut model);
+    if dedicated {
+        for (i, id) in [NodeId(8), NodeId(9)].into_iter().enumerate() {
+            model.nodes.push(Node {
+                id,
+                coord: [1500., 500., 3000.],
+                restraint: Dof6Mask::FREE,
+                mass: None,
+                story: Some(TOP),
+                support_spring: None,
+            });
+            model.constraints[i] =
+                Constraint::rigid_diaphragm(TOP, id, vec![HEADS[i], HEADS[i + 2]]);
+        }
+    }
+    model
+}
+
+fn set_floor_weights(model: &mut Model, weights: [Option<f64>; 2]) {
+    let mut values = weights.into_iter();
+    for c in &mut model.constraints {
+        if let Constraint::RigidDiaphragm {
+            story: TOP, weight, ..
+        } = c
+        {
+            *weight = values.next().unwrap();
+        }
+    }
+    assert!(values.next().is_none());
+}
+
+fn assert_mass(model: &Model, master: NodeId, [mt, inertia, ux_rz, uy_rz]: [f64; 4]) {
+    use sepika_solver::common::constraint::Reducer;
+    let map = DofMap::build(model);
+    let reducer = Reducer::build(model, &map);
+    let matrix = reducer
+        .reduce_k(&assemble_global_m(model, &map, MassOption::Lumped).unwrap())
+        .to_dense();
+    let [x, y, rz] = [Dof::Ux, Dof::Uy, Dof::Rz].map(|d| {
+        let free = map
+            .active(master.index() * DOF_PER_NODE + d as usize)
+            .unwrap() as usize;
+        (0..reducer.n_indep)
+            .find(|&i| reducer.free_dof_of(i) == Some(free))
+            .unwrap()
+    });
+    for (i, j, expected) in [
+        (x, x, mt),
+        (y, y, mt),
+        (rz, rz, inertia),
+        (x, rz, ux_rz),
+        (y, rz, uy_rz),
+    ] {
+        close(matrix[(i, j)], expected, 1e-7);
+        close(matrix[(j, i)], expected, 1e-7);
+    }
+}
+
+#[test]
+fn 所属の不足と別剛床との重複は階と節点を示し同一床内の重複は一度だけ数える() {
+    for (members, id, reason) in [
+        (vec![HEADS[1]], "N7", "不足"),
+        (vec![HEADS[0], HEADS[3]], "N1", "重複"),
+        (vec![HEADS[2], HEADS[3]], "N5", "重複"),
+    ] {
+        let mut model = two_floors(false);
+        model.constraints[1] = Constraint::rigid_diaphragm(TOP, HEADS[1], members);
+        let error = prepare_model_for_analysis(&mut model, &Default::default(), None)
+            .err()
+            .expect("所属が決まらない")
+            .to_string();
+        for text in ["上階", "剛床", id, reason] {
+            assert!(error.contains(text), "{error}");
+        }
+    }
+    let mut model = two_floors(false);
+    model.constraints[0] =
+        Constraint::rigid_diaphragm(TOP, HEADS[0], vec![HEADS[0], HEADS[2], HEADS[2]]);
+    set_floor_weights(&mut model, [Some(19_613.30); 2]);
+    prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+    let d = model.diaphragms_of(TOP).next().unwrap();
+    assert_eq!(d.slaves, [HEADS[0], HEADS[2]]);
+    assert_mass(&model, d.master, [2., 8_000_000., 0., 0.]);
+}
+
+#[test]
+fn 追加荷重で剛床ごとに重心を更新し保存再準備でも累積しない() {
+    let mut model = two_floors(false);
+    set_floor_weights(&mut model, [Some(19_613.30); 2]);
+    prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+    let first = model.diaphragms_of(TOP).next().unwrap().master;
+    let count = model.nodes.len();
+    let load = add_head_load_case(&mut model, "追加重量", [[0.; 2]; 4]);
+    let case = &mut model.load_cases[load.index()];
+    case.kind = LoadCaseKind::LiveSeismic;
+    case.nodal[0].values[2] = -39_226.60;
+    set_floor_weights(&mut model, [Some(58_839.90), Some(19_613.30)]);
+    for _ in 0..2 {
+        prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+        assert_eq!(model.nodes.len(), count);
+        assert_eq!(model.diaphragms_of(TOP).count(), 2);
+        assert_eq!(model.diaphragms_of(TOP).next().unwrap().master, first);
+        close(model.nodes[first.index()].coord[1], 666.666666666667, 1e-8);
+        close(
+            model.stories[1].dynamic_mass.unwrap().mass_equiv_weight_n,
+            78_453.2,
+            1e-8,
+        );
+        assert_mass(&model, first, [6., 13_333_333.333333334, 0., 0.]);
+        let bytes = rmp_serde::to_vec_named(&model).unwrap();
+        model = rmp_serde::from_slice(&bytes).unwrap();
+        assert!(weights_are_current(&model, model.mass_method));
+        model
+            .seismic_weight_generation
+            .as_mut()
+            .unwrap()
+            .input_key
+            .clear();
+    }
+}
+
+#[test]
+fn 利用者剛床が一つでも床面の未所属を暗黙に集計しない() {
+    let mut model = two_floors(false);
+    model.constraints.truncate(1);
+    let error = prepare_model_for_analysis(&mut model, &Default::default(), None)
+        .err()
+        .expect("柱頭 B・D が未所属")
+        .to_string();
+    for text in ["上階", "剛床", "N3", "不足"] {
+        assert!(error.contains(text), "{error}");
+    }
+}
+
+#[test]
+fn 旧代表の面内拘束を維持できないときは準備を停止する() {
+    let mut fixed = two_floors(false);
+    fixed.nodes[1].restraint.set_fixed(Dof::Ux);
+    let mut link = two_floors(false);
+    let mut dofs = Dof6Mask::FREE;
+    dofs.set_fixed(Dof::Ux);
+    link.constraints.push(Constraint::RigidLink {
+        master: NodeId(0),
+        slaves: vec![HEADS[0]],
+        dofs,
+    });
+    let mut mpc = two_floors(false);
+    mpc.constraints.push(Constraint::Mpc {
+        master: HEADS[0],
+        terms: vec![(NodeId(0), Dof::Ux, 1.)],
+    });
+    for (mut model, reason) in [(fixed, "固定支持"), (link, "剛体連結"), (mpc, "MPC")] {
+        let original = model.constraints.clone();
+        let error = prepare_model_for_analysis(&mut model, &Default::default(), None)
+            .err()
+            .expect("旧代表の拘束を保持できない")
+            .to_string();
+        for text in ["上階", "剛床 1", "N1", "Ux", reason] {
+            assert!(error.contains(text), "{error}");
+        }
+        assert_eq!(model.constraints, original);
+    }
+}
+
+#[test]
+fn 固定した柱脚と面外の拘束は専用代表の生成後も維持する() {
+    let mut model = two_floors(false);
+    model.constraints.push(Constraint::rigid_diaphragm(
+        StoryId(0),
+        NodeId(0),
+        vec![NodeId(2), NodeId(4), NodeId(6)],
+    ));
+    model.nodes[1].restraint.set_free(Dof::Uz);
+    let mpc = Constraint::Mpc {
+        master: HEADS[0],
+        terms: vec![(NodeId(0), Dof::Uz, 1.)],
+    };
+    model.constraints.push(mpc.clone());
+    let mut pinned = model.clone();
+    for i in [0, 2, 4, 6] {
+        pinned.nodes[i].restraint.set_free(Dof::Rz);
+    }
+    let error = prepare_model_for_analysis(&mut pinned, &Default::default(), None)
+        .err()
+        .expect("柱脚の回転が連動しなくなる")
+        .to_string();
+    for text in ["基礎", "N0", "Rz"] {
+        assert!(error.contains(text), "{error}");
+    }
+    prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+    let d = model.diaphragms_of(StoryId(0)).next().unwrap();
+    assert!(model.generated_masters.contains(&d.master));
+    assert_eq!(model.nodes[d.master.index()].restraint, Dof6Mask::FIXED);
+    assert!(d.slaves.contains(&NodeId(0)));
+    assert_eq!(model.nodes[0].restraint, Dof6Mask::FIXED);
+    assert!(model.constraints.contains(&mpc));
+    model.nodes[2].restraint.set_free(Dof::Ux);
+    let error = prepare_model_for_analysis(&mut model, &Default::default(), None)
+        .err()
+        .expect("旧代表の固定を保持できない")
+        .to_string();
+    for text in ["基礎", "N0", "Ux", "固定支持"] {
+        assert!(error.contains(text), "{error}");
+    }
+}
+
+#[test]
+fn 保存後に旧代表の拘束や接続が変化した場合も再検査する() {
+    let mut model = two_floors(false);
+    model.nodes[1].mass = Some([1., 1., 0., 0., 0., 0.]);
+    prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+    let bytes = rmp_serde::to_vec_named(&model).unwrap();
+    let mut mpc: Model = rmp_serde::from_slice(&bytes).unwrap();
+    mpc.constraints.push(Constraint::Mpc {
+        master: HEADS[0],
+        terms: vec![(NodeId(0), Dof::Ux, 1.)],
+    });
+    let mut detached: Model = rmp_serde::from_slice(&bytes).unwrap();
+    detached.elements.remove(0);
+    for element in &mut detached.elements {
+        element.id.0 -= 1;
+    }
+    for (mut changed, expected) in [(mpc, "MPC"), (detached, "架構に接続していない")] {
+        let error = prepare_model_for_analysis(&mut changed, &Default::default(), None)
+            .err()
+            .expect("再準備でも旧代表の入力を保持できない")
+            .to_string();
+        for text in ["上階", "剛床 1", "N1", expected] {
+            assert!(error.contains(text), "{error}");
+        }
+        assert_eq!(changed.nodes[1].mass, model.nodes[1].mass);
+    }
+}
+
+#[test]
+fn 未接続の旧代表が面内拘束の従属側なら初回も再準備も停止する() {
+    let mut mask = Dof6Mask::FREE;
+    mask.set_fixed(Dof::Ux);
+    let old = NodeId(8);
+    for prepared in [false, true] {
+        let mut original = two_floors(true);
+        if prepared {
+            prepare_model_for_analysis(&mut original, &Default::default(), None).unwrap();
+        }
+        let mut link = original.clone();
+        link.constraints.push(Constraint::RigidLink {
+            master: NodeId(0),
+            slaves: vec![old],
+            dofs: mask,
+        });
+        let mut mpc = original.clone();
+        mpc.constraints.push(Constraint::Mpc {
+            master: old,
+            terms: vec![(NodeId(0), Dof::Ux, 1.)],
+        });
+        for n in [HEADS[0], HEADS[2]] {
+            original.nodes[n.index()].restraint = Dof6Mask::PINNED;
+        }
+        for (mut model, reason) in [(link, "剛体連結"), (mpc, "MPC"), (original, "Rz")] {
+            let error = prepare_model_for_analysis(&mut model, &Default::default(), None)
+                .err()
+                .expect("旧代表を介する拘束を保持できない")
+                .to_string();
+            for text in ["上階", "剛床 1", "N8", reason] {
+                assert!(error.contains(text), "{error}");
+            }
+        }
+    }
+}
+
+#[test]
+fn 集中重量は構造節点に加算し生成代表と未接続の旧代表では停止する() {
+    use sepika_core::model::{WeightAssignment, WeightScope, WeightValue};
+    let mut model = two_floors(true);
+    let add_weight = |m: &mut Model, id| {
+        m.weight_settings.assignments.push(WeightAssignment {
+            scope: WeightScope::Node(id),
+            name: "機器".into(),
+            value: WeightValue::Point { weight_n: 39_226.6 },
+        });
+    };
+    let raw = model.clone();
+    prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+    let master = model.diaphragms_of(TOP).next().unwrap().master;
+    for (mut invalid, id) in [
+        (raw, NodeId(8)),
+        (model.clone(), NodeId(8)),
+        (model.clone(), master),
+    ] {
+        add_weight(&mut invalid, id);
+        let error = prepare_model_for_analysis(&mut invalid, &Default::default(), None)
+            .err()
+            .expect("構造節点への指定が必要")
+            .to_string();
+        assert!(
+            error.contains("集中重量")
+                && error.contains("構造節点")
+                && error.contains(&format!("N{}", id.0)),
+            "{error}"
+        );
+    }
+    add_weight(&mut model, HEADS[0]);
+    set_floor_weights(&mut model, [Some(58_839.90), Some(19_613.30)]);
+    prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+    let top = &model.stories[TOP.index()];
+    close(top.seismic_weight.unwrap(), 78_453.2, 1e-8);
+    close(
+        top.dynamic_mass.unwrap().mass_equiv_weight_n,
+        78_453.2,
+        1e-8,
+    );
+    close(model.nodes[master.index()].coord[1], 666.666666666667, 1e-8);
+    assert_mass(&model, master, [6., 13_333_333.333333334, 0., 0.]);
+}
+
+#[test]
+fn 生成代表への直接入力を再準備で消失させない() {
+    let mut model = two_floors(false);
+    prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+    let master = model.diaphragms_of(TOP).next().unwrap().master;
+    let mut load_model = model.clone();
+    let mut element_model = model.clone();
+    load_model.load_cases[0].nodal[0].node = master;
+    element_model.elements[0].nodes[1] = master;
+    model.constraints.push(Constraint::RigidLink {
+        master,
+        slaves: vec![HEADS[1]],
+        dofs: Dof6Mask::FIXED,
+    });
+    for mut invalid in [load_model, element_model, model] {
+        let initial = invalid.clone();
+        let error = prepare_model_for_analysis(&mut invalid, &Default::default(), None)
+            .err()
+            .expect("生成代表を直接参照")
+            .to_string();
+        assert!(error.contains("剛床代表節点"), "{error}");
+        assert_eq!(invalid.nodes, initial.nodes);
+        assert_eq!(invalid.constraints, initial.constraints);
+        assert_eq!(invalid.load_cases[0].nodal, initial.load_cases[0].nodal);
+    }
+}
+
+#[test]
+fn 柱頭の手入力質量は自動生成の質量と別に元の位置で一度だけ効く() {
+    let mut model = two_floors(false);
+    model.nodes[1].mass = Some([4., 4., 0., 0., 0., 0.]);
+    model.nodes[1].support_spring = Some([100., 0., 0., 0., 0., 0.]);
+    let head = model.nodes[1].clone();
+    prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+    assert_eq!(model.nodes[1], head);
+    let d = model.diaphragms_of(TOP).next().unwrap();
+    assert_mass(&model, d.master, [6., 24_000_000., 8000., 0.]);
+}
+
+#[test]
+fn 補正質点の重心と地震用重量の重心が異なるときの並進回転連成() {
+    let mut model = two_floors(false);
+    model.constraints.truncate(1);
+    model.constraints[0] = Constraint::rigid_diaphragm(TOP, HEADS[0], HEADS[1..].to_vec());
+    model.materials[0].density = 7.85e-9;
+    let case = &mut model.load_cases[0];
+    case.nodal.truncate(1);
+    case.nodal[0].values[2] = -471.;
+    prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+    let master = model.diaphragms_of(TOP).next().unwrap().master;
+    let rep = &model.nodes[master.index()];
+    // 各柱頭の設計自重235.5 N、Aのみ471 N追加。補正質点は追加分だけ。
+    close(rep.coord[0], 666.666666666667, 1e-8);
+    close(rep.coord[1], 1333.333333333333, 1e-8);
+    let map = DofMap::build(&model);
+    let matrix = assemble_global_m(&model, &map, MassOption::Lumped)
+        .unwrap()
+        .to_dense();
+    let [x, y, rz] = [Dof::Ux, Dof::Uy, Dof::Rz]
+        .map(|d| map.active(master.index() * 6 + d as usize).unwrap() as usize);
+    close(matrix[(x, x)], 0.04802863363126, 1e-10);
+    close(matrix[(rz, rz)], 106730.29695835648, 1e-7);
+    for (axis, expected) in [(x, 64.0381781750139), (y, -32.01908908750695)] {
+        close(matrix[(axis, rz)], expected, 1e-8);
+        close(matrix[(rz, axis)], expected, 1e-8);
+    }
+    model
+        .seismic_weight_generation
+        .as_mut()
+        .unwrap()
+        .master_coupling_t_mm
+        .clear();
+    assert!(!weights_are_current(&model, model.mass_method));
 }

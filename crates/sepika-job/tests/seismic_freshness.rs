@@ -129,7 +129,7 @@ fn input_key_excludes_generated_outputs_and_retains_manual_mass_and_section_floo
 }
 
 #[test]
-fn user_diaphragm_mass_and_coefficient_survive_weight_refresh() {
+fn 架構に接続のない旧代表の入力質量を消さずに準備を止める() {
     let mut model = fixture::two_storeys_with_weightless_steel_girders();
     let settings = AnalysisSettings::default();
     prepare_model(&mut model, &settings, None, true).unwrap();
@@ -154,7 +154,10 @@ fn user_diaphragm_mass_and_coefficient_survive_weight_refresh() {
         *weight = Some(100000.0);
     }
     model.materials[0].density = 2.6e-9;
-    prepare_model(&mut model, &settings, None, false).unwrap();
+    let error = prepare_model(&mut model, &settings, None, false)
+        .err()
+        .expect("旧代表の質量を消さない");
+    assert!(error.to_string().contains("旧代表節点"), "{error}");
     assert_eq!(model.nodes[master.index()].mass, Some([42.0; 6]));
     assert!(model.constraints.iter().any(|c| matches!(c,
         Constraint::RigidDiaphragm { master: id, ci_override: Some(0.3), weight: Some(100000.0), .. } if *id == master)));
@@ -621,6 +624,20 @@ fn 配分確認(m: &Model, left: NodeId, forces_n: [f64; 2], x_m: f64, moment_kn
         assert!((r.transverse_coordinate_m - if axis == 1 { x_m } else { 0. }).abs() < 1e-8);
         assert!((r.signed_moment_kn_m - if axis == 1 { moment_kn_m } else { 0. }).abs() < 1e-8);
     }
+}
+
+#[test]
+fn 同一剛床の重複指定でも解除節点への配分と代表質量を保つ() {
+    let mut m = 解除検証架構(100000., true);
+    m.story_plans[0].groups.as_mut().unwrap()[0]
+        .nodes
+        .push(NodeId(2));
+    prepare_model(&mut m, &Default::default(), None, true).unwrap();
+    let floor = m.diaphragms_of(StoryId(1)).next().unwrap();
+    assert_eq!(floor.slaves, [NodeId(2)]);
+    配分確認(&m, floor.master, [80000., 20000.], 1.2, 120.);
+    let mass_t = m.nodes[floor.master.index()].mass.unwrap()[0];
+    assert!((mass_t * 9806.65 - 386761.0225).abs() < 1e-6);
 }
 
 #[test]

@@ -369,6 +369,9 @@ impl WeightSettings {
                 Node(n) if model.node(*n).is_none() => {
                     return Err(format!("集中重量の節点 N{} がありません", n.0))
                 }
+                Node(n) if model.generated_masters.contains(n) => {
+                    return Err(format!("集中重量「{}」の取付先 N{} は自動生成した剛床代表節点です。所属する構造節点を指定してください。", a.name, n.0))
+                }
                 Story(id, _) if !model.stories.iter().any(|v| v.id == *id) => {
                     return Err("自重条件の対象階がありません".into())
                 }

@@ -1980,27 +1980,13 @@ mod tests {
         app.core.model.nodes.push(node);
         let other = spring.nodes[1];
         app.core.model.elements.push(spring);
-        app.core
-            .model
-            .constraints
-            .push(sepika_core::model::Constraint::RigidDiaphragm {
-                story: StoryId(1),
-                master: basement_node,
-                slaves: vec![other],
-                weight: Some(100_000.0),
-                ci_override: None,
-            });
+        app.core.model.stories[1].node_ids.push(other);
         let mut middle = app.core.model.nodes[basement_node.index()].clone();
         middle.id = NodeId(app.core.model.nodes.len() as u32);
         middle.coord[0] = 6000.0;
         let middle_id = middle.id;
         app.core.model.nodes.push(middle);
         app.core.model.stories[1].node_ids.push(middle_id);
-        if let Some(sepika_core::model::Constraint::RigidDiaphragm { slaves, .. }) =
-            app.core.model.constraints.last_mut()
-        {
-            slaves.push(middle_id);
-        }
         app.core.model.elements[1].nodes[0] = middle_id;
         app.core.model.elements[0].nodes[0] = basement_node;
         let mut base = app.core.model.nodes[0].clone();

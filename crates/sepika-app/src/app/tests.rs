@@ -9292,10 +9292,7 @@ fn rc_cantilever_released_torsion_mechanism_is_rejected_with_diaphragms() {
         assert!(error.contains("特異"), "{error}");
         assert!(app.current_static().is_none());
         assert_eq!(app.core.model.elements.len(), 2);
-        assert_eq!(
-            app.core.model.generated_masters.len(),
-            if explicit { 1 } else { 2 }
-        );
+        assert_eq!(app.core.model.generated_masters.len(), 2);
     }
 }
 
