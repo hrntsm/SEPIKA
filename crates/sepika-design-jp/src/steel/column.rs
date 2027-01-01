@@ -20,31 +20,33 @@ use super::{
     strong_axis_tension_bending_ratios, ShapeCategory,
 };
 
-fn confirmed_strong_modulus(sec: &Section) -> Option<f64> {
-    let shape = sec.shape.as_ref()?;
-    let (height_mm, _, _) = super::symmetric_h_web(sec)?;
-    if sec.property_basis.depth != PropertyBasis::Shape || sec.depth != height_mm {
-        return None;
-    }
-    if sec.property_basis.iy != PropertyBasis::Shape
-        || !sec.iy.is_finite()
-        || sec.iy <= 0.0
-        || shape.try_calc_iy().ok()? != sec.iy
-    {
-        return None;
-    }
-    Some(section_modulus(sec.iy, height_mm / 2.0))
-}
-
 pub(super) fn strong_bending_material_failure(
     forces: &MemberForcesAt,
     sec: &Section,
     mat: &Material,
     ctx: &DesignCtx,
     f_cap_mpa: f64,
+    allow_supplied: bool,
 ) -> Option<CheckOutcome> {
-    let (sigma_b_mpa, ft_mpa, ratio) =
-        strong_bending_material_excess_at_f(forces.mz?, sec, mat, ctx, f_cap_mpa)?;
+    let mz_nmm = forces.mz?;
+    if mz_nmm == 0.0 {
+        return None;
+    }
+    if !allow_supplied
+        && (sec.property_basis.depth != PropertyBasis::Shape
+            || sec.property_basis.iy != PropertyBasis::Shape
+            || sec.shape.as_ref()?.try_calc_iy().ok()? != sec.iy)
+    {
+        return None;
+    }
+    let m_only = MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, mz_nmm]).ok()?;
+    check_symmetric_h_plate_slenderness(&m_only, sec, mat).ok()?;
+    let sigma_b_mpa = mz_nmm.abs() / section_modulus(sec.iy, sec.depth / 2.0);
+    let ft_mpa = steel_ft(f_cap_mpa, ctx.term);
+    let ratio = sigma_b_mpa / ft_mpa;
+    if !ratio.is_finite() || ratio <= 1.0 {
+        return None;
+    }
     Some(CheckOutcome::Checked(CheckResult {
         basis: "強軸曲げ応力度だけで材料の許容上限を超えるため不適合".into(),
         detail: String::new(),
@@ -63,27 +65,11 @@ pub(super) fn strong_bending_material_failure(
     }))
 }
 
-fn strong_bending_material_excess_at_f(
-    mz_nmm: f64,
-    sec: &Section,
-    mat: &Material,
-    ctx: &DesignCtx,
-    f_mpa: f64,
-) -> Option<(f64, f64, f64)> {
-    let z_mm3 = confirmed_strong_modulus(sec)?;
-    let m_only = MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, mz_nmm]).ok()?;
-    check_symmetric_h_plate_slenderness(&m_only, sec, mat).ok()?;
-    let sigma_b_mpa = mz_nmm.abs() / z_mm3;
-    let ft_mpa = steel_ft(f_mpa, ctx.term);
-    let ratio = sigma_b_mpa / ft_mpa;
-    (ratio.is_finite() && ratio > 1.0).then_some((sigma_b_mpa, ft_mpa, ratio))
-}
-
 pub(super) enum ColumnLateralBuckling {
     OutsideScope,
     NoStrongAxisBending,
     Confirmed(f64),
-    Unconfirmed(&'static str),
+    Unconfirmed(String),
 }
 
 impl ColumnLateralBuckling {
@@ -98,18 +84,59 @@ impl ColumnLateralBuckling {
             Some(Ok(length_mm)) if length_mm.is_finite() && length_mm > 0.0 => {
                 Self::Confirmed(length_mm)
             }
-            Some(Ok(_)) => {
-                Self::Unconfirmed("実材軸長を有限な正値で取得できないため、横座屈長さは未算定です")
-            }
-            Some(Err(reason)) => Self::Unconfirmed(reason),
+            Some(Ok(_)) => Self::Unconfirmed(
+                "実材軸長を有限な正値で取得できないため、横座屈長さは未算定です".into(),
+            ),
+            Some(Err(reason)) => Self::Unconfirmed(reason.into()),
             None => {
                 let span_mm = ctx.node_span_mm.unwrap_or(ctx.length);
                 if span_mm.is_finite() && span_mm > 0.0 {
                     Self::Confirmed(span_mm)
                 } else {
-                    Self::Unconfirmed(super::INVALID_NODE_SPAN_FOR_LATERAL_BUCKLING)
+                    Self::Unconfirmed(super::INVALID_NODE_SPAN_FOR_LATERAL_BUCKLING.into())
                 }
             }
+        }
+    }
+
+    pub(super) fn verify_section(
+        &mut self,
+        ctx: &DesignCtx,
+        sec: &Section,
+        forces: &MemberForcesAt,
+    ) {
+        if !matches!(self, Self::Confirmed(_)) {
+            return;
+        }
+        let sec = super::buckling_section(ctx, sec);
+        let Some(shape @ SectionShape::SteelH { height, .. }) = &sec.shape else {
+            return;
+        };
+        let unresolved = "横座屈の許容曲げ応力度に必要なH形断面性能を確定できません";
+        if sec.depth != *height || sec.property_basis.depth == PropertyBasis::PendingShape {
+            *self = Self::Unconfirmed(format!("{unresolved}。断面せいを確認してください"));
+            return;
+        }
+        let separate_section = ctx.steel_buckling_section.is_some();
+        if !separate_section && (forces.n.is_some_and(|n| n < 0.0) || forces.my != Some(0.0)) {
+            // 圧縮時は細長比、弱軸曲げ時は圧縮板の判定で両軸を照合する。
+            return;
+        }
+        if separate_section {
+            if let Err(reason) = strong_inertia_mm4(sec, shape, unresolved) {
+                *self = Self::Unconfirmed(reason);
+                return;
+            }
+        }
+        if let Err(reason) = plate_inertia(
+            sec.property_basis.iz,
+            sec.iz,
+            "弱軸",
+            || shape.try_calc_iz(),
+            unresolved,
+            false,
+        ) {
+            *self = Self::Unconfirmed(reason);
         }
     }
 
@@ -227,6 +254,18 @@ pub(super) fn check_h_plate_slenderness(
         return Err("局部座屈の幅厚比照査に必要なH形断面の寸法・全断面性能を確定できません".into());
     }
 
+    if kind == crate::MemberKind::Column && my == 0.0 && n <= 0.0 {
+        let unresolved = "全断面の軸曲げに必要なH形断面性能を確定できません";
+        if n < 0.0 && sec.resolved_area()? <= 0.0 {
+            return Err(format!("{unresolved}。全断面積が正値でありません"));
+        }
+        if mz != 0.0 {
+            if sec.property_basis.depth == PropertyBasis::PendingShape {
+                return Err(format!("{unresolved}。断面せいが未算定です"));
+            }
+            strong_inertia_mm4(sec, shape, unresolved)?;
+        }
+    }
     let (compressed_flanges, compressed_web) = if my != 0.0 {
         weak_axis_compressed_plates(
             forces,
@@ -332,14 +371,7 @@ fn weak_axis_compressed_plates(
     let strong_gradient_mpa_per_mm = if mz == 0.0 {
         0.0
     } else {
-        let iy_mm4 = plate_inertia(
-            sec.property_basis.iy,
-            sec.iy,
-            "強軸",
-            || shape.try_calc_iy(),
-            unresolved,
-            false,
-        )?;
+        let iy_mm4 = strong_inertia_mm4(sec, shape, unresolved)?;
         mz / iy_mm4
     };
     let weak_gradient_mpa_per_mm = my / iz_mm4;
@@ -373,6 +405,21 @@ fn weak_axis_compressed_plates(
         );
     }
     Ok((flanges, min_web_mpa < 0.0))
+}
+
+fn strong_inertia_mm4(
+    sec: &Section,
+    shape: &SectionShape,
+    unresolved: &str,
+) -> Result<f64, String> {
+    plate_inertia(
+        sec.property_basis.iy,
+        sec.iy,
+        "強軸",
+        || shape.try_calc_iy(),
+        unresolved,
+        false,
+    )
 }
 
 pub(super) fn plate_inertia(
@@ -480,12 +527,16 @@ impl HColumnCompressionSlenderness {
         ];
         let mut lower_bound = None::<f64>;
         let mut reasons = Vec::new();
+        if ctx.length != 0.0 {
+            reasons.extend(super::compression_length_issue(lengths_mm));
+        }
         for ((axis, inertia), length_mm) in axes.into_iter().zip(lengths_mm) {
+            if ctx.length != 0.0 && (!length_mm.is_finite() || length_mm <= 0.0) {
+                reasons.extend(inertia.err());
+                continue;
+            }
             let lambda = inertia.and_then(|inertia_mm4| {
-                if !length_mm.is_finite()
-                    || length_mm < 0.0
-                    || (length_mm == 0.0 && ctx.length != 0.0)
-                {
+                if !length_mm.is_finite() || length_mm < 0.0 {
                     return Err(format!(
                         "有効細長比と許容圧縮応力度に必要な{axis}の座屈長さを確定できません"
                     ));
@@ -564,14 +615,7 @@ fn tension_compressed_plates(
     if sec.property_basis.depth == PropertyBasis::PendingShape || area_mm2 <= 0.0 {
         return Err(unresolved.into());
     }
-    let iy_mm4 = plate_inertia(
-        sec.property_basis.iy,
-        sec.iy,
-        "強軸",
-        || shape.try_calc_iy(),
-        unresolved,
-        false,
-    )?;
+    let iy_mm4 = strong_inertia_mm4(sec, shape, unresolved)?;
 
     let tension_mpa = n / area_mm2;
     let gradient_mpa_per_mm = mz.abs() / iy_mm4;
@@ -805,10 +849,18 @@ pub(super) fn check_column(
             } else {
                 format!("ft={ft_val:.4} N/mm²")
             };
+            let slenderness = if n >= 0.0
+                && super::is_symmetric_h_section(sec)
+                && !matches!(lateral_buckling, ColumnLateralBuckling::OutsideScope)
+            {
+                String::new()
+            } else {
+                format!("λ={lambda:.3}, ")
+            };
             format!(
                 "σax={:.4} N/mm², σbX={:.4} N/mm², σbY={:.4} N/mm², {axial_limit}, {fb_strong_detail}, \
-fbY={:.4} N/mm², λ={:.3}, {ratio_label}={:.4}",
-                axial_stress, sigma_bx, sigma_by, fb_weak, lambda, ratio_axial_bend,
+fbY={:.4} N/mm², {slenderness}{ratio_label}={:.4}",
+                axial_stress, sigma_bx, sigma_by, fb_weak, ratio_axial_bend,
             )
         },
     };

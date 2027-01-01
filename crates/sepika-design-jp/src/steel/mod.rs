@@ -486,23 +486,29 @@ fn independent_h_web_shear_failure(
     Some(component)
 }
 
-fn h_web_shear_check(
+fn h_column_shear_failure(
     forces: &MemberForcesAt,
     sec: &Section,
     mat: &Material,
     ctx: &DesignCtx,
+    scope: Option<StaticColumnSectionCheck>,
+    effective: Option<&EffectiveHSection>,
 ) -> Option<CheckComponent> {
-    if !matches!(ctx.kind, MemberKind::Girder | MemberKind::Column)
+    if ctx.kind != MemberKind::Column
         || symmetric_h_web(sec).is_none()
         || forces.mx != Some(0.0)
         || forces.qy.is_none()
+        || scope.is_some_and(|s| s.weak_shear_disagreement || !s.independent_stress_available)
         || web_shear_issue(forces, sec, mat, ctx.kind).is_err()
     {
         return None;
     }
     let f = crate::material_strength::section_steel_f(sec, Some(mat)).ok()?;
-    shear_component(forces, sec, ctx, steel_fs(f, ctx.term))
-        .filter(|component| component.ratio.is_finite())
+    let mut shear = shear_component(forces, sec, ctx, steel_fs(f, ctx.term))?;
+    check_same_point_shear(Some(&mut shear), forces, sec, ctx, f, scope, effective)
+        .is_none()
+        .then_some(shear)
+        .filter(|c| c.ratio.is_finite() && c.ratio > 1.0)
 }
 
 pub(crate) fn buckling_lengths_with_defaults(
@@ -633,8 +639,8 @@ fn check_same_point_shear(
                 qy.abs() / (depth_mm * thickness_mm),
             )
         })
-    } else if static_column.is_some() {
-        static_column_web_stresses(forces, sec)
+    } else if ctx.kind == MemberKind::Column {
+        h_column_web_stresses(forces, sec)
     } else if let Some((_, web_depth_mm, tw)) = symmetric_h_web(sec) {
         [web_depth_mm, tw, sec.area, sec.iy, sec.iz]
             .iter()
@@ -685,7 +691,7 @@ fn check_same_point_shear(
     Some("式(5.24)の同一点の垂直応力度とせん断応力度を確定できません")
 }
 
-fn static_column_web_stresses(forces: &MemberForcesAt, sec: &Section) -> Option<(f64, f64)> {
+fn h_column_web_stresses(forces: &MemberForcesAt, sec: &Section) -> Option<(f64, f64)> {
     if forces.mx != Some(0.0) || forces.qz != Some(0.0) {
         return None;
     }
@@ -750,20 +756,7 @@ fn static_column_same_point_failure(
     {
         check_symmetric_h_plate_slenderness(forces, sec, mat).ok()?;
     }
-    let f = crate::material_strength::section_steel_f(sec, Some(mat)).ok()?;
-    let mut shear = h_web_shear_check(forces, sec, mat, ctx)?;
-    check_same_point_shear(
-        Some(&mut shear),
-        forces,
-        sec,
-        ctx,
-        f,
-        Some(scope),
-        effective.as_ref(),
-    )
-    .is_none()
-    .then_some(shear)
-    .filter(|c| c.ratio > 1.0)
+    h_column_shear_failure(forces, sec, mat, ctx, Some(scope), effective.as_ref())
 }
 
 fn static_column_tension_edge_failure(
@@ -930,6 +923,9 @@ fn independent_h_column_compression_failure(
     else {
         return axial_material_limit_failure(forces, area_mm2, ctx.term, f_mpa);
     };
+    if steel_ft(f_mpa, ctx.term) < fc_mpa {
+        return axial_material_limit_failure(forces, area_mm2, ctx.term, f_mpa);
+    }
     let mut check = axial_limit_failure(forces, area_mm2, fc_mpa, label)?;
     check.detail.push_str("、許容圧縮応力度は");
     check.detail.push_str(ctx.steel_compression_method.label());
@@ -958,6 +954,16 @@ fn compression_buckling_lengths_mm(ctx: &DesignCtx, secondary_post: bool) -> [f6
     }
 }
 
+fn compression_length_issue(lengths_mm: [f64; 2]) -> Option<String> {
+    let axis = match lengths_mm.map(|value| value.is_finite() && value > 0.0) {
+        [true, true] => return None,
+        [true, false] => "弱軸",
+        [false, true] => "強軸",
+        [false, false] => "両軸",
+    };
+    Some(format!("圧縮材の強軸・弱軸の座屈長さには有限な正値が必要です。{axis}の座屈長さを確定できません。直接値または接続架構の回転拘束を確認し、算定不能な軸は直接指定してください"))
+}
+
 fn check_compression_slenderness(
     forces: &MemberForcesAt,
     sec: &Section,
@@ -968,15 +974,10 @@ fn check_compression_slenderness(
         return Ok(None);
     }
     let lengths_mm = compression_buckling_lengths_mm(ctx, secondary_post);
-    if !secondary_post
-        && ctx.length != 0.0
-        && lengths_mm
-            .iter()
-            .any(|&length| !length.is_finite() || length <= 0.0)
-    {
-        return Err(CheckOutcome::Skipped {
-            reason: format!("圧縮材の強軸・弱軸の座屈長さには有限な正値が必要です。{}の直接値または接続架構の回転拘束を確認し、算定不能な軸は直接指定してください", match lengths_mm.map(|l|l.is_finite() && l>0.){[true,false]=>"弱軸",[false,true]=>"強軸",_=>"両軸"}),
-        });
+    if !secondary_post && ctx.length != 0.0 {
+        if let Some(reason) = compression_length_issue(lengths_mm) {
+            return Err(CheckOutcome::Skipped { reason });
+        }
     }
     if forces.n.is_none()
         || [sec.area, sec.iy, sec.iz]
@@ -1205,6 +1206,11 @@ impl SteelDesign {
             );
         }
         let material_cap = || symmetric_h_material_cap_mpa(sec, mat);
+        let bending_failure = |cap| {
+            let full_section = resolve_effective_h_section(forces, sec, mat, ctx.kind)
+                .is_ok_and(|section| section.is_none());
+            column::strong_bending_material_failure(forces, sec, mat, ctx, cap, full_section)
+        };
         let require_shape_agreement =
             || resolve_effective_h_section(forces, sec, mat, ctx.kind).is_err();
         let compression_slenderness = || {
@@ -1279,9 +1285,9 @@ impl SteelDesign {
                         && component.ratio > 1.0
                 })
             {
-                if let Some(CheckOutcome::Checked(bending)) = material_cap().and_then(|cap| {
-                    column::strong_bending_material_failure(forces, sec, mat, ctx, cap)
-                }) {
+                if let Some(CheckOutcome::Checked(bending)) =
+                    material_cap().and_then(bending_failure)
+                {
                     result.basis.push('。');
                     result.basis.push_str(&bending.basis);
                     result.components.extend(bending.components);
@@ -1313,9 +1319,7 @@ impl SteelDesign {
                         axial_material_limit_failure(forces, area, ctx.term, f_cap_mpa)
                     }));
                 }
-                if let Some(CheckOutcome::Checked(bending)) =
-                    column::strong_bending_material_failure(forces, sec, mat, ctx, f_cap_mpa)
-                {
+                if let Some(CheckOutcome::Checked(bending)) = bending_failure(f_cap_mpa) {
                     components.extend(bending.components);
                 }
             }
@@ -1399,7 +1403,7 @@ impl SteelDesign {
                 || {
                     let cap = symmetric_h_material_cap_mpa(sec, mat)?;
                     failure(column::strong_bending_material_failure(
-                        forces, sec, mat, ctx, cap,
+                        forces, sec, mat, ctx, cap, false,
                     )?)
                 },
             )?;
@@ -1425,7 +1429,7 @@ impl SteelDesign {
             SteelCheckScope::StaticColumn(scope) => Some(scope),
             _ => None,
         };
-        let lateral_buckling = if secondary_post {
+        let mut lateral_buckling = if secondary_post {
             column::ColumnLateralBuckling::OutsideScope
         } else if matches!(
             scope,
@@ -1435,12 +1439,15 @@ impl SteelDesign {
             })
         ) && forces.mz.is_some_and(|mz| mz != 0.0)
         {
-            column::ColumnLateralBuckling::Unconfirmed("単一補剛区間の強軸曲げ・横座屈は未算定です")
+            column::ColumnLateralBuckling::Unconfirmed(
+                "単一補剛区間の強軸曲げ・横座屈は未算定です".into(),
+            )
         } else {
             column::ColumnLateralBuckling::resolve(ctx, buckling_section(ctx, sec), forces)
         };
-        if let column::ColumnLateralBuckling::Unconfirmed(reason) = lateral_buckling {
-            if full_tension.is_none() {
+        if full_tension.is_none() {
+            lateral_buckling.verify_section(ctx, sec, forces);
+            if let column::ColumnLateralBuckling::Unconfirmed(reason) = &lateral_buckling {
                 *incomplete = Some(reason.to_owned());
             }
         }
@@ -1486,8 +1493,8 @@ impl SteelDesign {
         .map(|reason| {
             format!("ウェブのせん断を含む照査は未算定です。局部座屈の影響を含め設計者が別途照査してください。{reason}")
         });
-        let ordinary_weak_h_column =
-            symmetric_h_column && !secondary_post && forces.my.is_some_and(|my| my != 0.0);
+        let ordinary_h_column = symmetric_h_column && !secondary_post;
+        let ordinary_weak_h_column = ordinary_h_column && forces.my.is_some_and(|my| my != 0.0);
         let check_plate_slenderness = forces.n.is_some_and(|n| n < 0.0)
             || [forces.my, forces.mz]
                 .into_iter()
@@ -1509,7 +1516,8 @@ impl SteelDesign {
             _ => None,
         };
         let invalid_effective_section = symmetric_h_column && effective_resolution.is_err();
-        let h_slenderness = ((ordinary_weak_h_column || invalid_effective_section)
+        let h_slenderness = (ordinary_h_column
+            && effective.is_none()
             && forces.n.is_some_and(|n| n < 0.0))
         .then(|| {
             column::HColumnCompressionSlenderness::resolve(
@@ -1559,6 +1567,7 @@ impl SteelDesign {
         };
         let lambda = match slenderness {
             Ok(Some(lambda)) if !secondary_post => lambda,
+            Ok(None) if ordinary_h_column => 0.0,
             Ok(_) => crate::effective_slenderness(
                 buckling_section(ctx, sec).iy,
                 buckling_section(ctx, sec).iz,
@@ -1591,7 +1600,8 @@ impl SteelDesign {
                         }
                     }
                 }
-                let independent_axial = if incomplete_weak_h_column
+                let independent_axial = if h_slenderness_reason.is_some()
+                    || incomplete_weak_h_column
                     || invalid_effective_section
                     || (effective.is_some()
                         || plate_slenderness_reason.is_some()
@@ -1618,10 +1628,33 @@ impl SteelDesign {
                 } else {
                     None
                 };
-                let independent_checks: Vec<_> = independent_axial
-                    .into_iter()
-                    .chain(independent_h_web_shear_failure(forces, sec, mat, ctx))
-                    .collect();
+                let shear_failure = if h_slenderness_reason.is_some()
+                    && plate_slenderness_reason.is_none()
+                    && !invalid_shear
+                {
+                    h_column_shear_failure(forces, sec, mat, ctx, static_column, None)
+                } else {
+                    None
+                }
+                .or_else(|| independent_h_web_shear_failure(forces, sec, mat, ctx));
+                let mut independent_checks: Vec<_> =
+                    independent_axial.into_iter().chain(shear_failure).collect();
+                if h_slenderness_reason.is_some() && forces.mx == Some(0.0) {
+                    if let Some(CheckOutcome::Checked(bending)) =
+                        symmetric_h_material_cap_mpa(sec, mat).and_then(|cap| {
+                            column::strong_bending_material_failure(
+                                forces,
+                                sec,
+                                mat,
+                                ctx,
+                                cap,
+                                !invalid_effective_section,
+                            )
+                        })
+                    {
+                        independent_checks.extend(bending.components);
+                    }
+                }
                 if !independent_checks.is_empty() {
                     match &mut outcome {
                         CheckOutcome::Checked(result) => {
@@ -1656,7 +1689,7 @@ impl SteelDesign {
                 );
                 if matches!(ctx.kind, MemberKind::Girder | MemberKind::Column) {
                     if let Some(CheckOutcome::Checked(bending)) = h_cap.and_then(|cap| {
-                        column::strong_bending_material_failure(forces, sec, mat, ctx, cap)
+                        column::strong_bending_material_failure(forces, sec, mat, ctx, cap, false)
                     }) {
                         components.extend(bending.components);
                     }
