@@ -73,8 +73,8 @@ RC・仕上げ・積載など倍率の対象外の質量が混在すれば、こ
 
 補正質点方式（既定）は物理質量から要素質量行列の負担分を差し引き、残りを代表節点へ置きます。質点のみ方式は要素の分布質量を算入せず、物理全量を代表節点へ置きます（[固有値解析](../../analysis/03_固有値解析.md)）。
 
-利用者が設けた代表節点では入力済みの節点質量を保持し、準備計算で質点質量を自動設定しません。
-階の動的質量と立体架構の質量配置はそれぞれ確認してください。同じ物理質量を代表節点と柱頭の両方に入力すると、立体架構では両方が加算されます。
+代表節点の質量は、各剛床の準備計算で毎回置き換えます。例えば自重・地震用積載から求まる物理質量が 4 t で、別途 4 t 相当の鉛直荷重を地震用重量に加えた場合、合計は 8 t です。
+構造節点へ直接入力した節点質量は、その位置で立体架構の質量行列に別途加算します。階の自動集計には含めません。自重や積載荷重で計上済みの同じ物理量を節点質量として重ねて入力しないでください。
 
 | 成分 | 物理質量相当重量 \\(W_{\mathrm{mass}}\\) | 要素負担 \\(W_{\mathrm{frame}}\\) | 補正質点に残す量 |
 |---|---|---|---|
@@ -119,7 +119,7 @@ R_b=W_{\mathrm{mass},b}-W_{\mathrm{frame},b}
  =M_{\mathrm{lumped}}
 \\]
 
-これは生成が成功した同じ対象集合の公称並進質量の等式です。利用者が保持した代表節点質量、別途の節点質量、剛床に含まれない節点、支持拘束による自由度除去を含む解析行列や、回転慣性・局所分布の一致まで保証する式ではありません。
+これは生成が成功した同じ対象集合の公称並進質量の等式です。別途の節点質量、剛床に含まれない節点、支持拘束による自由度除去を含む解析行列や、回転慣性・局所分布の一致まで保証する式ではありません。
 
 ### 自重を置換した直後の負値
 
@@ -174,7 +174,7 @@ R_b=W_{\mathrm{mass},b}-W_{\mathrm{frame},b}
 
 ### 代表節点への集計
 
-代表節点の並進質量（水平 2 方向）と剛床面内の回転慣性を求めます。\\(r_i\\) は慣性力重心からの平面距離です。
+代表節点の並進質量（水平 2 方向）と剛床面内の回転慣性を求めます。\\(r_i\\) は地震用重量の重心に置いた代表節点からの平面距離です。
 
 \\[
  m_{\mathrm{rep}}=\frac{\sum_i R_i+\sum_b R_b}{g}
@@ -186,6 +186,8 @@ R_b=W_{\mathrm{mass},b}-W_{\mathrm{frame},b}
 
 ここで各和はその代表節点に配分する節点・壁階帯を対象とし、\\(J_{\mathrm{wall,rep}}\\) は壁階帯の補正分の重心まわり慣性と代表点までの移動分です。
 
+地震用重量の重心と、代表節点に集約する質量の重心が異なると、水平並進と面内回転が連成します。代表節点から見た各質量の相対座標にその質量を掛け、X 並進と Z 軸回転の項には Y の積の合計に負号を付け、Y 並進と Z 軸回転の項には X の積の合計を使います。単位は t·mm です。質量行列の対称な位置にも同じ値を置きます。
+
 **質点系（串団子）用の動的質量**：上記の剛床マスター質量はフレーム（質量行列）用で、補正質点方式では要素負担を控除した残量です。
 質点系へは、層の物理質量相当重量 [N]・質量重心の平面座標 [mm]・重心まわりの回転慣性 [t·mm²] を渡します。
 
@@ -193,6 +195,6 @@ R_b=W_{\mathrm{mass},b}-W_{\mathrm{frame},b}
 
 <div class="impl-ref">
 
-**実装参照**　質量の配分は `crates/sepika-load/src/story_gen/generate.rs`、`crates/sepika-load/src/story_gen/self_weight_calc.rs`、`crates/sepika-core/src/model/wall_weight.rs`。自重算定長・支持面は `crates/sepika-core/src/face_distance.rs`、`crates/sepika-core/src/section_shape/face_geometry.rs`。
+**実装参照**　質量の配分は `crates/sepika-load/src/story_gen/generate.rs`、`crates/sepika-load/src/story_gen/self_weight_calc.rs`、`crates/sepika-core/src/model/wall_weight.rs`。質量行列は `crates/sepika-solver/src/common/assemble.rs`。自重算定長・支持面は `crates/sepika-core/src/face_distance.rs`、`crates/sepika-core/src/section_shape/face_geometry.rs`。
 
 </div>
