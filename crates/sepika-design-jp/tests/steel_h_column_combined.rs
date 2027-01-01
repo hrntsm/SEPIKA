@@ -1368,7 +1368,7 @@ fn issue_1943_unconfirmed_section_properties_cannot_establish_compression_or_sle
         (
             Section {
                 area: section.area / 4.0,
-                ..section.clone()
+                ..section
             },
             "全断面積",
         ),
@@ -1707,35 +1707,33 @@ fn tension_and_strong_bending_keep_lateral_support_limits() {
 #[test]
 fn strong_bending_with_weak_shear_requires_known_flange_dimensions() {
     let model = issue_model();
-    let rolled = &model.sections[0];
-    let mut from_name = rolled.clone();
-    from_name.shape = None;
-    from_name.property_basis.j = PropertyBasis::Supplied;
-    for section in [&from_name] {
-        for term in [LoadTerm::Long, LoadTerm::Short] {
-            for (n, condition) in [
-                (77_000.0, "引張軸力が同時に作用"),
-                (-77_000.0, "圧縮軸力または軸力なしのH形鋼柱"),
-                (-0.0, "圧縮軸力または軸力なしのH形鋼柱"),
+    let mut section = model.sections[0].clone();
+    section.shape = None;
+    section.property_basis.j = PropertyBasis::Supplied;
+    let base = issue_forces();
+    for term in [LoadTerm::Long, LoadTerm::Short] {
+        for (n, condition) in [
+            (77_000.0, "引張軸力が同時に作用"),
+            (-77_000.0, "圧縮軸力または軸力なしのH形鋼柱"),
+            (-0.0, "圧縮軸力または軸力なしのH形鋼柱"),
+        ] {
+            for (qy, qz, my, mz) in [
+                (0.0, 365_000.0, 0.0, 50e6),
+                (200_000.0, -365_000.0, 3e6, -50e6),
+                (0.0, f64::MIN_POSITIVE, 0.0, 50e6),
             ] {
-                for (qy, qz, my, mz) in [
-                    (0.0, 365_000.0, 0.0, 50e6),
-                    (200_000.0, -365_000.0, 3e6, -50e6),
-                    (0.0, f64::MIN_POSITIVE, 0.0, 50e6),
-                ] {
-                    let forces = with_forces(
-                        &issue_forces(),
-                        issue_forces().position(),
-                        [(0, n), (1, qy), (2, qz), (4, my), (5, mz)],
-                    );
-                    let outcome = check(&model, section, &forces, term, MemberKind::Column);
-                    assert!(
-                        matches!(&outcome, CheckOutcome::Skipped { reason }
-                            if reason.contains(condition)
-                                && reason.contains(UNAVAILABLE)),
-                        "{outcome:?}"
-                    );
-                }
+                let forces = with_forces(
+                    &base,
+                    base.position(),
+                    [(0, n), (1, qy), (2, qz), (4, my), (5, mz)],
+                );
+                let outcome = check(&model, &section, &forces, term, MemberKind::Column);
+                assert!(
+                    matches!(&outcome, CheckOutcome::Skipped { reason }
+                        if reason.contains(condition)
+                            && reason.contains(UNAVAILABLE)),
+                    "{outcome:?}"
+                );
             }
         }
     }

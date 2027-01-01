@@ -353,25 +353,10 @@ fn plastic_bracing_ratio(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::ids::SectionId;
     use sepika_core::model::{MemberLoad, MemberLoadKind};
     use sepika_element::frame::beam::MemberForces;
     use sepika_element::frame::member_load::verified_frame_strong_section_response;
     use sepika_element::transform::LocalFrame;
-
-    fn h_section(shape: SectionShape, fy_mpa: f64) -> Section {
-        let props = shape.to_section(SectionId(0), "H形試験断面".into());
-        Section {
-            yield_surface: SteelYieldSurface::new(&shape, fy_mpa).unwrap(),
-            shape,
-            fy_mpa,
-            e_mpa: 205_000.0,
-            g_mpa: 205_000.0 / 2.6,
-            iy_mm4: props.iy,
-            iz_mm4: props.iz,
-            j_mm4: props.j,
-        }
-    }
 
     #[test]
     fn chapter_4_example_reproduces_the_published_width_thickness_ratio() {
@@ -435,17 +420,7 @@ mod tests {
             flange_thick: 16.0,
             root_r: Some(0.0),
         };
-        let props = shape.to_section(SectionId(0), "H-500×200×10×16".into());
-        let section = Section {
-            yield_surface: SteelYieldSurface::new(&shape, 325.0).unwrap(),
-            shape,
-            fy_mpa: 325.0,
-            e_mpa: 205_000.0,
-            g_mpa: 205_000.0 / 2.6,
-            iy_mm4: props.iy,
-            iz_mm4: props.iz,
-            j_mm4: props.j,
-        };
+        let section = Section::for_test(shape, 325.0);
         let frame =
             LocalFrame::from_nodes([0.0; 3], [length_mm, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
         let load = MemberLoad::manual(
@@ -549,17 +524,7 @@ mod tests {
             flange_thick: 9.0,
             root_r: Some(13.0),
         };
-        let props = shape.to_section(SectionId(0), "H-300×150×6.5×9".into());
-        let section = Section {
-            yield_surface: SteelYieldSurface::new(&shape, 235.0).unwrap(),
-            shape,
-            fy_mpa: 235.0,
-            e_mpa: 205_000.0,
-            g_mpa: 205_000.0 / 2.6,
-            iy_mm4: props.iy,
-            iz_mm4: props.iz,
-            j_mm4: props.j,
-        };
+        let section = Section::for_test(shape, 235.0);
         let frame =
             LocalFrame::from_nodes([0.0; 3], [length_mm, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
         let [_, mp_nmm, _] = section.yield_surface.capacities();
@@ -602,7 +567,7 @@ mod tests {
     fn lateral_check_uses_shear_inside_the_bracing_end_with_a_point_load() {
         let length_mm = 6000.0;
         let id = ElemId(0);
-        let section = h_section(
+        let section = Section::for_test(
             SectionShape::SteelH {
                 height: 500.0,
                 width: 200.0,
@@ -658,7 +623,7 @@ mod tests {
     #[test]
     fn below_plastic_buckling_capacity_does_not_block_another_intervals_hinge_early() {
         let length_mm = 4000.0;
-        let section = h_section(
+        let section = Section::for_test(
             SectionShape::SteelH {
                 height: 300.0,
                 width: 150.0,

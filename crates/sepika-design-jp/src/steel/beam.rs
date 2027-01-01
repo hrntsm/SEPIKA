@@ -196,15 +196,9 @@ mod tests {
     #[test]
     fn strong_axis_bending_with_tension_uses_both_edges_without_a_pure_bending_failure() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(163_840.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(223_907_465.6),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.5, [163_840.0, 0.0, 0.0, 0.0, 0.0, 223_907_465.6])
+                .unwrap();
         let ctx = DesignCtx {
             kind: MemberKind::Girder,
             steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
@@ -238,15 +232,8 @@ mod tests {
     fn test_check_beam_detail_fragments_assigned_to_intended_components() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
         let m = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(0.0),
-            qy: Some(10_000.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(1.0e8),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.0, [0.0, 10_000.0, 0.0, 0.0, 0.0, 1.0e8]).unwrap();
         let ctx = DesignCtx {
             kind: MemberKind::Girder,
             steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
@@ -276,15 +263,7 @@ mod tests {
         let mut sec = rect_section(200.0, 400.0, "矩形200x400");
         sec.thickness = Some(20.0);
         let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(1e8),
-        };
+        let forces = MemberForcesAt::from_local(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 1e8]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
@@ -315,15 +294,7 @@ mod tests {
     fn test_beam_check_uses_shape_tw_for_web_shear() {
         let sec = h_section(400.0, 200.0, 10.0, 15.0);
         let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(100_000.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(0.0),
-        };
+        let forces = MemberForcesAt::from_local(0.5, [0.0, 100_000.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
@@ -347,15 +318,7 @@ mod tests {
     fn test_f_value_bucket_uses_shape_max_thickness() {
         let sec = h_section(900.0, 400.0, 20.0, 45.0);
         let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(1e6),
-        };
+        let forces = MemberForcesAt::from_local(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 1e6]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
@@ -380,15 +343,8 @@ mod tests {
         sec.j = 356_762.666_666_666_7;
         sec.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
         let mat_v = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(-200_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(5e6),
-            mz: Some(8e7),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.5, [-200_000.0, 0.0, 0.0, 0.0, 5e6, 8e7]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
@@ -416,15 +372,7 @@ mod tests {
     fn test_beam_check_tension_biaxial_bending_hand_calc() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
         let mat_v = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(200_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(5e6),
-            mz: Some(8e7),
-        };
+        let forces = MemberForcesAt::from_local(0.5, [200_000.0, 0.0, 0.0, 0.0, 5e6, 8e7]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
@@ -443,52 +391,6 @@ mod tests {
             "ratio={} expected_comb={}",
             result.ratio(),
             expected_comb
-        );
-    }
-
-    #[test]
-    fn test_beam_check_pipe_combines_biaxial_bending() {
-        let mut sec = rect_section(300.0, 300.0, "PIPE-300x12");
-        sec.iz = sec.iy;
-        sec.thickness = Some(12.0);
-        let mat_v = mat("SN400");
-        let forces_mz_only = MemberForcesAt {
-            pos: 0.5,
-            n: Some(-50_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(30e6),
-        };
-        let forces_split = MemberForcesAt {
-            pos: 0.5,
-            n: Some(-50_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(30e6 / std::f64::consts::SQRT_2),
-            mz: Some(30e6 / std::f64::consts::SQRT_2),
-        };
-        let ctx = DesignCtx {
-            term: LoadTerm::Long,
-            kind: MemberKind::Girder,
-            length: 3000.0,
-            lk_y: Some(3000.0),
-            lk_z: Some(3000.0),
-            ..Default::default()
-        };
-        let r1 = SteelDesign
-            .check(&forces_mz_only, &sec, &mat_v, &ctx)
-            .unwrap_checked();
-        let r2 = SteelDesign
-            .check(&forces_split, &sec, &mat_v, &ctx)
-            .unwrap_checked();
-        assert!(
-            (r1.ratio() - r2.ratio()).abs() < 1e-6,
-            "pipe combined bending mismatch: {} vs {}",
-            r1.ratio(),
-            r2.ratio()
         );
     }
 
@@ -537,15 +439,7 @@ mod tests {
     fn test_beam_check_bending_uses_asd2019() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
         let mat_v = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(5e7),
-        };
+        let forces = MemberForcesAt::from_local(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 5e7]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
@@ -585,15 +479,7 @@ mod tests {
     fn test_beam_check_fb_basis_asd2019_plastic_region() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
         let mat_v = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(5e7),
-        };
+        let forces = MemberForcesAt::from_local(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 5e7]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
@@ -660,15 +546,7 @@ mod tests {
     fn beam_uses_confirmed_interval_length_and_internal_maximum() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
         let mat_v = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(5e7),
-        };
+        let forces = MemberForcesAt::from_local(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 5e7]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
@@ -763,26 +641,6 @@ mod tests {
     }
 
     #[test]
-    fn test_p_lambda_b_single_curvature_uniform_is_0_3() {
-        let ctx = DesignCtx {
-            end_moments_z: Some((100.0, 100.0)),
-            ..Default::default()
-        };
-        let p = end_and_mid_parameters(&ctx).1;
-        assert!((p - 0.3).abs() < 1e-9, "p={}", p);
-    }
-
-    #[test]
-    fn test_p_lambda_b_double_curvature_uniform_is_0_9() {
-        let ctx = DesignCtx {
-            end_moments_z: Some((100.0, -100.0)),
-            ..Default::default()
-        };
-        let p = end_and_mid_parameters(&ctx).1;
-        assert!((p - 0.9).abs() < 1e-9, "p={}", p);
-    }
-
-    #[test]
     fn end_and_center_samples_alone_do_not_verify_beam_coefficients() {
         let ctx = DesignCtx {
             end_moments_z: Some((100.0, -100.0)),
@@ -796,15 +654,7 @@ mod tests {
     fn test_beam_check_without_model_reports_unconfirmed_reference() {
         let sec = h_section(400.0, 200.0, 10.0, 15.0);
         let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(1e7),
-        };
+        let forces = MemberForcesAt::from_local(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 1e7]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,

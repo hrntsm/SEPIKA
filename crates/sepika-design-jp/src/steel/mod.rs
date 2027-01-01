@@ -2184,15 +2184,7 @@ mod sm520_tests {
     use crate::LoadTerm;
     use test_support::{h_section, mat, rect_section};
     fn forces() -> MemberForcesAt {
-        MemberForcesAt {
-            pos: 0.5,
-            n: Some(2_200_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(0.0),
-        }
+        MemberForcesAt::from_local(0.5, [2_200_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap()
     }
     #[test]
     fn sm520_out_of_range_is_skipped_for_every_steel_member_and_explicit_fy() {

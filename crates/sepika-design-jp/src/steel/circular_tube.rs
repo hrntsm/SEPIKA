@@ -301,6 +301,44 @@ fn skipped(reason: impl Into<String>) -> CheckOutcome {
 mod tests {
     use super::*;
     use crate::steel::test_support::{mat, rect_section};
+    use crate::steel::SteelDesign;
+    use crate::{DesignCheck, DesignCtx, MemberKind};
+
+    #[test]
+    fn 名称から判別した鋼管の梁と柱で合成曲げが同じなら検定比が一致する() {
+        let mut section = rect_section(300.0, 300.0, "PIPE-300x12");
+        section.thickness = Some(12.0);
+        let material = mat("SN400");
+        let diagonal_nmm = 30e6 / std::f64::consts::SQRT_2;
+        for (kind, pos, axial_n) in [
+            (MemberKind::Girder, 0.5, -50_000.0),
+            (MemberKind::Column, 0.0, -100_000.0),
+        ] {
+            let ctx = DesignCtx {
+                term: LoadTerm::Long,
+                kind,
+                length: 3000.0,
+                lk_y: Some(3000.0),
+                lk_z: Some(3000.0),
+                ..Default::default()
+            };
+            let ratio = |my_nmm, mz_nmm| {
+                let forces =
+                    MemberForcesAt::from_local(pos, [axial_n, 0.0, 0.0, 0.0, my_nmm, mz_nmm])
+                        .unwrap();
+                SteelDesign
+                    .check(&forces, &section, &material, &ctx)
+                    .unwrap_checked()
+                    .ratio()
+            };
+            let single = ratio(0.0, 30e6);
+            let biaxial = ratio(diagonal_nmm, diagonal_nmm);
+            assert!(
+                (single - biaxial).abs() < 1e-6,
+                "{kind:?} 単軸={single}、二軸={biaxial}"
+            );
+        }
+    }
 
     fn pipe(thick: f64) -> Section {
         let mut sec = rect_section(500.0, 500.0, "PIPE");
