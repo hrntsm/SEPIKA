@@ -34,8 +34,8 @@ pub trait EditCommand: Send {
     fn apply_in_transaction(&self, _before: &Model, candidate: &mut Model) -> Box<dyn EditCommand> {
         self.apply(candidate)
     }
-    /// 何も変更しないコマンド（適用失敗時の安全なフォールバック `Noop` 等）か。
-    /// [`UndoStack::run`] は逆コマンドがこれに該当する場合、undo 履歴へ積まない。
+    /// モデルを変更しないコマンドか。既定は `false`。
+    /// [`UndoStack::run`] は逆コマンドがこれに該当する場合、取り消し履歴に追加しない。
     fn is_noop(&self) -> bool {
         false
     }

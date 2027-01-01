@@ -1465,8 +1465,8 @@ impl Model {
         (floors, walls)
     }
 
-    /// 未設定の割当領域があれば、件数と対象 ID を床板・壁版別に列挙した注意文を返す。
-    /// 未設定が無ければ `None`。計算は許可しつつ、荷重・剛性の過小評価に気づかせる。
+    /// 未設定の割当領域の件数と ID を床板・壁版別に示す注意文を返す。
+    /// 「版なし」は数に含めず、どちらにも未設定がなければ `None`。
     pub fn unset_plate_assignment_warning(&self) -> Option<String> {
         let (floors, walls) = self.unset_plate_assignment_regions();
         if floors.is_empty() && walls.is_empty() {

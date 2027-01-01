@@ -811,7 +811,7 @@ fn static_column_tension_edge_failure(
     })
 }
 
-/// 分母が極小の場合に安全側デフォルトへ逃がすヘルパー。
+/// 分母の絶対値が `1e-9` を超えるときは元の値を返し、それ以外は正の `1e-9` を返す。
 fn safe_denom(x: f64) -> f64 {
     if x.abs() > 1e-9 {
         x

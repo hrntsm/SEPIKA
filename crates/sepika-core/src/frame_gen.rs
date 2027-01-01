@@ -8,18 +8,9 @@
 //! - [`FrameSpec`] / [`generate_frame`] — スパンと階高の入力から、節点・柱・大梁・
 //!   柱脚支点・通り芯・階を一括生成する（架構作成ウィザード）。
 //!
-//! 生成した**部材**の断面と材料は未割当のままとする。断面は利用者が決めるものであり、
-//! もっともらしい既定断面を割り当てると、入力し忘れたまま解析が通ってしまう。
-//! 解析前チェックが「断面が未割当の部材があります」で止めるため、割り当て漏れは
-//! 必ず名指しされる。断面形状が決まらないかぎり材料だけあっても解析は通らないため、
-//! 材料も与えない。
-//!
-//! **床だけは断面と材料を作る。** 床は解析対象の部材ではなく、解析上は荷重
-//! （自重・積載）としてのみ効く二次部材である。板厚さえ決めれば断面が確定し、
-//! 材料は自重を決める入力にすぎないので、部材に既定を与えることの危険とは別問題になる。
-//! 板厚と自重は断面からしか解決できず（[`crate::model::Model::slab_plate_thickness`]）、
-//! 断面や材料が無い床は解析前チェックが止めてしまうため、`S15` の断面 1 枚と
-//! [`FrameSpec::slab_concrete`] のコンクリート 1 つを作り、全階の床へ割り当てる。
+//! [`generate_frame`] が作る柱・基礎梁・大梁の断面は未割当。
+//! 床板を作る場合は [`FrameSpec::slab_thickness`] と [`FrameSpec::slab_concrete`] から
+//! 共通の床断面 [`SLAB_SECTION_NAME`] とその主材料を 1 つずつ作る。
 
 use crate::dof::{Dof, Dof6Mask};
 use crate::geom::default_local_ref_vector;
@@ -168,11 +159,8 @@ fn dedup_lines(lines: &mut Vec<GridLine>) {
     lines.dedup_by(|b, a| (b.coord - a.coord).abs() <= GRID_TOL_MM);
 }
 
-/// 柱脚（最下レベルの節点）の支持条件。
-///
-/// 既定はピン。基礎梁は部材として生成されるため、それによる柱脚の回転拘束は
-/// 解析が直接評価する。支点に重ねて固定を与えると、基礎そのものの回転拘束を
-/// 無条件に見込むことになり、出発点のモデルとしては危険側に出やすい。
+/// 最下レベルの節点に与える柱脚の支持条件。既定はピン（並進のみ拘束）。
+/// 基礎梁はどちらの指定でも生成する。固定を選ぶと支点で回転 3 自由度も拘束する。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BaseSupport {
     /// 固定（6 自由度すべて拘束）。
@@ -212,9 +200,8 @@ pub struct FrameSpec {
     pub story_heights: Vec<f64>,
     /// 各階の ΔSL `[mm]`。要素数は階高数 + 1、未入力を補完しない。
     pub sl_offsets_mm: Vec<Option<f64>>,
-    /// 階（床）の名前。**要素数は `story_heights` より 1 つ多く**、先頭が基部の
-    /// 床の名前である（階は床であり、床レベルは層より 1 つ多いため）。
-    /// 空文字の要素は [`default_story_name`] で補う。
+    /// 各階の名前。先頭は基部で、`story_heights` の要素数に 1 を加えた階数まで順に使う。
+    /// 不足分と前後の空白を除いて空になる名前は [`default_story_name`] で補う。
     pub story_names: Vec<String>,
     /// X 方向グループの名前（通り名の接頭辞）。
     pub x_group_name: String,
@@ -222,9 +209,9 @@ pub struct FrameSpec {
     pub y_group_name: String,
     /// 柱脚の支持条件。
     pub base_support: BaseSupport,
-    /// 大梁を生成するか。
+    /// 基部より上の階に大梁を生成するか。基礎梁は常に生成する。
     pub with_girders: bool,
-    /// 床を生成するか。各階の各格子区画（隣り合う通りで囲まれた矩形）に 1 枚ずつ。
+    /// 梁で四辺を囲んだ格子区画ごとに床板を作るか。`with_girders` が偽なら基部だけが対象。
     pub with_slabs: bool,
     /// 床の室用途（積載荷重プリセット）。
     pub slab_usage: Option<SlabUsage>,
@@ -433,13 +420,13 @@ pub struct FrameGenResult {
     pub elements: Vec<ElementData>,
     pub axes: Vec<AxisGroup>,
     pub stories: Vec<Story>,
-    /// 床の断面（`with_slabs` のときだけ 1 枚）。
+    /// 床断面。床板を生成する場合に 1 件。
     pub sections: Vec<Section>,
-    /// 床のコンクリート（`with_slabs` のときだけ 1 つ。断面が参照する）。
+    /// 床断面が参照するコンクリート材料。床板を生成する場合に 1 件。
     pub materials: Vec<Material>,
-    /// 床領域（大梁の 1 スパン区画。格子状の 1 マスにつき 1 つずつ）。
+    /// 床領域。床板を生成した格子区画につき 1 件。
     pub floor_regions: Vec<FloorRegion>,
-    /// 床板割当領域（格子の 1 マスにつき 1 つ。対応する床板を割当済み）。
+    /// 床板割当領域。床領域ごとに対応する床板を割り当てる。
     pub floor_assignment_regions: FloorPlateAssignmentRegions,
     /// 床板（`with_slabs` のときだけ、床領域 1 つにつき 1 枚）。
     pub slabs: Vec<Slab>,
@@ -452,9 +439,7 @@ pub struct FrameGenResult {
 /// 1. **節点**は全格子点（X 通り × Y 通り × レベル）に置く。ID は
 ///    X → Y → レベルの順の連番で、`ID ＝ 配列添字`の不変条件を満たす。
 /// 2. **柱**は各格子点で上下に隣り合うレベルを結ぶ。基部から最上階まで通す。
-/// 3. **基礎梁**は基部レベルで、隣り合う通りの間に架ける。日本の建築構造では
-///    基礎梁は必ず設けるため、オプションを設けず常に生成する（`with_girders` に
-///    依存しない）。
+/// 3. **基礎梁**は `with_girders` の指定にかかわらず、基部で隣り合う通りの間に架ける。
 /// 4. **大梁**は基部より上の各レベルで、隣り合う通りの間に架ける
 ///    （`with_girders` が false なら作らない）。
 /// 5. **柱脚支点**は最下レベルの節点へ [`FrameSpec::base_support`] の拘束を与える。
@@ -465,13 +450,11 @@ pub struct FrameGenResult {
 /// 7. **階**は FL と ΔSL を保持し、代表節点を SL に配置する。最下段支持節点も最下階 SL。
 ///    階名は入力を優先し、空なら [`default_story_name`] で補う。所属節点・剛床・
 ///    地震用重量は準備計算が算定する派生値のため、ここでは空のままとする。
-/// 8. **床**は全レベルで、隣り合う通りに囲まれた格子床領域へ 1 枚ずつ作る
-///    （`with_slabs` が false、または片方向の通りが 1 本のときは作らない）。
-///    板厚 [`FrameSpec::slab_thickness`] の断面 [`SLAB_SECTION_NAME`] を 1 枚だけ
-///    作り、全階の床で共有する。断面には [`FrameSpec::slab_concrete`] の
-///    コンクリートを 1 つ作って割り当てる。
+/// 8. **床**は `with_slabs` が真で、X・Y ともに通りが 2 本以上あるときに作る。
+///    梁で四辺を囲んだ区画ごとに 1 枚とし、`with_girders` が偽のときは基部のみに作る。
+///    床断面 [`SLAB_SECTION_NAME`] とその主材料は全ての床板で共有する。
 ///
-/// 部材（柱・大梁）の断面・材料は割り当てない（モジュールドキュメント参照）。
+/// 柱・基礎梁・大梁には断面を割り当てない。
 /// 入力が不正な場合（[`FrameSpec::validate`]）はその説明を `Err` で返す。
 pub fn generate_frame(spec: &FrameSpec) -> Result<FrameGenResult, String> {
     if let Some(msg) = spec.validate() {

@@ -30,7 +30,8 @@ pub fn standard_material(p: &MaterialPreset, id: MaterialId) -> Material {
     }
 }
 
-/// 床板を配置せず、見本断面とその材料を登録した新規物件を作る。
+/// 床板を配置せず、見本断面と材料を登録した新規物件を作る。生成した柱には `C1`、梁には `G1` を割り当てる。
+/// `Columns` は基礎梁を残す。`Grid` は節点と支点を残し、`Empty` は節点と支点も生成結果から除く。
 pub fn new_frame(mut spec: FrameSpec, initial: InitialFrame) -> Result<Model, String> {
     spec.with_slabs = false;
     spec.with_girders = matches!(initial, InitialFrame::Frame);

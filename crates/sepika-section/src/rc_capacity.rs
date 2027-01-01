@@ -280,21 +280,9 @@ pub fn rc_column_mu_simple(inp: &RcCapacityInput, ag: f64, n_axial: f64) -> f64 
     mu.max(0.0)
 }
 
-/// せん断終局耐力 Qsu \[N\]（荒川mean式系の略算式、要・原典照合）。
-///
-/// ```text
-/// Qsu = { 0.068・pt^0.23・(Fc+18) / (M/(Q・d_e)+0.12) + 0.85・√(pw・σwy) + 0.1・σ0 }・b・j
-/// ```
-/// - `pt = 100・at/(b・d_e)` \[%\]（引張鉄筋比）
-/// - `j = 7・d_e/8`
-/// - せん断スパン比 `M/(Q・d_e) = h0/(2・d_e)` は反曲点中央（等曲げ勾配）の仮定から
-///   導く略算のため、式の適用範囲である 1.0〜3.0 にクランプする。
-/// - `pw` は式の適用範囲の上限 0.012 でクランプする（下限は 0）。
-/// - 軸方向圧縮応力度 σ0 は 0〜0.4Fc にクランプする。
-///   引張は 0 として Qsu を低減しない。引張域の適用・安全性は未確認。
-///
-/// 全係数は要・原典照合。
-/// 不正入力（b, d_eff, at, Fc, clear_span のいずれかが 0 以下）は 0.0 を返す。
+/// 荒川 mean 式による略算せん断終局耐力 `[N]`。`b`、`d_eff`、`at`、`fc`、`clear_span` のいずれかが 0 以下なら 0。
+/// 内法長を有効せいの 2 倍で割った値をせん断スパン比として [`rc_qsu_arakawa_mean`] に渡す。
+/// 引張軸応力度は 0 として扱う。引張域での実験的な適用性は未確認。
 pub fn rc_qsu_simple(inp: &RcCapacityInput) -> f64 {
     if inp.b <= 0.0 || inp.d_eff <= 0.0 || inp.at <= 0.0 || inp.fc <= 0.0 || inp.clear_span <= 0.0 {
         return 0.0;
@@ -302,8 +290,8 @@ pub fn rc_qsu_simple(inp: &RcCapacityInput) -> f64 {
     rc_qsu_arakawa_mean(inp, inp.clear_span / (2.0 * inp.d_eff))
 }
 
-/// 終局せん断耐力 `[N]`。正の幾何・配筋と強度および非負のせん断スパン比を要する。
-/// スパン比、せん断補強筋比、圧縮応力度の上限を適用する。
+/// 荒川 mean 式のせん断終局耐力 `[N]`。正の断面寸法・引張鉄筋断面積・材料強度と非負のせん断スパン比を用いる。
+/// せん断スパン比は 1〜3、せん断補強筋比は 0〜0.012、圧縮正の軸応力度は 0〜`0.4·Fc` に制限する。
 pub fn rc_qsu_arakawa_mean(inp: &RcCapacityInput, shear_span_ratio: f64) -> f64 {
     let [concrete_n, other_n] = arakawa_mean_coefficients(inp, inp.sigma_0.max(0.0));
     arakawa_strength_n(concrete_n, other_n, shear_span_ratio)

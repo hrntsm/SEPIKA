@@ -104,19 +104,9 @@ pub struct RcWallShearInput {
     pub opening: Option<(f64, f64, f64, f64)>,
 }
 
-/// 耐震壁の**耐力**用開口低減率 r2（無次元）。
-///
-/// ```text
-/// r2 = 1 − max(r0, l0/lw, h0/h),   r0 = √(h0·l0/(h·lw))
-/// ```
-///
-/// 平19国交告第594号第1 の「耐力壁のせん断耐力の低減率」。一次設計（許容応力度）
-/// の開口低減にも同一式を用いる（参照実装マニュアルの係数 1.1 は採らない）。
-/// **剛性**の低減率 `r1 = 1 − 1.25·r0`
-/// （`sepika_element::factory::wall_opening_reduction`）とは**別式**であり、
-/// 取り違えてはならない（耐力側に r1 を使うと開口の影響を過小評価する＝危険側）。
-///
-/// 無開口（`opening == None`）は 1.0。極端な開口では 0 にクランプする。
+/// 耐力用の開口低減率 `r2 = 1 − max(r0, l0/lw, h0/h)` を 0〜1 に制限して返す。
+/// 開口幅・高さ、上下梁中心間高さ、付帯柱中心間距離の順に `(l0, h0, h, lw)` `[mm]` を指定する。
+/// 無開口（`None`）または `h`・`lw` のいずれかが 0 以下なら 1。剛性用は [`wall_opening_reduction_stiffness`]。
 pub fn wall_opening_reduction_strength(opening: Option<(f64, f64, f64, f64)>) -> f64 {
     match opening {
         Some((l0, h0, h, lw)) if h > 0.0 && lw > 0.0 => {
@@ -128,11 +118,8 @@ pub fn wall_opening_reduction_strength(opening: Option<(f64, f64, f64, f64)>) ->
     }
 }
 
-/// 耐震壁の**剛性**用開口低減率 r1 = 1 − 1.25·r0（平19国交告第594号第1）。
-///
-/// **耐力**用の r2 = 1−max(r0, l0/lw, h0/h)（[`wall_opening_reduction_strength`]）
-/// とは別式。剛性側に r2 を、耐力側に r1 を使う取り違えをしないこと。
-/// 負になる場合は 0 にクランプする。
+/// 開口周比 `r0` から剛性用の開口低減率 `r1 = max(0, 1 − 1.25·max(0, r0))` を返す。
+/// 耐力用は [`wall_opening_reduction_strength`]。
 pub fn wall_opening_reduction_stiffness(r0: f64) -> f64 {
     (1.0 - 1.25 * r0.max(0.0)).max(0.0)
 }

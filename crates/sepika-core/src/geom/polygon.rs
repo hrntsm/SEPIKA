@@ -11,11 +11,8 @@
 //! 多角形の面積には**投影面積と真の面積**があり、用途で使い分ける。
 //!
 //! - [`signed_area`]・[`area`] — 2 次元多角形のシューレース公式。
-//! - [`area_xy`] — 3 次元の頂点を全体 XY 平面へ投影した面積。床は水平面内にあるため、
-//!   床の荷重分配はこちらを使う（分配が見る面積と一致させる）。
-//! - [`area_3d`] — 3 次元の頂点が張る平面上での真の面積（Newell の公式）。
-//!   傾いた壁の自重はこちらを使う。投影面積は傾きのぶんだけ小さく出るため、
-//!   自重に投影面積を用いると重量を過小評価する**危険側**になる。
+//! - [`area_xy`] — 全体 XY 平面への投影面積。床の荷重分配で用いる。
+//! - [`area_3d`] — 3 次元の頂点が張る平面上の面積（Newell の公式）。傾いた壁の自重に用いる。
 
 mod simple;
 
@@ -288,11 +285,8 @@ pub fn contains_including_boundary(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
     on_boundary(poly, p) || ray_crossing(poly, p)
 }
 
-/// 点 `p` が多角形の内部、または辺から `tol` `[mm]` 以内にあるか。
-///
-/// [`contains_including_boundary`] の辺上許容差を呼び出し側が指定する版。既定の
-/// [`BOUNDARY_TOL_MM`] より広い帯を境界として扱いたい用途（支持端が親領域の境界上に
-/// あるかの判定など）に使う。`tol` が 0 以下のときは辺上を含めない。
+/// レイキャストで内部と判定した点に加え、`tol > 0` なら辺から `tol` `[mm]` 以内の点を含める。
+/// `tol` が 0 以下なら [`contains_by_ray_crossing`] と同じ判定となる。頂点が 3 個未満なら偽。
 pub fn contains_within_tol(poly: &[[f64; 2]], p: [f64; 2], tol: f64) -> bool {
     if poly.len() < 3 {
         return false;
@@ -305,16 +299,9 @@ pub fn contains_within_tol(poly: &[[f64; 2]], p: [f64; 2], tol: f64) -> bool {
             .any(|i| point_segment_dist(p, poly[i], poly[(i + 1) % poly.len()]) <= tol)
 }
 
-/// レイキャスト（偶奇則）だけで内包を判定する。**[`BOUNDARY_TOL_MM`] の帯を一切見ない。**
-///
-/// 辺上ちょうどの点の扱いは辺の向きしだいで内側にも外側にもなるため、**点を
-/// どの領域に帰属させるかを決める用途に使ってはならない**（[`contains_excluding_boundary`]
-/// か [`contains_including_boundary`] を使う）。
-///
-/// 本関数は、床の荷重分配が格子のセル中心を「多角形の中か外か」で数え上げる走査
-/// （`sepika_load::floor`）のように、**点に帰属先を与えるのではなく面積を積む**
-/// 用途のためにある。この走査に公差の帯を持ち込むと、辺から 1 mm 以内に中心を持つ
-/// セルが内外どちらの判定でも数から漏れ、荷重面積が落ちる（**危険側**）。
+/// 床荷重の分配でセル中心を数えるときなどに、許容差を設けず偶奇則で内外を判定する。頂点が 3 個未満なら偽。
+/// 辺上の点の判定は辺の向きに依存する。辺上を一律に除く場合は [`contains_excluding_boundary`]、
+/// 含める場合は [`contains_including_boundary`] を使う。
 pub fn contains_by_ray_crossing(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
     if poly.len() < 3 {
         return false;

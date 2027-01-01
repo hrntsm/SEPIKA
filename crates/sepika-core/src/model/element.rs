@@ -408,11 +408,8 @@ impl RigidZone {
         })
     }
 
-    /// 節点間長 `geom_len` から両端の柱フェース距離を差し引いた**内法長** `[mm]`。
-    ///
-    /// 両端とも算定済みのときだけ `Some` を返す。未算定（`None`）のまま
-    /// 節点間長で代用すると、RC 梁の自重・終局耐力が過大になるため、
-    /// 呼び出し側に未算定を気づかせる。負にはならないよう 0 で下限を切る。
+    /// 節点間長 `geom_len` から両端の柱フェース距離を差し引いた内法長 `[mm]`。下限は 0。
+    /// 一方でもフェース距離が未算定なら `None` を返す。
     pub fn clear_span_from(&self, geom_len: f64) -> Option<f64> {
         let (fi, fj) = (self.face_i?, self.face_j?);
         Some((geom_len - fi - fj).max(0.0))

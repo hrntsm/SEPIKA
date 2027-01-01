@@ -365,11 +365,8 @@ impl CheckResult {
     }
 }
 
-/// 1 検定位置・1 検定項目の結果。検定を実施できたか（`Checked`）／入力不足・
-/// 断面形状不一致等で実施できなかったか（`Skipped`）を型で区別する。
-///
-/// `Skipped` は「検定比 0・OK」という偽の安全側結果を排除するために導入した
-/// （表示側は未検定として扱い、検定比図・検定表のいずれでも NG 件数に含めない）。
+/// 1 検定位置・1 検定項目の結果。`Checked` は検定結果を、`Skipped` は未検定の理由を持つ。
+/// `Skipped` に検定比や合否はない。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub enum CheckOutcome {
     Checked(CheckResult),
