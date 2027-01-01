@@ -268,6 +268,21 @@ impl Section {
             j_mm4: section.resolved_j()?,
         })
     }
+
+    #[cfg(test)]
+    fn for_test(shape: SectionShape, fy_mpa: f64) -> Self {
+        let props = shape.to_section(sepika_core::ids::SectionId(0), "検証断面".into());
+        Self {
+            yield_surface: SteelYieldSurface::new(&shape, fy_mpa).unwrap(),
+            shape,
+            fy_mpa,
+            e_mpa: 205_000.0,
+            g_mpa: 205_000.0 / 2.6,
+            iy_mm4: props.iy,
+            iz_mm4: props.iz,
+            j_mm4: props.j,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1260,7 +1275,7 @@ mod tests {
             nodes: smallvec::smallvec![NodeId(3), NodeId(4)],
             local_axis: axis,
             end_cond: [EndCondition::Pinned, EndCondition::Fixed],
-            ..column.clone()
+            ..column
         });
         assert!(lateral(&model).prevents_design_adoption());
         model.elements[3].end_cond[0] = EndCondition::Fixed;

@@ -995,7 +995,7 @@ fn test_weight_override_does_not_change_dynamic_mass() {
     let before = generate_stories(&model, Some(LoadCaseId(0))).unwrap();
     let before_dm: Vec<_> = before.stories.iter().map(|s| s.dynamic_mass).collect();
 
-    model.stories = before.stories.clone();
+    model.stories = before.stories;
     let override_value = 1.0e9;
     model.stories[1].weight_override = Some(override_value);
     let after = generate_stories(&model, Some(LoadCaseId(0))).unwrap();
@@ -3102,7 +3102,7 @@ fn line_weights(model: &Model) -> Vec<f64> {
 }
 
 #[test]
-fn 明示非線形線材は混在接続でもbeamとdl階重量物理質量が一致する() {
+fn 仕上げや壁を含む階重量と動的質量は自重の直接集計と同期済み固定荷重で一致する() {
     use sepika_core::model::{FireproofKind, FrameSectionUse};
     let mut rc = column_finish_model();
     rc.stories[1].column_finish_area_weight = 0.001;
@@ -3133,42 +3133,34 @@ fn 明示非線形線材は混在接続でもbeamとdl階重量物理質量が�
         wall_model(),
     ] {
         let cfg = baseline.load_cfg.clone().unwrap_or_default();
-        let expected_dl = crate::self_weight::self_weight_case_content(&baseline, &cfg).unwrap();
-        assert!(!expected_dl.0.is_empty() || !expected_dl.1.is_empty());
-        let kind = ElementKind::Beam;
-        for mixed in [false, true] {
-            let mut model = baseline.clone();
-            for (i, elem) in model.elements.iter_mut().enumerate() {
-                if elem.kind == ElementKind::Beam && (!mixed || i % 2 == 0) {
-                    elem.kind = kind;
-                }
-            }
-            let dl = crate::self_weight::self_weight_case_content(&model, &cfg).unwrap();
-            assert_eq!(dl, expected_dl, "{kind:?} mixed={mixed}");
-            for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
-                let expected = generate_stories_with_opts(&baseline, &[], true, method).unwrap();
-                let direct = generate_stories_with_opts(&model, &[], true, method).unwrap();
-                assert_eq!(direct.stories, expected.stories);
-                assert_eq!(direct.rep_nodes, expected.rep_nodes);
-                model.load_cases = vec![LoadCase {
-                    origin: Default::default(),
-                    id: LoadCaseId(0),
-                    name: "DL".into(),
-                    kind: LoadCaseKind::Dead,
-                    nodal: dl.0.clone(),
-                    member: dl.1.clone(),
-                }];
-                let synced =
-                    generate_stories_with_synced_self_weight(&model, &[LoadCaseId(0)], method)
-                        .unwrap();
-                for (a, b) in direct.stories.iter().zip(&synced.stories) {
-                    assert!((a.seismic_weight.unwrap() - b.seismic_weight.unwrap()).abs() < 1e-6);
-                    let (a, b) = (a.dynamic_mass.unwrap(), b.dynamic_mass.unwrap());
-                    assert!((a.mass_equiv_weight_n - b.mass_equiv_weight_n).abs() < 1e-6);
-                    assert!((a.inertia_t_mm2 - b.inertia_t_mm2).abs() < 1e-6);
-                    for d in 0..2 {
-                        assert!((a.center_xy_mm[d] - b.center_xy_mm[d]).abs() < 1e-8);
-                    }
+        let (nodal, member) =
+            crate::self_weight::self_weight_case_content(&baseline, &cfg).unwrap();
+        assert!(!nodal.is_empty() || !member.is_empty());
+        let mut model = baseline.clone();
+        model.load_cases = vec![LoadCase {
+            origin: Default::default(),
+            id: LoadCaseId(0),
+            name: "DL".into(),
+            kind: LoadCaseKind::Dead,
+            nodal,
+            member,
+        }];
+        for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
+            let direct = generate_stories_with_opts(&baseline, &[], true, method).unwrap();
+            let unselected = generate_stories_with_opts(&model, &[], true, method).unwrap();
+            assert_eq!(direct.stories, unselected.stories);
+            assert_eq!(direct.rep_nodes, unselected.rep_nodes);
+            let synced =
+                generate_stories_with_synced_self_weight(&model, &[LoadCaseId(0)], method).unwrap();
+            assert!(!direct.stories.is_empty());
+            assert_eq!(direct.stories.len(), synced.stories.len());
+            for (a, b) in direct.stories.iter().zip(&synced.stories) {
+                assert!((a.seismic_weight.unwrap() - b.seismic_weight.unwrap()).abs() < 1e-6);
+                let (a, b) = (a.dynamic_mass.unwrap(), b.dynamic_mass.unwrap());
+                assert!((a.mass_equiv_weight_n - b.mass_equiv_weight_n).abs() < 1e-6);
+                assert!((a.inertia_t_mm2 - b.inertia_t_mm2).abs() < 1e-6);
+                for d in 0..2 {
+                    assert!((a.center_xy_mm[d] - b.center_xy_mm[d]).abs() < 1e-8);
                 }
             }
         }

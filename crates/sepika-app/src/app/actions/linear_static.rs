@@ -1041,7 +1041,7 @@ mod tests {
                 "依存ケース失敗".into(),
             ));
             if partial {
-                batch.cases.push((LoadCaseId(1), success.clone()));
+                batch.cases.push((LoadCaseId(1), success));
                 batch.combos.push((
                     sepika_core::ids::LoadCombinationId(1),
                     vec![(LoadCaseId(1), 1.0)],

@@ -621,11 +621,8 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
 mod tests {
     use super::*;
     use sepika_core::dof::Dof6Mask;
-    use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, StoryId};
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Material, MaterialCategory,
-        Node, Section, Story,
-    };
+    use sepika_core::ids::{NodeId, StoryId};
+    use sepika_core::model::{Node, Story};
 
     #[test]
     fn axial_force_peaks_keep_both_signs_with_concurrent_forces_without_frame_decimation() {
@@ -697,153 +694,26 @@ mod tests {
 
     /// 密度による一貫質量を持つ 2 層（3 節点）の柱列。曲げ回転（Ry）を解放し、一貫質量行列の並進-回転連成を有効にする。
     fn two_story_density_mass_model(density: f64) -> Model {
+        use crate::pushover_column_model::{base_story, frame_member, steel_column_model};
         let free_ux_ry = Dof6Mask(0b101110);
-        Model {
-            nodes: vec![
-                Node {
-                    id: NodeId(0),
-                    coord: [0.0, 0.0, 0.0],
-                    restraint: Dof6Mask::FIXED,
-                    mass: None,
-                    story: None,
-                    support_spring: None,
-                },
-                Node {
-                    id: NodeId(1),
-                    coord: [0.0, 0.0, 3000.0],
-                    restraint: free_ux_ry,
-                    mass: None,
-                    story: Some(StoryId(1)),
-                    support_spring: None,
-                },
-                Node {
-                    id: NodeId(2),
-                    coord: [0.0, 0.0, 6000.0],
-                    restraint: free_ux_ry,
-                    mass: None,
-                    story: Some(StoryId(2)),
-                    support_spring: None,
-                },
-            ],
-            elements: vec![
-                ElementData {
-                    id: ElemId(0),
-                    kind: ElementKind::Beam,
-                    nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-                    section: Some(SectionId(0)),
-                    local_axis: LocalAxis {
-                        ref_vector: [1.0, 0.0, 0.0],
-                    },
-                    end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                    force_regime: ForceRegime::default(),
-                    rigid_zone: Default::default(),
-                    end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                    plastic_zone: None,
-                    spring: None,
-                },
-                ElementData {
-                    id: ElemId(1),
-                    kind: ElementKind::Beam,
-                    nodes: smallvec::smallvec![NodeId(1), NodeId(2)],
-                    section: Some(SectionId(0)),
-                    local_axis: LocalAxis {
-                        ref_vector: [1.0, 0.0, 0.0],
-                    },
-                    end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                    force_regime: ForceRegime::default(),
-                    rigid_zone: Default::default(),
-                    end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                    plastic_zone: None,
-                    spring: None,
-                },
-            ],
-            sections: vec![Section {
-                frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-                id: SectionId(0),
-                name: "col".into(),
-                area: 10000.0,
-                iy: 8.333e6,
-                iz: 8.333e6,
-                j: 1.0e6,
-                depth: 100.0,
-                width: 100.0,
-                as_y: 0.0,
-                as_z: 0.0,
-                floor: None,
-                panel_thickness: None,
-                thickness: None,
-                shape: None,
-                material: Some(MaterialId(0)),
-                rebar_material: None,
-                shear_rebar_material: None,
-                property_basis: Default::default(),
-            }],
-            materials: vec![Material {
-                approved_rebar: Default::default(),
-                strength_factor: None,
-                concrete_class: Default::default(),
-                id: MaterialId(0),
-                name: "steel".into(),
-                category: MaterialCategory::Steel,
-                young: 205000.0,
-                poisson: 0.3,
-                density,
-                shear: None,
-                fc: None,
-                fy: None,
-            }],
-            stories: vec![
-                Story {
-                    wall_weights: Vec::new(),
-                    level_kind: Default::default(),
-                    structure: Default::default(),
-                    id: StoryId(0),
-                    name: "1F".into(),
-                    elevation: Some(0.0),
-                    sl_offset_mm: Some(0.0),
-                    node_ids: vec![NodeId(0)],
-                    seismic_weight: None,
-                    weight_override: None,
-                    dynamic_mass: None,
-                    standard_floor_load: None,
-                    column_finish_area_weight: 0.0,
-                    fireproof: Default::default(),
-                },
-                Story {
-                    wall_weights: Vec::new(),
-                    level_kind: Default::default(),
-                    structure: Default::default(),
-                    id: StoryId(1),
-                    name: "2F".into(),
-                    elevation: Some(3000.0),
-                    sl_offset_mm: Some(0.0),
-                    node_ids: vec![NodeId(1)],
-                    seismic_weight: Some(1000.0),
-                    weight_override: None,
-                    dynamic_mass: None,
-                    standard_floor_load: None,
-                    column_finish_area_weight: 0.0,
-                    fireproof: Default::default(),
-                },
-                Story {
-                    wall_weights: Vec::new(),
-                    level_kind: Default::default(),
-                    structure: Default::default(),
-                    id: StoryId(2),
-                    name: "3F".into(),
-                    elevation: Some(6000.0),
-                    sl_offset_mm: Some(0.0),
-                    node_ids: vec![NodeId(2)],
-                    seismic_weight: Some(1000.0),
-                    weight_override: None,
-                    dynamic_mass: None,
-                    standard_floor_load: None,
-                    column_finish_area_weight: 0.0,
-                    fireproof: Default::default(),
-                },
-            ],
-            ..Default::default()
-        }
+        let mut model = steel_column_model(None, 1000.0);
+        model.materials[0].density = density;
+        model.nodes[1].restraint = free_ux_ry;
+        model.nodes.push(Node {
+            restraint: free_ux_ry,
+            story: Some(StoryId(2)),
+            ..crate::frame_members::node(2, [0.0, 0.0, 6000.0])
+        });
+        model.elements.push(frame_member(1, 1, 2));
+        model.stories[0].node_ids.push(NodeId(0));
+        model.stories.push(Story {
+            id: StoryId(2),
+            name: "3F".into(),
+            elevation: Some(6000.0),
+            seismic_weight: Some(1000.0),
+            ..base_story(vec![NodeId(2)])
+        });
+        model
     }
 
     #[test]

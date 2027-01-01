@@ -10,7 +10,7 @@ use sepika_solver::dynamic::timehistory::{
 };
 use sepika_solver::statics::linear::linear_static_once;
 
-fn model(kind: ElementKind, cantilever: bool) -> Model {
+fn model(cantilever: bool) -> Model {
     Model {
         nodes: (0..2)
             .map(|i| Node {
@@ -28,7 +28,7 @@ fn model(kind: ElementKind, cantilever: bool) -> Model {
             .collect(),
         elements: vec![ElementData {
             id: ElemId(0),
-            kind,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
@@ -42,10 +42,7 @@ fn model(kind: ElementKind, cantilever: bool) -> Model {
             spring: None,
         }],
         sections: vec![Section {
-            frame_use: Some(match kind {
-                ElementKind::Brace => FrameSectionUse::Brace,
-                _ => FrameSectionUse::Girder,
-            }),
+            frame_use: Some(FrameSectionUse::Girder),
             area: 80000.,
             width: 200.,
             depth: 400.,
@@ -99,8 +96,7 @@ fn close(actual: f64, expected: f64) {
 
 #[test]
 fn eccentric_vertical_girder_self_weight_keeps_its_physical_line_of_action() {
-    let kind = ElementKind::Beam;
-    let mut model = model(kind, false);
+    let mut model = model(false);
     for node in &mut model.nodes {
         node.restraint = Dof6Mask::FREE;
     }
@@ -194,8 +190,7 @@ fn run_with_tolerance(
 
 #[test]
 fn all_fixed_static_keeps_udl_end_and_midspan_forces_for_each_input_kind() {
-    let kind = ElementKind::Beam;
-    let model = model(kind, false);
+    let model = model(false);
     let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
     assert_eq!(result.member_forces.len(), 1);
     for &(x, f) in &result.member_forces[0].1.at {
@@ -206,8 +201,7 @@ fn all_fixed_static_keeps_udl_end_and_midspan_forces_for_each_input_kind() {
 
 #[test]
 fn cantilever_long_term_material_response_and_records_match_independent_elastic_values() {
-    let kind = ElementKind::Beam;
-    let model = model(kind, true);
+    let model = model(true);
     let result = run(&model);
     let record = result.recording.unwrap();
     for frame in &record.member_forces {
@@ -224,8 +218,7 @@ fn cantilever_long_term_material_response_and_records_match_independent_elastic_
 
 #[test]
 fn zero_reduced_gravity_retains_loaded_fixed_beam_at_initial_and_following_records() {
-    let kind = ElementKind::Beam;
-    let mut model = model(kind, false);
+    let mut model = model(false);
     let mut node = model.nodes[1].clone();
     node.id = NodeId(2);
     node.coord[0] = 7000.;
@@ -257,7 +250,7 @@ fn zero_reduced_gravity_retains_loaded_fixed_beam_at_initial_and_following_recor
 #[test]
 fn load_only_updates_material_end_equilibrium_work_and_checkpoint_without_accumulation() {
     for fy in [235., 1e10] {
-        let mut model = model(ElementKind::Beam, false);
+        let mut model = model(false);
         model.materials[0].fy = Some(fy);
         let ctx = Ctx { model: &model };
         let build = || {
@@ -337,8 +330,7 @@ fn load_only_updates_material_end_equilibrium_work_and_checkpoint_without_accumu
 
 #[test]
 fn plastic_fixed_mp_member_load_clear_retains_history_and_support_moments() {
-    let kind = ElementKind::Beam;
-    let mut model = model(kind, false);
+    let mut model = model(false);
     model.materials[0].fy = Some(235.);
     let ctx = Ctx { model: &model };
     let mut member = build_nonlinear_behavior(
@@ -387,8 +379,7 @@ fn plastic_fixed_mp_member_load_clear_retains_history_and_support_moments() {
 
 #[test]
 fn mixed_time_history_member_rhs_keeps_axial_displacement_and_physical_records() {
-    let kind = ElementKind::Beam;
-    let mut model = model(kind, false);
+    let mut model = model(false);
     let mut node = model.nodes[1].clone();
     node.id = NodeId(2);
     node.coord[0] = 7000.;
@@ -396,7 +387,6 @@ fn mixed_time_history_member_rhs_keeps_axial_displacement_and_physical_records()
     model.nodes.push(node);
     let mut legacy = model.elements[0].clone();
     legacy.id = ElemId(1);
-    legacy.kind = ElementKind::Beam;
     legacy.force_regime = ForceRegime::ConcentratedSpring;
     legacy.nodes = smallvec::smallvec![NodeId(1), NodeId(2)];
     legacy.plastic_zone = Some(100.);
@@ -445,8 +435,7 @@ fn mixed_time_history_member_rhs_keeps_axial_displacement_and_physical_records()
 
 #[test]
 fn all_fixed_time_history_retains_loaded_end_forces_at_every_recorded_step() {
-    let kind = ElementKind::Beam;
-    let model = model(kind, false);
+    let model = model(false);
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
     assert_eq!(reducer.n_indep, 0);
@@ -478,7 +467,7 @@ fn all_fixed_time_history_retains_loaded_end_forces_at_every_recorded_step() {
 
 #[test]
 fn all_fixed_time_history_reports_member_load_failure_and_keeps_empty_model_uncomputed() {
-    let mut model = model(ElementKind::Beam, false);
+    let mut model = model(false);
     model.load_cases[0].member[0].kind = MemberLoadKind::Distributed {
         a: 0.0,
         b: 6000.0,
@@ -497,7 +486,7 @@ fn all_fixed_time_history_reports_member_load_failure_and_keeps_empty_model_unco
 
 #[test]
 fn concentrated_axial_cantilever_public_time_history_records_equilibrium_and_reaction() {
-    let mut model = model(ElementKind::Beam, false);
+    let mut model = model(false);
     model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model.nodes[1].coord[0] = 1000.0;
     model.nodes[1].restraint = Dof6Mask(0b111110);
@@ -556,7 +545,7 @@ fn concentrated_internal_force_at_record(model: &Model, u: &[[f64; 6]]) -> Vec<f
 #[test]
 fn concentrated_transverse_public_time_history_records_udl_and_point_equilibrium() {
     for point in [false, true] {
-        let mut model = model(ElementKind::Beam, true);
+        let mut model = model(true);
         model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
         if point {
             model.load_cases[0].member[0].kind = MemberLoadKind::Point {
@@ -599,7 +588,7 @@ fn 梁両端の負勾配を保ちその方向の粘性減衰をゼロにする()
     use sepika_element::frame::{beam::BeamElement, concentrated::ConcentratedSpringBeam};
     use sepika_material::{HysteresisMaterial, HysteresisRule};
     use sepika_math::sparse::{assemble_csc, sparse_matvec};
-    let mut model = model(ElementKind::Beam, false);
+    let mut model = model(false);
     model.nodes[1].coord[0] = 3000.;
     model.sections[0].iy = 1e8;
     model.sections[0].iz = 1e8;
@@ -659,7 +648,7 @@ fn committed_bilinear_end_springs_propagate_into_tangent_damping_matrix() {
     use sepika_material::uniaxial::Bilinear;
     use sepika_math::sparse::{assemble_csc, sparse_matvec, Triplet};
 
-    let mut model = model(ElementKind::Beam, false);
+    let mut model = model(false);
     model.nodes[1].coord[0] = 3000.0;
     model.sections[0].iy = 1e8;
     model.sections[0].iz = 1e8;
@@ -765,7 +754,7 @@ fn committed_bilinear_end_springs_propagate_into_tangent_damping_matrix() {
 
 #[test]
 fn plastic_end_springs_public_time_history_with_tangent_damping_remains_finite() {
-    let mut model = model(ElementKind::Beam, false);
+    let mut model = model(false);
     model.nodes[1].coord[0] = 3000.0;
     for node in &mut model.nodes {
         node.restraint = Dof6Mask(0b011111);
@@ -830,7 +819,7 @@ fn plastic_end_springs_public_time_history_with_tangent_damping_remains_finite()
 
 #[test]
 fn initial_stiffness_damping_public_time_history_keeps_unloaded_basis_after_plasticity() {
-    let mut model = model(ElementKind::Beam, false);
+    let mut model = model(false);
     model.nodes[1].coord[0] = 3000.0;
     for node in &mut model.nodes {
         node.restraint = Dof6Mask(0b011111);

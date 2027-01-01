@@ -9,10 +9,10 @@ use sepika_core::model::{
 use sepika_core::section_shape::SectionShape;
 use std::collections::BTreeMap;
 
-#[path = "../../../tests/support/pushover_column_model.rs"]
-mod pushover_column_model;
-pub(super) use pushover_column_model::single_column_model;
-use pushover_column_model::{base_story, rc_hinge_model};
+pub(super) use crate::pushover_column_model::single_column_model;
+use crate::pushover_column_model::{
+    base_story, cantilever, frame_member, rc_hinge_model, with_rc_column_section,
+};
 
 #[test]
 fn steel_fiber_yield_is_recorded_at_the_loaded_end_only() {
@@ -147,9 +147,7 @@ fn test_pushover_single_column_forms_hinge() {
 #[test]
 fn public_pushover_keeps_transverse_gravity_in_final_physical_member_response() {
     use sepika_core::model::{MemberLoad, MemberLoadKind};
-    let kind = ElementKind::Beam;
     let mut model = single_column_model(1e10, 1000.0);
-    model.elements[0].kind = kind;
     model.load_cases[0].member.push(MemberLoad::manual(
         ElemId(0),
         [0.0, 1.0, 0.0],
@@ -174,14 +172,8 @@ fn public_pushover_keeps_transverse_gravity_in_final_physical_member_response() 
     .unwrap();
     assert_eq!(result.steps[0].load_factor, 0.0);
     let response = &result.member_response[0];
-    assert!(
-        (response.m_weak - 4.5e6).abs() < 1e-5,
-        "{kind:?}: {response:?}"
-    );
-    assert!(
-        (response.shear_weak - 3000.0).abs() < 1e-7,
-        "{kind:?}: {response:?}"
-    );
+    assert!((response.m_weak - 4.5e6).abs() < 1e-5, "{response:?}");
+    assert!((response.shear_weak - 3000.0).abs() < 1e-7, "{response:?}");
 }
 
 #[test]
@@ -804,146 +796,25 @@ fn 性能曲線の層間変形角は符号を保ち欠測や無効な階高を�
     assert_eq!(point.story_angle_rad(&layers[0]), None);
 }
 
-/// determine_mechanism / hinge_story 用の2層・柱通り（基礎-1F-2F）モデル。
-/// node0=基礎(story None), node1=1F(story0), node2=2F(story1)。
-/// elem0=1F柱(0-1), elem1=2F柱(1-2)。
+/// 3 m ごとに節点と階を持つ 2 層の柱通り。基部のみ固定する。
 pub(super) fn two_story_model() -> Model {
-    let sec = Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-        id: SectionId(0),
-        name: "c".to_string(),
-        area: 10000.0,
-        iy: 8.333e6,
-        iz: 8.333e6,
-        j: 1.0e6,
-        depth: 100.0,
-        width: 100.0,
-        as_y: 0.0,
-        as_z: 0.0,
-        floor: None,
-        panel_thickness: None,
-        thickness: None,
-        shape: None,
-        material: Some(MaterialId(0)),
-        rebar_material: None,
-        shear_rebar_material: None,
-        property_basis: Default::default(),
-    };
-    let mat = Material {
-        approved_rebar: Default::default(),
-        strength_factor: None,
-        concrete_class: Default::default(),
-        id: MaterialId(0),
-        name: "s".to_string(),
-        category: MaterialCategory::Steel,
-        young: 205000.0,
-        poisson: 0.3,
-        density: 0.0,
-        shear: None,
-        fc: None,
-        fy: Some(235.0),
-    };
-    Model {
-        load_cases: sepika_core::model::default_load_cases(),
-        combinations: sepika_core::model::default_combinations(),
-        ultimate_gravity_combination: Some(0),
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [0.0, 0.0, 3000.0],
-                restraint: Dof6Mask::FREE,
-                mass: None,
-                story: Some(StoryId(1)),
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(2),
-                coord: [0.0, 0.0, 6000.0],
-                restraint: Dof6Mask::FREE,
-                mass: None,
-                story: Some(StoryId(2)),
-                support_spring: None,
-            },
-        ],
-        elements: vec![
-            ElementData {
-                id: ElemId(0),
-                kind: ElementKind::Beam,
-                nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-                section: Some(SectionId(0)),
-                local_axis: LocalAxis {
-                    ref_vector: [1.0, 0.0, 0.0],
-                },
-                end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::default(),
-                rigid_zone: Default::default(),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                plastic_zone: None,
-                spring: None,
-            },
-            ElementData {
-                id: ElemId(1),
-                kind: ElementKind::Beam,
-                nodes: smallvec::smallvec![NodeId(1), NodeId(2)],
-                section: Some(SectionId(0)),
-                local_axis: LocalAxis {
-                    ref_vector: [1.0, 0.0, 0.0],
-                },
-                end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::default(),
-                rigid_zone: Default::default(),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                plastic_zone: None,
-                spring: None,
-            },
-        ],
-        sections: vec![sec],
-        materials: vec![mat],
-        stories: vec![
-            base_story(vec![]),
-            Story {
-                wall_weights: Vec::new(),
-                level_kind: Default::default(),
-                structure: Default::default(),
-                id: StoryId(1),
-                name: "2F".to_string(),
-                elevation: Some(3000.0),
-                sl_offset_mm: Some(0.0),
-                node_ids: vec![NodeId(1)],
-                seismic_weight: None,
-                weight_override: None,
-                dynamic_mass: None,
-                standard_floor_load: None,
-                column_finish_area_weight: 0.0,
-                fireproof: Default::default(),
-            },
-            Story {
-                wall_weights: Vec::new(),
-                level_kind: Default::default(),
-                structure: Default::default(),
-                id: StoryId(2),
-                name: "3F".to_string(),
-                elevation: Some(6000.0),
-                sl_offset_mm: Some(0.0),
-                node_ids: vec![NodeId(2)],
-                seismic_weight: None,
-                weight_override: None,
-                dynamic_mass: None,
-                standard_floor_load: None,
-                column_finish_area_weight: 0.0,
-                fireproof: Default::default(),
-            },
-        ],
-        ..Default::default()
-    }
+    let mut model = single_column_model(235.0, 0.0);
+    model.materials[0].name = "s".into();
+    model.sections[0].name = "c".into();
+    model.nodes[1].restraint = Dof6Mask::FREE;
+    model.nodes.push(Node {
+        story: Some(StoryId(2)),
+        ..crate::frame_members::node(2, [0.0, 0.0, 6000.0])
+    });
+    model.elements.push(frame_member(1, 1, 2));
+    model.stories[1].seismic_weight = None;
+    model.stories.push(Story {
+        id: StoryId(2),
+        name: "3F".into(),
+        elevation: Some(6000.0),
+        ..base_story(vec![NodeId(2)])
+    });
+    model
 }
 
 #[test]
@@ -1173,7 +1044,7 @@ fn test_compute_static_indeterminacy_indeterminate_portal() {
     assert_eq!(compute_static_indeterminacy(&portal, SeismicDir::X), 3);
 
     // 各方向とも門形の2構面が抵抗し、各構面の不静定次数は3。
-    let mut model3d = portal.clone();
+    let mut model3d = portal;
     let n_nodes = model3d.nodes.len() as u32;
     for i in 0..n_nodes {
         let mut n = model3d.nodes[i as usize].clone();
@@ -1270,152 +1141,26 @@ fn test_determine_mechanism_overall() {
 }
 
 fn portal_frame_model(fy: f64, seismic_weight: f64) -> Model {
-    Model {
-        load_cases: sepika_core::model::default_load_cases(),
-        combinations: sepika_core::model::default_combinations(),
-        ultimate_gravity_combination: Some(0),
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [0.0, 0.0, 3000.0],
-                restraint: Dof6Mask(0b100000),
-                mass: None,
-                story: Some(StoryId(1)),
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(2),
-                coord: [5000.0, 0.0, 3000.0],
-                restraint: Dof6Mask(0b100000),
-                mass: None,
-                story: Some(StoryId(1)),
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(3),
-                coord: [5000.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-        ],
-        elements: vec![
-            ElementData {
-                id: ElemId(0),
-                kind: ElementKind::Beam,
-                nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-                section: Some(SectionId(0)),
-                local_axis: LocalAxis {
-                    ref_vector: [1.0, 0.0, 0.0],
-                },
-                end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::default(),
-                rigid_zone: Default::default(),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                plastic_zone: None,
-                spring: None,
-            },
-            ElementData {
-                id: ElemId(1),
-                kind: ElementKind::Beam,
-                nodes: smallvec::smallvec![NodeId(1), NodeId(2)],
-                section: Some(SectionId(0)),
-                local_axis: LocalAxis {
-                    ref_vector: [1.0, 0.0, 0.0],
-                },
-                end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::default(),
-                rigid_zone: Default::default(),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                plastic_zone: None,
-                spring: None,
-            },
-            ElementData {
-                id: ElemId(2),
-                kind: ElementKind::Beam,
-                nodes: smallvec::smallvec![NodeId(3), NodeId(2)],
-                section: Some(SectionId(0)),
-                local_axis: LocalAxis {
-                    ref_vector: [1.0, 0.0, 0.0],
-                },
-                end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::default(),
-                rigid_zone: Default::default(),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                plastic_zone: None,
-                spring: None,
-            },
-        ],
-        sections: vec![Section {
-            frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-            id: SectionId(0),
-            name: "col".to_string(),
-            area: 10000.0,
-            iy: 8.333e6,
-            iz: 8.333e6,
-            j: 1.0e6,
-            depth: 100.0,
-            width: 100.0,
-            as_y: 0.0,
-            as_z: 0.0,
-            floor: None,
-            panel_thickness: None,
-            thickness: None,
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        }],
-        materials: vec![Material {
-            approved_rebar: Default::default(),
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "steel".to_string(),
-            category: MaterialCategory::Steel,
-            young: 205000.0,
-            poisson: 0.3,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: Some(fy),
-        }],
-        stories: vec![
-            base_story(vec![]),
-            Story {
-                wall_weights: Vec::new(),
-                level_kind: Default::default(),
-                structure: Default::default(),
-                id: StoryId(1),
-                name: "2F".to_string(),
-                elevation: Some(3000.0),
-                sl_offset_mm: Some(0.0),
-                node_ids: vec![NodeId(1), NodeId(2)],
-                seismic_weight: Some(seismic_weight),
-                weight_override: None,
-                dynamic_mass: None,
-                standard_floor_load: None,
-                column_finish_area_weight: 0.0,
-                fireproof: Default::default(),
-            },
-        ],
-        constraints: vec![Constraint::rigid_diaphragm(
-            StoryId(1),
-            NodeId(1),
-            vec![NodeId(2)],
-        )],
-        ..Default::default()
-    }
+    let mut model = single_column_model(fy, seismic_weight);
+    model.nodes.push(Node {
+        restraint: Dof6Mask(0b100000),
+        story: Some(StoryId(1)),
+        ..crate::frame_members::node(2, [5000.0, 0.0, 3000.0])
+    });
+    model.nodes.push(Node {
+        restraint: Dof6Mask::FIXED,
+        ..crate::frame_members::node(3, [5000.0, 0.0, 0.0])
+    });
+    model
+        .elements
+        .extend([frame_member(1, 1, 2), frame_member(2, 3, 2)]);
+    model.stories[1].node_ids.push(NodeId(2));
+    model.constraints.push(Constraint::rigid_diaphragm(
+        StoryId(1),
+        NodeId(1),
+        vec![NodeId(2)],
+    ));
+    model
 }
 
 const PORTAL_COLUMN_ENDS: [(ElemId, u8); 4] = [
@@ -1659,14 +1404,14 @@ fn test_compute_shear_yield_qy_real_rebar_beam_uses_unfavorable_top_or_bottom() 
         name: "SD345".into(),
         category: MaterialCategory::Rebar,
         fy: Some(345.0),
-        ..concrete.clone()
+        ..concrete
     };
     let shear_mat = Material {
         id: MaterialId(2),
         name: "SD295A".into(),
         category: MaterialCategory::Rebar,
         fy: Some(295.0),
-        ..rebar_mat.clone()
+        ..rebar_mat
     };
     let mats = SecMaterials {
         material: Some(&concrete),
@@ -1746,13 +1491,13 @@ fn test_compute_shear_yield_qy_rc_rect_matches_arakawa_handcalc() {
         poisson: 0.3,
         fc: None,
         fy: Some(345.0),
-        ..mat.clone()
+        ..mat
     };
     let shear_mat = Material {
         id: MaterialId(2),
         name: "SD295A".to_string(),
         fy: Some(295.0),
-        ..rebar_mat.clone()
+        ..rebar_mat
     };
     let clear_span = 3000.0;
 
@@ -2176,23 +1921,6 @@ fn rc_column_shear_limit_keeps_later_pushover_response_as_reference() {
     assert!(result.capacity_curve.last().unwrap().step > event.step);
 }
 
-#[test]
-fn test_effective_clear_span_falls_back_when_non_positive() {
-    let rz_over = RigidZone {
-        length_i: 2000.0,
-        length_j: 1500.0,
-        ..Default::default()
-    };
-    assert_eq!(rz_over.flexible_length_from(3000.0), 3000.0);
-
-    let rz_zero = RigidZone {
-        length_i: 1500.0,
-        length_j: 1500.0,
-        ..Default::default()
-    };
-    assert_eq!(rz_zero.flexible_length_from(3000.0), 3000.0);
-}
-
 /// RC矩形断面 + 配筋情報を持つ要素モデル（剛域テスト共通）。
 /// 節点間距離3000mm、`rigid_zone` は呼び出し側で差し替える。
 pub(super) fn rc_column_model_with_rigid_zone(
@@ -2203,98 +1931,9 @@ pub(super) fn rc_column_model_with_rigid_zone(
     f64,
     f64,
 ) {
-    use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
-    let rebar = RcRectColumnRebar {
-        main_dia: sepika_core::section_shape::RebarSize::DiameterMm(25.0),
-        x: vec![5],
-        y: vec![3],
-        cover: 40.0,
-        hoop: RectColumnHoop {
-            dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-            pitch: 100.0,
-            legs_x: 2,
-            legs_y: 2,
-        },
-    };
-    let (b, d) = (400.0, 600.0);
-    let shape = SectionShape::RcColumnRect {
-        b,
-        d,
-        rebar: rebar.clone(),
-    };
-    let mut sec = shape.to_section(SectionId(0), "RC-400x600".into());
-    sec.material = Some(MaterialId(0));
-    sec.rebar_material = Some(MaterialId(1));
-    sec.shear_rebar_material = Some(MaterialId(2));
-    let mat = Material {
-        approved_rebar: Default::default(),
-        strength_factor: None,
-        concrete_class: Default::default(),
-        id: MaterialId(0),
-        name: "rc".to_string(),
-        category: MaterialCategory::Concrete,
-        young: 23000.0,
-        poisson: 0.2,
-        density: 0.0,
-        shear: None,
-        fc: Some(24.0),
-        fy: None,
-    };
-    let rebar_mat = Material {
-        id: MaterialId(1),
-        name: "SD345".to_string(),
-        category: MaterialCategory::Rebar,
-        young: 205000.0,
-        poisson: 0.3,
-        fc: None,
-        fy: Some(345.0),
-        ..mat.clone()
-    };
-    let shear_mat = Material {
-        id: MaterialId(2),
-        name: "SD295A".to_string(),
-        fy: Some(295.0),
-        ..rebar_mat.clone()
-    };
-    let model = Model {
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [0.0, 0.0, 3000.0],
-                restraint: Dof6Mask::FREE,
-                mass: None,
-                story: Some(StoryId(1)),
-                support_spring: None,
-            },
-        ],
-        elements: vec![ElementData {
-            id: ElemId(0),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [1.0, 0.0, 0.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone,
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }],
-        sections: vec![sec],
-        materials: vec![mat, rebar_mat, shear_mat],
-        ..Default::default()
-    };
-    (model, rebar, b, d)
+    let mut model = cantilever();
+    model.elements[0].rigid_zone = rigid_zone;
+    with_rc_column_section(model)
 }
 
 #[test]
@@ -2901,7 +2540,7 @@ fn pushover_uses_input_factor_or_one_for_custom_main_rebar() {
     else {
         panic!("RC矩形柱の断面が必要です");
     };
-    *section_rebar = rebar.clone();
+    *section_rebar = rebar;
     model.materials[0].strength_factor = Some(1.2);
 
     let dofmap = DofMap::build(&model);
@@ -4600,9 +4239,7 @@ fn assert_wall_committed_history(result: &PushoverResult) {
 
 #[test]
 fn checked_fiber_trial_failures_reach_public_pushover_with_element_and_phase() {
-    let kind = ElementKind::Beam;
-    let mut model = single_column_model(235.0, 1e307);
-    model.elements[0].kind = kind;
+    let model = single_column_model(235.0, 1e307);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let error = pushover_analysis::<crate::mechanics::Mechanics>(
@@ -4615,7 +4252,7 @@ fn checked_fiber_trial_failures_reach_public_pushover_with_element_and_phase() {
         &model.combinations[0].terms,
     )
     .unwrap_err();
-    assert!(error.contains("増分解析・荷重制御"), "{kind:?}: {error}");
+    assert!(error.contains("増分解析・荷重制御"), "{error}");
     assert!(
         error.contains("ElemId(0)") && error.contains("構成則"),
         "{error}"
@@ -4628,11 +4265,9 @@ fn checked_fiber_trial_failures_reach_public_pushover_with_element_and_phase() {
 
 #[test]
 fn public_pushover_rejects_finite_f64_responses_that_overflow_member_history() {
-    let kind = ElementKind::Beam;
     let weight = 1e139;
     // 履歴の数値範囲を調べるので、載荷中に部材耐力で頭打ちにしない。
-    let mut model = single_column_model(1.0e150, weight);
-    model.elements[0].kind = kind;
+    let model = single_column_model(1.0e150, weight);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let error = pushover_analysis::<crate::mechanics::Mechanics>(
@@ -4645,14 +4280,14 @@ fn public_pushover_rejects_finite_f64_responses_that_overflow_member_history() {
         &model.combinations[0].terms,
     )
     .unwrap_err();
-    println!("kind={kind:?} weight={weight:e} status=Err {error}");
+    println!("weight={weight:e} status=Err {error}");
     for expected in [
         "増分解析・部材履歴",
         "step=0",
         "ElemId(0)",
         "f32 変換で有限範囲を超えました",
     ] {
-        assert!(error.contains(expected), "{kind:?}: {error}");
+        assert!(error.contains(expected), "{error}");
     }
     assert!(
         [
@@ -4671,15 +4306,13 @@ fn public_pushover_rejects_finite_f64_responses_that_overflow_member_history() {
         ]
         .iter()
         .any(|component| error.contains(&format!("の {component}="))),
-        "{kind:?}: {error}"
+        "{error}"
     );
 }
 
 #[test]
 fn public_pushover_preserves_finite_member_history_and_step_alignment() {
-    let kind = ElementKind::Beam;
-    let mut model = single_column_model(235.0, 80_000.0);
-    model.elements[0].kind = kind;
+    let model = single_column_model(235.0, 80_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let result = pushover_analysis::<crate::mechanics::Mechanics>(
@@ -4693,7 +4326,7 @@ fn public_pushover_preserves_finite_member_history_and_step_alignment() {
     )
     .unwrap();
     println!(
-        "kind={kind:?} weight=80000 status=Ok termination={:?} history={:?}",
+        "weight=80000 status=Ok termination={:?} history={:?}",
         result.termination, result.member_history
     );
     assert_eq!(
@@ -4730,7 +4363,6 @@ fn public_pushover_preserves_finite_member_history_and_step_alignment() {
 
 #[test]
 fn invalid_shear_modulus_is_a_public_pushover_input_error_before_factory_construction() {
-    let kind = ElementKind::Beam;
     for (shear, poisson) in [
         (Some(f64::NAN), 0.3),
         (Some(f64::INFINITY), 0.3),
@@ -4740,7 +4372,6 @@ fn invalid_shear_modulus_is_a_public_pushover_input_error_before_factory_constru
         (None, -2.0),
     ] {
         let mut model = single_column_model(235.0, 100_000.0);
-        model.elements[0].kind = kind;
         model.materials[0].shear = shear;
         model.materials[0].poisson = poisson;
         let dofmap = DofMap::build(&model);

@@ -30,9 +30,9 @@ use sepika_core::section_shape::SectionShape;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::dof::Dof6Mask;
+    use crate::frame_members::{beam, node};
     use sepika_core::ids::{ElemId, MaterialId, SectionId};
-    use sepika_core::model::{EndCondition, ForceRegime, LocalAxis, Material, Node, RigidZone};
+    use sepika_core::model::{EndCondition, ForceRegime, LocalAxis, Material, RigidZone};
 
     fn make_test_column(release_axis: ReleaseAxis) -> InPlaneReleasedColumn {
         let inner = BeamElement {
@@ -191,17 +191,6 @@ mod tests {
         }
     }
 
-    fn make_node(id: u32, coord: [f64; 3]) -> Node {
-        Node {
-            id: NodeId(id),
-            coord,
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
     /// 4000×3000 の RC 耐震壁（X-Z 面内、Y=0）を持つモデル。
     /// 節点0=下辺a(0,0,0)、1=下辺b(4000,0,0)、2=上辺(4000,0,3000)、3=上辺(0,0,3000)。
     ///
@@ -236,10 +225,10 @@ mod tests {
         };
         Model {
             nodes: vec![
-                make_node(0, [0.0, 0.0, 0.0]),
-                make_node(1, [4000.0, 0.0, 0.0]),
-                make_node(2, [4000.0, 0.0, 3000.0]),
-                make_node(3, [0.0, 0.0, 3000.0]),
+                node(0, [0.0, 0.0, 0.0]),
+                node(1, [4000.0, 0.0, 0.0]),
+                node(2, [4000.0, 0.0, 3000.0]),
+                node(3, [0.0, 0.0, 3000.0]),
             ],
             sections: vec![sepika_core::model::Section {
                 material: Some(MaterialId(0)),
@@ -280,29 +269,18 @@ mod tests {
 
     fn make_column_data(nodes: [u32; 2]) -> ElementData {
         ElementData {
-            id: ElemId(1),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(nodes[0]), NodeId(nodes[1])],
-            section: None,
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
+            ..beam(1, nodes[0], nodes[1])
         }
     }
 
     #[test]
     fn test_wall_side_column_release_unrelated_column_is_none() {
         let mut model = make_wall_model();
-        model.nodes.push(make_node(4, [100_000.0, 100_000.0, 0.0]));
-        model
-            .nodes
-            .push(make_node(5, [100_000.0, 100_000.0, 3000.0]));
+        model.nodes.push(node(4, [100_000.0, 100_000.0, 0.0]));
+        model.nodes.push(node(5, [100_000.0, 100_000.0, 3000.0]));
         let data = make_column_data([4, 5]);
         assert!(wall_side_column_release(&data, &model).is_none());
     }
@@ -315,12 +293,8 @@ mod tests {
     }
 
     #[test]
-    fn beam_and_fiber_share_side_column_detection_and_index_selection() {
-        let kind = ElementKind::Beam;
-        let mut model = make_wall_model();
-        for member in model.elements.iter_mut().filter(|e| e.id != ElemId(0)) {
-            member.kind = kind;
-        }
+    fn 左右の側柱は直接判定と索引で同じ解放方向を持つ() {
+        let model = make_wall_model();
         let index = SideColumnEdges::build(&model);
         for id in [ElemId(3), ElemId(4)] {
             let member = model.elements.iter().find(|e| e.id == id).unwrap();
@@ -345,15 +319,11 @@ mod tests {
 
     #[test]
     fn steel_wall_does_not_release_adjacent_columns() {
-        let kind = ElementKind::Beam;
         let mut model = make_wall_model();
         model.materials[0].category = MaterialCategory::Steel;
         model.materials[0].fy = Some(235.0);
         model.sections[0].shape = None;
         model.sections[0].thickness = Some(9.0);
-        for member in model.elements.iter_mut().filter(|e| e.id != ElemId(0)) {
-            member.kind = kind;
-        }
         let index = SideColumnEdges::build(&model);
         let member = model.elements.iter().find(|e| e.id == ElemId(3)).unwrap();
         assert!(wall_side_column_release(member, &model).is_none());

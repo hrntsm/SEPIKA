@@ -1,7 +1,7 @@
 //! 主架構の節点をまとめて変更し、取付先と荷重位置を最終形状で検証する。
 use crate::{
     node_member::{refresh_full_length_loads, validate_coordinate_loads},
-    ApplyPreparedModel, EditCommand, RejectedEdit,
+    ApplyPreparedModel, EditCommand,
 };
 use sepika_core::{
     dof::Dof6Mask,
@@ -60,12 +60,7 @@ impl EditCommand for EditFrameMembers {
         }
     }
     fn apply(&self, m: &mut Model) -> Box<dyn EditCommand> {
-        match self.candidate(m) {
-            Ok(next) => Box::new(ApplyPreparedModel {
-                prepared: std::mem::replace(m, next),
-            }),
-            Err(e) => Box::new(RejectedEdit(e)),
-        }
+        ApplyPreparedModel::adopt(self.candidate(m), m)
     }
 }
 impl EditFrameMembers {
@@ -117,10 +112,7 @@ impl EditFrameMembers {
         m.refresh_load_positions()?;
         m.validate_member_load_extents()?;
         m.validate_member_load_directions()?;
-        let r = m.rebuild_assignment_regions_dropping_orphan_plates();
-        if let Some(reason) = r.floor.rejection.or(r.wall.rejection) {
-            return Err(reason);
-        }
+        crate::rebuild_plate_assignments(&mut m)?;
         let loss = before.assignment_plate_loss(&m);
         if !loss.is_empty() {
             return Err(loss.description());

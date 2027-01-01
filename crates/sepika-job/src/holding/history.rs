@@ -127,7 +127,7 @@ impl ResponseSeries {
                     .collect()
             })
             .unwrap_or_default();
-        let mut termination = run.termination.describe().to_string();
+        let mut termination = run.termination.describe();
         if let Some(angle) = run
             .target
             .and_then(|target| target.max_drift_angle)

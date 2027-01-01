@@ -2,6 +2,9 @@
 //! スラブ協力付きRC梁は入力不足の診断までとし、非線形解析の収束は鋼構造サンプルで検証する。
 //! 鋼小梁は軸力なしのウェブピン接合とし、偏心付加力を考慮しない。
 
+#[path = "support/base_columns.rs"]
+mod base_columns;
+use base_columns::base_column_axials_n;
 use sepika_app::app::{App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::SectionId;
@@ -16,6 +19,9 @@ use sepika_solver::statics::analysis::SeismicDir;
 #[path = "support/frame_gravity.rs"]
 mod frame_gravity;
 use frame_gravity::select_frame_gravity;
+#[path = "support/snapshot.rs"]
+mod snapshot;
+use snapshot::sig4;
 
 /// 実建物のOVIKAフィクスチャのパス。
 fn fixture_path() -> std::path::PathBuf {
@@ -987,54 +993,6 @@ fn auto_case(app: &App, name: &str) -> sepika_core::model::LoadCase {
         .clone()
 }
 
-/// 柱脚（支点に取り付く鉛直部材の支点側材端）の軸力 [N] を集める。
-/// 同じ支点に取り付く基礎梁の負担分を含まないため、合計を総反力の代わりには使えない。
-fn base_column_axials(app: &App, res: &sepika_solver::statics::linear::StaticOnce) -> Vec<f64> {
-    let mut out = Vec::new();
-    for (eid, mf) in &res.member_forces {
-        let Some(e) = app.core.model.elements.get(eid.index()) else {
-            continue;
-        };
-        if e.kind != ElementKind::Beam || e.nodes.len() != 2 {
-            continue;
-        }
-        let (Some(na), Some(nb)) = (
-            app.core.model.nodes.get(e.nodes[0].index()),
-            app.core.model.nodes.get(e.nodes[1].index()),
-        ) else {
-            continue;
-        };
-        if (nb.coord[2] - na.coord[2]).abs() <= 1e-6 {
-            continue;
-        }
-        let i_is_base = na.coord[2] < nb.coord[2];
-        let base_node = if i_is_base { na } else { nb };
-        if base_node.restraint == Dof6Mask::FREE {
-            continue;
-        }
-        let (Some((_, fi)), Some((_, fj))) = (mf.at.first(), mf.at.last()) else {
-            continue;
-        };
-        out.push(if i_is_base { fi[0] } else { fj[0] });
-    }
-    out
-}
-
-/// 有効数字 4 桁の指数表記へ丸める（スナップショット用）。
-///
-/// 手元（Windows）で生成したスナップショットを CI（Linux）で照合するため、
-/// 浮動小数の環境差（ベクトル化の差・`faer` の並べ替え・libm の実装差。
-/// 通常 1e-12 オーダー）が結果に出ないところまで桁を落とす。4 桁あれば
-/// 設計上意味のある変化（例: T1 が 0.4676→0.4931）は確実に捕まる。
-fn sig4(v: f64) -> String {
-    if !v.is_finite() {
-        return format!("{v}");
-    }
-    // -0.0 が "-0.000e0" と "0.000e0" で揺れないよう正規化する。
-    let v = if v == 0.0 { 0.0 } else { v };
-    format!("{v:.3e}")
-}
-
 #[test]
 fn import_builds_expected_model() {
     let app = imported();
@@ -1404,7 +1362,7 @@ fn dead_load_transfers_to_column_bases() {
     );
     assert!(min_uz < 0.0, "固定荷重で誰も沈まない（荷重が載っていない）");
 
-    let axials = base_column_axials(&app, dl);
+    let axials = base_column_axials_n(&app, dl);
     assert_eq!(axials.len(), 12, "柱脚の本数（支点に取り付く柱）");
     for (i, n) in axials.iter().enumerate() {
         assert!(*n < 0.0, "柱脚 {i} が固定荷重で圧縮になっていない（N={n}）");
@@ -3736,7 +3694,7 @@ fn snapshot_key_scalars() {
     );
     line(
         "static.DL.sum_base_axial",
-        sig4(base_column_axials(&app, dl).iter().sum::<f64>()),
+        sig4(base_column_axials_n(&app, dl).iter().sum::<f64>()),
     );
     let ex = static_of(&app, StaticCaseKey::Seismic(SeismicDir::X));
     for s in &app.core.model.stories {

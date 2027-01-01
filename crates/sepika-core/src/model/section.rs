@@ -309,8 +309,7 @@ impl Section {
             _ => return Err("フィレット半径・角Rの編集対象ではありません".into()),
         }
         shape.validate_surface_radius()?;
-        let basis = self.property_basis;
-        let derived = |source| source != PropertyBasis::Supplied;
+        let basis = &mut result.property_basis;
         if let Some((asy, asz)) = shape.steel_shear_areas_mm2() {
             if basis.as_y == PropertyBasis::Shape {
                 result.as_y = asy;
@@ -319,52 +318,35 @@ impl Section {
                 result.as_z = asz;
             }
         }
-        if [basis.area, basis.iy, basis.iz].into_iter().any(derived) {
-            let p = match shape.rounded_steel_properties() {
+        let update = |source: &mut PropertyBasis, value: &mut f64, resolved: Option<f64>| {
+            if *source != PropertyBasis::Supplied {
+                *value = resolved.unwrap_or(0.0);
+                *source = if resolved.is_some() {
+                    PropertyBasis::Shape
+                } else {
+                    PropertyBasis::PendingShape
+                };
+            }
+        };
+        if [basis.area, basis.iy, basis.iz]
+            .into_iter()
+            .any(|source| source != PropertyBasis::Supplied)
+        {
+            let properties = match shape.rounded_steel_properties() {
+                Ok(properties) => properties,
                 Err(error) if radius_mm.is_some() => return Err(error),
-                properties => properties,
+                Err(_) => None,
             };
-            for (source, value, result_basis, resolved) in [
-                (
-                    basis.area,
-                    &mut result.area,
-                    &mut result.property_basis.area,
-                    p.as_ref().ok().and_then(|p| p.as_ref()).map(|p| p.area),
-                ),
-                (
-                    basis.iy,
-                    &mut result.iy,
-                    &mut result.property_basis.iy,
-                    p.as_ref().ok().and_then(|p| p.as_ref()).map(|p| p.iy),
-                ),
-                (
-                    basis.iz,
-                    &mut result.iz,
-                    &mut result.property_basis.iz,
-                    p.as_ref().ok().and_then(|p| p.as_ref()).map(|p| p.iz),
-                ),
-            ] {
-                if derived(source) {
-                    *value = resolved.unwrap_or(0.0);
-                    *result_basis = if resolved.is_some() {
-                        PropertyBasis::Shape
-                    } else {
-                        PropertyBasis::PendingShape
-                    };
-                }
-            }
+            update(
+                &mut basis.area,
+                &mut result.area,
+                properties.map(|p| p.area),
+            );
+            update(&mut basis.iy, &mut result.iy, properties.map(|p| p.iy));
+            update(&mut basis.iz, &mut result.iz, properties.map(|p| p.iz));
         }
-        if derived(basis.j) {
-            match shape.try_calc_j() {
-                Ok(j) => {
-                    result.j = j;
-                    result.property_basis.j = PropertyBasis::Shape;
-                }
-                Err(_) => {
-                    result.j = 0.0;
-                    result.property_basis.j = PropertyBasis::PendingShape;
-                }
-            }
+        if basis.j != PropertyBasis::Supplied {
+            update(&mut basis.j, &mut result.j, shape.try_calc_j().ok());
         }
         Ok(result)
     }

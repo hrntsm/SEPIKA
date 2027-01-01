@@ -117,6 +117,16 @@ use sepika_core::ids::StoryId;
 use time_history::fundamental_omega;
 
 #[cfg(test)]
+fn elastic_story(id: u32, mass_t: f64, height_mm: f64, k_n_per_mm: f64) -> StoryStick {
+    StoryStick {
+        story: StoryId(id),
+        mass: mass_t,
+        height: height_mm,
+        skeleton: StoryTrilinear::elastic(k_n_per_mm),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::statics::analysis::SeismicDir;
@@ -188,12 +198,7 @@ mod tests {
             for dir in [SeismicDir::X, SeismicDir::Y] {
                 let mut lm = LumpedMassModel::from_stories(
                     LumpedMassType::EquivalentShear,
-                    vec![StoryStick {
-                        story: StoryId(0),
-                        mass: 1.0,
-                        height: 3000.0,
-                        skeleton: StoryTrilinear::elastic(40.0),
-                    }],
+                    vec![elastic_story(0, 1.0, 3000.0, 40.0)],
                 );
                 lm.dir = dir;
                 lm.dim = dim;
@@ -631,7 +636,7 @@ mod tests {
             |lm: &LumpedMassModel| eigen::damping_omega(lm, &lumped_mass_eigen(lm, 1).unwrap());
         let w_healthy = frequency(&healthy);
 
-        let mut with_zero_stiffness_story = healthy.clone();
+        let mut with_zero_stiffness_story = healthy;
         with_zero_stiffness_story.stories[0].skeleton.k1 = 0.0;
 
         let w_zero_k1 = frequency(&with_zero_stiffness_story);

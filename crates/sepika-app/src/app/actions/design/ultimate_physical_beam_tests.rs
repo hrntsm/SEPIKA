@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::project_file::reopen;
 use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::model::{ForceRegime, GirderTorsionMode, MemberLoad, MemberLoadKind, Model};
 use sepika_core::section_shape::{RebarSize, StandardRebar};
@@ -127,34 +128,14 @@ fn assert_same_final_proof(run: &PushoverResult) {
     assert_eq!(evidence(&run.member_response), evidence(last));
 }
 
-fn reopen(app: &mut App, label: &str) -> App {
-    let path =
-        std::env::temp_dir().join(format!("sepika1889-{label}-{}.ovika", std::process::id()));
-    app.save_project_to(path.clone());
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    let mut loaded = App::default();
-    loaded.open_project_from(path.clone());
-    std::fs::remove_file(path).unwrap();
-    assert!(
-        loaded.core.scoped.last_error.is_none(),
-        "{:?}",
-        loaded.core.scoped.last_error
-    );
-    loaded.core.ultimate_use_pushover = true;
-    loaded
-}
-
 #[test]
 fn whole_beam_recovery_finds_the_curve_peak_under_uniform_load() {
     // 全長4 m、全区間荷重1 N/mm。左右反力2 kN、中央曲げ2 kN·m。
     let mut app = adopted(model(true));
     let expected = [2e6, 2e3, 417_243.980_291_087_94, 208.621_990_145_54];
     assert_beam(&mut app, 1, expected);
-    let mut loaded = reopen(&mut app, "whole");
+    let mut loaded = reopen(app);
+    loaded.core.ultimate_use_pushover = true;
     assert_beam(&mut loaded, 1, expected);
 }
 

@@ -370,7 +370,12 @@ pub fn read_ovika(f: impl Read + std::io::Seek) -> Result<OvikaContents, IoError
 }
 
 #[cfg(test)]
+#[path = "../../sepika-core/tests/support/rc_section_reference.rs"]
+mod rc_section_reference;
+
+#[cfg(test)]
 mod tests {
+    use super::rc_section_reference::purpose_shapes;
     use super::*;
     use sepika_core::dof::Dof6Mask;
     use sepika_core::ids::*;
@@ -380,7 +385,7 @@ mod tests {
     #[test]
     fn member_end_sections_roundtrip_rc_cutoff_lengths() {
         let path = crate::test_util::test_tmp().join("rc-member-cutoffs.ovika");
-        for (shape, usage, ..) in rc_purpose_shapes() {
+        for (shape, usage, ..) in purpose_shapes() {
             let mut model = make_rich_model();
             model.elements[0].kind = ElementKind::Beam;
             model.elements[0].section = Some(SectionId(0));
@@ -605,7 +610,7 @@ mod tests {
                 "/slabs/0",
                 "shape",
                 json!({"Attached": {
-                    "anchor": line.clone(), "extent": [1000.0, 1000.0]
+                    "anchor": line, "extent": [1000.0, 1000.0]
                 }}),
                 "shape",
             ),
@@ -947,75 +952,6 @@ mod tests {
         }
     }
 
-    fn rc_purpose_shapes() -> Vec<(
-        SectionShape,
-        FrameSectionUse,
-        SecondaryMemberKind,
-        &'static str,
-    )> {
-        vec![
-            (
-                SectionShape::RcBeamRect {
-                    b: 300.0,
-                    d: 500.0,
-                    rebar: RcBeamRebar {
-                        main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                        top: vec![3],
-                        bottom: vec![4],
-                        cover: 40.0,
-                        stirrup: BeamStirrup {
-                            dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                            pitch: 150.0,
-                            legs: 2,
-                        },
-                    },
-                },
-                FrameSectionUse::Girder,
-                SecondaryMemberKind::Post,
-                "RC 梁用断面は大梁・小梁専用",
-            ),
-            (
-                SectionShape::RcColumnRect {
-                    b: 600.0,
-                    d: 600.0,
-                    rebar: RcRectColumnRebar {
-                        main_dia: sepika_core::section_shape::RebarSize::DiameterMm(19.0),
-                        x: vec![4],
-                        y: vec![4],
-                        cover: 40.0,
-                        hoop: RectColumnHoop {
-                            dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                            pitch: 150.0,
-                            legs_x: 2,
-                            legs_y: 2,
-                        },
-                    },
-                },
-                FrameSectionUse::Column,
-                SecondaryMemberKind::Beam,
-                "RC 柱用断面は柱・間柱専用",
-            ),
-            (
-                SectionShape::RcColumnCircle {
-                    d: 600.0,
-                    rebar: RcCircleColumnRebar {
-                        main_dia: sepika_core::section_shape::RebarSize::DiameterMm(19.0),
-                        count: 12,
-                        cover: 40.0,
-                        hoop: CircleColumnHoop {
-                            kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
-                            dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                            pitch: 150.0,
-                        },
-                    },
-                },
-                FrameSectionUse::Column,
-                SecondaryMemberKind::Beam,
-                "RC 柱用断面は柱・間柱専用",
-            ),
-        ]
-    }
-
     #[test]
     fn ovika_records_circle_hoop_kind_and_keeps_unknown_input_distinct() {
         let dir = crate::test_util::test_tmp();
@@ -1092,7 +1028,7 @@ mod tests {
         save_ovika(&path, &make_3node_model(), OvikaExtras::default()).unwrap();
         let original = std::fs::read(&path).unwrap();
         for (index, (shape, correct, wrong_kind, reason)) in
-            rc_purpose_shapes().into_iter().enumerate()
+            purpose_shapes().into_iter().enumerate()
         {
             shape.validate_rebar().unwrap();
             for mode in 0..9 {
@@ -1209,8 +1145,7 @@ mod tests {
         let path = crate::test_util::test_tmp().join("rc-purpose-noncanonical-preserved.ovika");
         save_ovika(&path, &Model::default(), OvikaExtras::default()).unwrap();
         let original = std::fs::read(&path).unwrap();
-        for (index, (shape, usage, wrong_kind, reason)) in
-            rc_purpose_shapes().into_iter().enumerate()
+        for (index, (shape, usage, wrong_kind, reason)) in purpose_shapes().into_iter().enumerate()
         {
             shape.validate_rebar().unwrap();
             for id in [SectionId(7), SectionId(1)] {

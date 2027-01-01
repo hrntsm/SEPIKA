@@ -1285,8 +1285,10 @@ fn verified_saved_point_load_right_cut_keeps_its_unrounded_shear_failure() {
             },
         );
         assert_eq!(right.detail.contains("保存断面力による照査"), ng);
-        let nearby: Vec<_> = checked(&result, 1500.01 / 3000.0).collect();
-        assert!(nearby.is_empty(), "{result:?}");
+        assert!(
+            checked(&result, 1500.01 / 3000.0).next().is_none(),
+            "{result:?}"
+        );
     }
 }
 
@@ -2855,24 +2857,63 @@ fn missing_weak_inertia_does_not_replace_a_confirmed_strong_buckling_length_with
 }
 
 #[test]
-fn an_independent_axial_failure_does_not_use_the_weaker_plate_as_the_material_upper_bound() {
+fn 板厚区分が異なる鋼柱は軸曲げの未算定時に高い方の材料上限超過だけを残す() {
     use sepika_core::section_shape::SectionShape;
+    use sepika_design_jp::SectionComparison;
 
-    let mut model = input::column(0.0, 0.0);
-    let sec = &mut model.sections[0];
-    let mut mixed = SectionShape::SteelH {
-        height: 400.0,
-        width: 200.0,
-        web_thick: 8.0,
-        flange_thick: 20.0,
-        root_r: Some(0.0),
+    // 板厚を入れ替えても A は 20,480 mm²。SS400 の短期上限は 8 mm で 235、45 mm で 215 N/mm²。
+    for (web_thick, flange_thick) in [(8.0, 45.0), (45.0, 8.0)] {
+        let mut model = input::column(0.0, 0.0);
+        let sec = &mut model.sections[0];
+        let shape = SectionShape::SteelH {
+            height: 400.0,
+            width: 200.0,
+            web_thick,
+            flange_thick,
+            root_r: Some(0.0),
+        };
+        *sec = sepika_core::model::Section {
+            material: sec.material,
+            frame_use: sec.frame_use,
+            iy: 0.0,
+            iz: 0.0,
+            ..shape.to_section(sec.id, "板厚区分の異なるH形鋼".into())
+        };
+        model.materials[0].name = "SS400".into();
+        model.materials[0].fy = None;
+        model.steel_design_attrs[0].column_lateral_buckling_end_supports =
+            model.column_end_supports(&model.elements[0]);
+        model.load_cases[0].nodal[0].values[4] = 20e6;
+        for (axial_n, exceeds_limit) in [(-4_812_800.0, false), (-4_915_200.0, true)] {
+            model.load_cases[0].nodal[0].values[2] = axial_n;
+            let mut forces = support_column::moments(20e6);
+            for (_, cut) in &mut forces.at {
+                cut[0] = axial_n;
+            }
+            let results = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
+            assert!(
+                results.iter().any(
+                    |(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("軸曲げ検定に必要な断面性能"))
+                ),
+                "{results:?}"
+            );
+            let axial = checked(&results, 0.0)
+                .flat_map(|check| &check.components)
+                .find(|c| c.kind == CheckKind::Axial);
+            assert_eq!(axial.is_some(), exceeds_limit, "{results:?}");
+            if let Some(axial) = axial {
+                close(axial.ratio, 1.021_276_595_744_680_8);
+                assert_eq!(
+                    axial.section.as_ref().unwrap().comparison,
+                    SectionComparison::SteelStress {
+                        demand_mpa: 240.0,
+                        allowable_mpa: 235.0
+                    }
+                );
+            }
+        }
     }
-    .to_section(sec.id, "板厚区分の異なるH".into());
-    mixed.material = sec.material;
-    mixed.frame_use = sec.frame_use;
-    *sec = mixed;
-    model.materials[0].name = "SS400".into();
-    model.materials[0].fy = None;
 }
 
 #[test]

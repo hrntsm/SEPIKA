@@ -72,8 +72,8 @@ fn column() -> App {
     model.ultimate_gravity_combination = Some(0);
     let mut app = App::default();
     app.load_model(model);
-    app.session_mut().core.analysis_cfg.threads = 1;
-    app.session_mut().core.ultimate_upper_factor = 1.0;
+    app.core.analysis_cfg.threads = 1;
+    app.core.ultimate_upper_factor = 1.0;
     app
 }
 
@@ -97,7 +97,7 @@ fn close(actual: f64, expected: f64) {
 
 fn beam_model(top_bars: &[u32], bottom_bars: &[u32]) -> sepika_core::model::Model {
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar};
-    let mut model = column().core.model.clone();
+    let mut model = column().core.model;
     let mut base = model.nodes[0].clone();
     base.id = NodeId(2);
     base.coord = [0.0, 6000.0, 3000.0];
@@ -138,9 +138,9 @@ fn beam_model(top_bars: &[u32], bottom_bars: &[u32]) -> sepika_core::model::Mode
 fn solve_beam_model(model: sepika_core::model::Model) -> App {
     let mut app = App::default();
     assert!(app.load_model(model));
-    app.session_mut().core.analysis_cfg.threads = 1;
-    app.session_mut().core.ultimate_upper_factor = 1.0;
-    app.session_mut().core.ultimate_include_bond = true;
+    app.core.analysis_cfg.threads = 1;
+    app.core.ultimate_upper_factor = 1.0;
+    app.core.ultimate_include_bond = true;
     solve_statics(&mut app);
     app
 }

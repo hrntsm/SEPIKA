@@ -177,12 +177,7 @@ fn nodal_only_mass_ignores_unused_member_reference_but_consistent_mass_rejects_i
 
 #[test]
 fn ダンパー総重量は全体質量行列へ一度だけ計上し両方式で一致する() {
-    for kind in [
-        ElementKind::Damper,
-        ElementKind::Beam,
-        ElementKind::Brace,
-        ElementKind::Beam,
-    ] {
+    for kind in [ElementKind::Damper, ElementKind::Beam, ElementKind::Brace] {
         for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
             for synced in [false, true] {
                 let mut model = model(kind, true);
@@ -246,16 +241,15 @@ fn ダンパー総重量は全体質量行列へ一度だけ計上し両方式�
 }
 
 #[test]
-fn 通常線材は明示fiberでも全体行列の公称並進質量が一致する() {
-    let kind = ElementKind::Beam;
+fn 線材の全体質量行列は両質量方式でxyの公称並進質量を保つ() {
     for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
-        let mut model = model(kind, false);
+        let mut model = model(ElementKind::Beam, false);
         let generated = generate_stories_with_opts(&model, &[], true, method).unwrap();
         apply_stories(&mut model, generated, method);
         for dof in [Dof::Ux, Dof::Uy] {
             assert!(
                 (assembled_translation_mass(&model, dof) - 0.1256).abs() < 1e-10,
-                "{kind:?} {method:?}"
+                "{method:?}"
             );
         }
     }

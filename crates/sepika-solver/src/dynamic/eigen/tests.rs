@@ -8,163 +8,7 @@ use sepika_core::model::{
     MaterialCategory, Model, Node, Section,
 };
 
-/// Ux のみ自由（並進1方向）にするマスク。
-const FREE_UX: Dof6Mask = Dof6Mask(0b111110);
-
-/// 軸ばね 1 本（剛性 k=EA/L）＋先端質量 m の 1 自由度モデル。
-/// node0 固定、node1 は Ux のみ自由で質量 m を持つ。
-/// 理論固有周期 T = 2π√(m/k)。
-fn make_1dof_spring_model() -> Model {
-    let k = 1000.0_f64;
-    let m = 1.0_f64;
-    Model {
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [1000.0, 0.0, 0.0],
-                restraint: FREE_UX,
-                mass: Some([m, 0.0, 0.0, 0.0, 0.0, 0.0]),
-                story: None,
-                support_spring: None,
-            },
-        ],
-        elements: vec![ElementData {
-            id: ElemId(1),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }],
-        sections: vec![Section {
-            frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
-            id: SectionId(0),
-            name: "spring".into(),
-            area: 1.0,
-            iy: 1.0,
-            iz: 1.0,
-            j: 1.0,
-            depth: 1.0,
-            width: 1.0,
-            as_y: 1.0,
-            as_z: 1.0,
-            floor: None,
-            panel_thickness: None,
-            thickness: None,
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        }],
-        materials: vec![Material {
-            approved_rebar: Default::default(),
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "mat".into(),
-            category: MaterialCategory::Steel,
-            young: k * 1000.0 / 1.0,
-            poisson: 0.0,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: None,
-        }],
-        ..Default::default()
-    }
-}
-
-/// 2層等質量等剛性せん断モデル（軸ばね2本の直列）。
-/// node0 固定、node1/node2 は Ux のみ自由で各質量 m。
-/// K=[[2k,-k],[-k,k]], M=mI。λ=(k/m)(3∓√5)/2。
-fn make_shear_2dof_model() -> Model {
-    let k = 1000.0_f64;
-    let m = 1.0_f64;
-    let young = k * 1000.0;
-    let node = |id: u32, x: f64, restraint: Dof6Mask, mass: Option<[f64; 6]>| Node {
-        id: NodeId(id),
-        coord: [x, 0.0, 0.0],
-        restraint,
-        mass,
-        story: None,
-        support_spring: None,
-    };
-    let beam = |id: u32, a: u32, b: u32| ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes: smallvec::smallvec![NodeId(a), NodeId(b)],
-        section: Some(SectionId(0)),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    };
-    Model {
-        nodes: vec![
-            node(0, 0.0, Dof6Mask::FIXED, None),
-            node(1, 1000.0, FREE_UX, Some([m, 0.0, 0.0, 0.0, 0.0, 0.0])),
-            node(2, 2000.0, FREE_UX, Some([m, 0.0, 0.0, 0.0, 0.0, 0.0])),
-        ],
-        elements: vec![beam(1, 0, 1), beam(2, 1, 2)],
-        sections: vec![Section {
-            frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
-            id: SectionId(0),
-            name: "spring".into(),
-            area: 1.0,
-            iy: 1.0,
-            iz: 1.0,
-            j: 1.0,
-            depth: 1.0,
-            width: 1.0,
-            as_y: 1.0,
-            as_z: 1.0,
-            floor: None,
-            panel_thickness: None,
-            thickness: None,
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        }],
-        materials: vec![Material {
-            approved_rebar: Default::default(),
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "mat".into(),
-            category: MaterialCategory::Steel,
-            young,
-            poisson: 0.0,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: None,
-        }],
-        ..Default::default()
-    }
-}
+use crate::dynamic::axial_springs::axial_spring_chain;
 
 /// 門型ラーメン相当モデル（柱2本＋梁1本、柱脚固定）。
 /// 質量は柱頭2節点の水平(Ux)自由度のみに集中質量として与える（水平質点系）。
@@ -388,7 +232,7 @@ fn test_1dof_period() {
     let expected_omega2 = k / m;
     let expected_t = 2.0 * std::f64::consts::PI / expected_omega2.sqrt();
 
-    let model = make_1dof_spring_model();
+    let model = axial_spring_chain(&[1.]);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let result = solve_eigen(&model, &dofmap, &reducer, 1).unwrap();
@@ -410,7 +254,7 @@ fn test_1dof_period() {
 
 #[test]
 fn test_1dof_beam_consistent_axial_mass_matches_theory() {
-    let mut model = make_1dof_spring_model();
+    let mut model = axial_spring_chain(&[1.]);
     model.nodes[1].mass = None;
     model.materials[0].density = 1.0e-3;
 
@@ -426,7 +270,7 @@ fn test_1dof_beam_consistent_axial_mass_matches_theory() {
 
 #[test]
 fn test_eigen_pure_torsion_uses_mass_polar_inertia_not_j() {
-    let mut model = make_1dof_spring_model();
+    let mut model = axial_spring_chain(&[1.]);
     let mut free_rx = Dof6Mask::FIXED;
     free_rx.set_free(Dof::Rx);
     model.nodes[1].restraint = free_rx;
@@ -460,7 +304,7 @@ fn test_eigen_pure_torsion_uses_mass_polar_inertia_not_j() {
 
 #[test]
 fn test_2dof_shear_period_and_mass() {
-    let model = make_shear_2dof_model();
+    let model = axial_spring_chain(&[1., 1.]);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let mut solver = make_solver(SolverBackend::DirectSparseCholesky);
@@ -522,7 +366,7 @@ fn test_2dof_shear_period_and_mass() {
 
 #[test]
 fn test_eigen_mass_method_lumped_only_skips_element_mass() {
-    let mut model = make_1dof_spring_model();
+    let mut model = axial_spring_chain(&[1.]);
     model.materials[0].density = 1.0e-3;
 
     let dofmap = DofMap::build(&model);
@@ -888,7 +732,7 @@ fn test_eigen_mass_rank_translation_rotation_scale_mix() {
 
 #[test]
 fn test_2dof_shear_unequal_mass_matches_analytic() {
-    let mut model = make_shear_2dof_model();
+    let mut model = axial_spring_chain(&[1., 1.]);
     model.nodes[2].mass = Some([2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
@@ -912,88 +756,7 @@ fn test_2dof_shear_unequal_mass_matches_analytic() {
     );
 }
 
-/// 固定端＋直列質点 `n_masses` 個の1次元モデル。
-/// 質量を大小交互（奇数番目 1.0、偶数番目 50.0）にして質量分布を強く非一様にする。
-fn make_mass_chain_model(n_masses: usize) -> Model {
-    let k = 1000.0_f64;
-    let young = k * 1000.0;
-    let mut nodes = vec![Node {
-        id: NodeId(0),
-        coord: [0.0, 0.0, 0.0],
-        restraint: Dof6Mask::FIXED,
-        mass: None,
-        story: None,
-        support_spring: None,
-    }];
-    for i in 1..=n_masses {
-        let m = if i % 2 == 1 { 1.0 } else { 50.0 };
-        nodes.push(Node {
-            id: NodeId(i as u32),
-            coord: [1000.0 * i as f64, 0.0, 0.0],
-            restraint: FREE_UX,
-            mass: Some([m, 0.0, 0.0, 0.0, 0.0, 0.0]),
-            story: None,
-            support_spring: None,
-        });
-    }
-    let elements = (0..n_masses)
-        .map(|i| ElementData {
-            id: ElemId(i as u32 + 1),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(i as u32), NodeId(i as u32 + 1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        })
-        .collect();
-    Model {
-        nodes,
-        elements,
-        sections: vec![Section {
-            frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
-            id: SectionId(0),
-            name: "spring".into(),
-            area: 1.0,
-            iy: 1.0,
-            iz: 1.0,
-            j: 1.0,
-            depth: 1.0,
-            width: 1.0,
-            as_y: 1.0,
-            as_z: 1.0,
-            floor: None,
-            panel_thickness: None,
-            thickness: None,
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        }],
-        materials: vec![Material {
-            approved_rebar: Default::default(),
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "mat".into(),
-            category: MaterialCategory::Steel,
-            young,
-            poisson: 0.0,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: None,
-        }],
-        ..Default::default()
-    }
-}
+const ALTERNATING_MASSES: [f64; 12] = [1., 50., 1., 50., 1., 50., 1., 50., 1., 50., 1., 50.];
 
 #[test]
 fn test_subspace_size_caps_oversampling_at_problem_dimension() {
@@ -1021,8 +784,7 @@ fn test_subspace_size_caps_oversampling_at_problem_dimension() {
 #[test]
 fn test_eigen_subspace_matches_dense_ground_truth_q_lt_n() {
     // n=12・n_modes=1では部分空間次元q=9<nとなり、全空間での自明な解決を避けられる。
-    let n_masses = 12usize;
-    let model = make_mass_chain_model(n_masses);
+    let model = axial_spring_chain(&ALTERNATING_MASSES);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
 
@@ -1058,8 +820,8 @@ fn test_eigen_subspace_matches_dense_ground_truth_q_lt_n() {
 
 #[test]
 fn test_eigen_requested_modes_above_n_is_truncated() {
-    let n_masses = 12usize;
-    let model = make_mass_chain_model(n_masses);
+    let n_masses = ALTERNATING_MASSES.len();
+    let model = axial_spring_chain(&ALTERNATING_MASSES);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let result = solve_eigen(&model, &dofmap, &reducer, n_masses + 8)

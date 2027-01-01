@@ -11,7 +11,7 @@ use sepika_solver::dynamic::damping::Damping;
 use sepika_solver::dynamic::eigen::{solve_eigen, solve_eigen_with_solver};
 use sepika_solver::dynamic::timehistory::{linear_time_history_analysis, GroundMotion, NewmarkCfg};
 
-fn cantilever(kind: ElementKind) -> Model {
+fn cantilever() -> Model {
     let mut section = SectionShape::SteelFlatBar {
         width: 200.0,
         thick: 20.0,
@@ -36,7 +36,7 @@ fn cantilever(kind: ElementKind) -> Model {
             .collect(),
         elements: vec![ElementData {
             id: ElemId(0),
-            kind,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
@@ -71,7 +71,7 @@ fn cantilever(kind: ElementKind) -> Model {
 
 #[test]
 fn nodal_mass_assembly_preserves_mass_with_a_concrete_slab_on_steel_girders() {
-    let mut model = cantilever(ElementKind::Beam);
+    let mut model = cantilever();
     model.nodes[1].coord = [5000.0, 0.0, 0.0];
     model.nodes[1].mass = Some([2.75, 0.0, 0.0, 0.0, 0.0, 0.0]);
     model.elements[0].local_axis.ref_vector = [0.0, 0.0, 1.0];
@@ -138,8 +138,7 @@ fn nodal_mass_assembly_preserves_mass_with_a_concrete_slab_on_steel_girders() {
 
 #[test]
 fn public_dynamic_entries_reject_invalid_beam_g() {
-    let kind = ElementKind::Beam;
-    let baseline = cantilever(kind);
+    let baseline = cantilever();
     let dofmap = DofMap::build(&baseline);
     let reducer = Reducer::build(&baseline, &dofmap);
     assert_eq!(reducer.n_indep, 1);

@@ -249,7 +249,7 @@ fn incomplete_cases_positions_and_nonfinite_components_never_form_partial_demand
     invalid = model.clone();
     invalid.ultimate_gravity_combination = None;
     assert!(complete_ultimate_static_demand(&invalid, |_| panic!("未指定時は求解しない")).is_err());
-    invalid = model.clone();
+    invalid = model;
     invalid.combinations[0].terms = vec![(LoadCaseId(3), 1.0)];
     assert!(
         complete_ultimate_static_demand(&invalid, |_| panic!("地震用積載は求解しない")).is_err()

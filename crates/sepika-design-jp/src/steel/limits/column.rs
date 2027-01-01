@@ -468,22 +468,8 @@ mod tests {
     };
     use sepika_solver::statics::analysis::SeismicDir;
 
-    fn section(shape: SectionShape, fy_mpa: f64) -> Section {
-        let props = shape.to_section(SectionId(0), "検証断面".into());
-        Section {
-            yield_surface: SteelYieldSurface::new(&shape, fy_mpa).unwrap(),
-            shape,
-            fy_mpa,
-            e_mpa: 205_000.0,
-            g_mpa: 205_000.0 / 2.6,
-            iy_mm4: props.iy,
-            iz_mm4: props.iz,
-            j_mm4: props.j,
-        }
-    }
-
     fn h_example() -> Section {
-        let mut section = section(
+        let mut section = Section::for_test(
             SectionShape::SteelH {
                 height: 250.0,
                 width: 250.0,
@@ -508,14 +494,14 @@ mod tests {
 
     #[test]
     fn 柱の座屈細長比を変えずに各端の軸力曲げ相関を評価する() {
-        let center = section(
+        let center = Section::for_test(
             SectionShape::SteelPipe {
                 outer_dia: 200.,
                 thick: 8.,
             },
             235.,
         );
-        let weak = section(
+        let weak = Section::for_test(
             SectionShape::SteelPipe {
                 outer_dia: 160.,
                 thick: 6.,
@@ -558,7 +544,7 @@ mod tests {
 
     #[test]
     fn chapter_6_rhs_example_accepts_plastic_rotation_in_the_loaded_plane() {
-        let mut section = section(
+        let mut section = Section::for_test(
             SectionShape::SteelBox {
                 height: 200.0,
                 width: 200.0,
@@ -586,7 +572,7 @@ mod tests {
 
     #[test]
     fn slender_chs_requires_amplification_and_cannot_form_a_plastic_hinge() {
-        let section = section(
+        let section = Section::for_test(
             SectionShape::SteelPipe {
                 outer_dia: 200.0,
                 thick: 10.0,

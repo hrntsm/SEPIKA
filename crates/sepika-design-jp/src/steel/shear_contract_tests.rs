@@ -10,15 +10,8 @@ use sepika_core::section_shape::SectionShape;
 #[test]
 fn flange_effective_width_changes_column_centroid_and_same_point_stress() {
     let section = h_section(400.0, 260.0, 10.0, 6.0);
-    let mut forces = MemberForcesAt {
-        pos: 0.5,
-        n: Some(-80_000.0),
-        qy: Some(100_000.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(60e6),
-    };
+    let mut forces =
+        MemberForcesAt::from_local(0.5, [-80_000.0, 100_000.0, 0.0, 0.0, 0.0, 60e6]).unwrap();
     let ctx = DesignCtx {
         kind: MemberKind::Column,
         term: LoadTerm::Short,
@@ -60,15 +53,7 @@ fn flange_effective_width_changes_column_centroid_and_same_point_stress() {
 #[test]
 fn excessive_web_width_keeps_beam_bending_and_excludes_shear_from_evaluation() {
     let section = h_section(400.0, 200.0, 4.0, 13.0);
-    let mut forces = MemberForcesAt {
-        pos: 0.5,
-        n: Some(0.0),
-        qy: Some(60_000.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(20e6),
-    };
+    let mut forces = MemberForcesAt::from_local(0.5, [0.0, 60_000.0, 0.0, 0.0, 0.0, 20e6]).unwrap();
     let ctx = DesignCtx {
         kind: MemberKind::Girder,
         term: LoadTerm::Short,
@@ -126,15 +111,8 @@ fn excessive_web_width_keeps_beam_bending_and_excludes_shear_from_evaluation() {
 #[test]
 fn removal_of_web_material_can_put_the_opposite_flange_in_compression() {
     let section = h_section(400.0, 100.0, 2.0, 3.0);
-    let forces = MemberForcesAt {
-        pos: 0.5,
-        n: Some(-10_000.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(1_239_900.0),
-    };
+    let forces =
+        MemberForcesAt::from_local(0.5, [-10_000.0, 0.0, 0.0, 0.0, 0.0, 1_239_900.0]).unwrap();
     let ctx = DesignCtx {
         kind: MemberKind::Column,
         term: LoadTerm::Short,
@@ -250,15 +228,7 @@ fn effective_bending_cannot_use_a_larger_torsion_constant_from_another_section()
 #[test]
 fn compression_precheck_keeps_independent_h_web_failure() {
     let section = h_section(400.0, 200.0, 8.0, 13.0);
-    let forces = MemberForcesAt {
-        pos: 0.5,
-        n: Some(-1.0),
-        qy: Some(400_000.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(0.0),
-    };
+    let forces = MemberForcesAt::from_local(0.5, [-1.0, 400_000.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
     for (kind, expected) in [
         (MemberKind::Girder, 1.381_955_431_570_912_6),
         (MemberKind::Column, 1.478_027_199_541_083_2),
@@ -309,15 +279,7 @@ fn compression_precheck_keeps_independent_h_web_failure() {
 fn invalid_lateral_buckling_length_keeps_independent_h_web_failure() {
     let outcomes = SteelDesign
         .check_outcomes(
-            &MemberForcesAt {
-                pos: 0.5,
-                n: Some(0.0),
-                qy: Some(400_000.0),
-                qz: Some(0.0),
-                mx: Some(0.0),
-                my: Some(0.0),
-                mz: Some(100_000.0),
-            },
+            &MemberForcesAt::from_local(0.5, [0.0, 400_000.0, 0.0, 0.0, 0.0, 100_000.0]).unwrap(),
             &h_section(400.0, 200.0, 8.0, 13.0),
             &mat("SN400B"),
             &DesignCtx {
@@ -345,15 +307,7 @@ fn invalid_lateral_buckling_length_keeps_independent_h_web_failure() {
 fn shear_ratio(section: &Section, qy_n: f64, qz_n: f64, kind: MemberKind) -> Option<f64> {
     let result = SteelDesign
         .check(
-            &MemberForcesAt {
-                pos: 0.0,
-                n: Some(0.0),
-                qy: Some(qy_n),
-                qz: Some(qz_n),
-                mx: Some(0.0),
-                my: Some(0.0),
-                mz: Some(0.0),
-            },
+            &MemberForcesAt::from_local(0.0, [0.0, qy_n, qz_n, 0.0, 0.0, 0.0]).unwrap(),
             section,
             &mat("SN400B"),
             &DesignCtx {
@@ -386,15 +340,7 @@ fn round_bar_shear_remains_unchecked() {
     {
         for kind in [MemberKind::Girder, MemberKind::Column] {
             let outcome = SteelDesign.check(
-                &MemberForcesAt {
-                    pos: 0.5,
-                    n: Some(0.0),
-                    qy: Some(qy),
-                    qz: Some(qz),
-                    mx: Some(0.0),
-                    my: Some(0.0),
-                    mz: Some(0.0),
-                },
+                &MemberForcesAt::from_local(0.5, [0.0, qy, qz, 0.0, 0.0, 0.0]).unwrap(),
                 section,
                 &mat("SN400B"),
                 &DesignCtx {
@@ -412,15 +358,8 @@ fn round_bar_shear_remains_unchecked() {
 #[test]
 fn h_beam_and_column_combine_web_and_flange_shear() {
     let section = h_section(400.0, 200.0, 8.0, 13.0);
-    let forces = MemberForcesAt {
-        pos: 0.5,
-        n: Some(0.0),
-        qy: Some(450_000.0),
-        qz: Some(10_000.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(0.0),
-    };
+    let forces =
+        MemberForcesAt::from_local(0.5, [0.0, 450_000.0, 10_000.0, 0.0, 0.0, 0.0]).unwrap();
     for kind in [MemberKind::Girder, MemberKind::Column] {
         let rows = SteelDesign
             .check_outcomes(
@@ -479,15 +418,9 @@ fn pipe_and_h_web_combine_concurrent_axial_and_shear_stresses() {
     ] {
         for kind in [MemberKind::Girder, MemberKind::Column] {
             let [qy, qz] = directional_ratios.map(|v| v * 188.0 * shear_area / 3.0_f64.sqrt());
-            let forces = MemberForcesAt {
-                pos: 0.5,
-                n: Some(188.0 * section.area),
-                qy: Some(qy),
-                qz: Some(qz),
-                mx: Some(0.0),
-                my: Some(0.0),
-                mz: Some(0.0),
-            };
+            let forces =
+                MemberForcesAt::from_local(0.5, [188.0 * section.area, qy, qz, 0.0, 0.0, 0.0])
+                    .unwrap();
             let result = SteelDesign
                 .check(
                     &forces,
@@ -526,15 +459,8 @@ fn pipe_bending_and_shear_has_no_pass_without_verified_same_point_stresses() {
             term: LoadTerm::Short,
             ..Default::default()
         };
-        let mut forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(0.0),
-            qy: Some(15_000.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(1.0e6),
-        };
+        let mut forces =
+            MemberForcesAt::from_local(0.0, [0.0, 15_000.0, 0.0, 0.0, 0.0, 1.0e6]).unwrap();
         let outcome = SteelDesign.check(&forces, &pipe, &mat("SN400B"), &ctx);
         assert!(matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("式(5.24)")));
         forces.mz = Some(100e6);
@@ -549,15 +475,18 @@ fn pipe_bending_and_shear_has_no_pass_without_verified_same_point_stresses() {
 #[test]
 fn h_web_bending_and_shear_uses_the_interior_web_edge() {
     let section = h_section(400.0, 200.0, 8.0, 13.0);
-    let forces = MemberForcesAt {
-        pos: 0.5,
-        n: Some(0.0),
-        qy: Some(0.8 * 235.0 / 3.0_f64.sqrt() * 2992.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(200_000_000.0),
-    };
+    let forces = MemberForcesAt::from_local(
+        0.5,
+        [
+            0.0,
+            0.8 * 235.0 / 3.0_f64.sqrt() * 2992.0,
+            0.0,
+            0.0,
+            0.0,
+            200_000_000.0,
+        ],
+    )
+    .unwrap();
     for kind in [MemberKind::Girder, MemberKind::Column] {
         let result = SteelDesign
             .check(
@@ -586,15 +515,8 @@ fn h_web_bending_and_shear_uses_the_interior_web_edge() {
 fn h_column_checks_tension_bending_and_weak_shear_envelope() {
     let result = SteelDesign
         .check(
-            &MemberForcesAt {
-                pos: 0.5,
-                n: Some(1_000_000.0),
-                qy: Some(0.0),
-                qz: Some(15_000.0),
-                mx: Some(0.0),
-                my: Some(0.0),
-                mz: Some(200e6),
-            },
+            &MemberForcesAt::from_local(0.5, [1_000_000.0, 0.0, 15_000.0, 0.0, 0.0, 200e6])
+                .unwrap(),
             &h_section(400.0, 200.0, 8.0, 13.0),
             &mat("SN400B"),
             &DesignCtx {
@@ -747,15 +669,11 @@ fn box_steel_beams_and_columns_use_the_selected_combination_for_shear_and_normal
     for kind in [MemberKind::Column, MemberKind::Girder] {
         for (method, tau_mpa) in [(Vector, 5.0), (AbsoluteSum, 7.0)] {
             for normal_mpa in [0.0_f64, 10.0] {
-                let forces = MemberForcesAt {
-                    pos: 0.5,
-                    n: Some(normal_mpa * section.area),
-                    qy: Some(-15000.),
-                    qz: Some(12000.),
-                    mx: Some(0.),
-                    my: Some(0.),
-                    mz: Some(0.),
-                };
+                let forces = MemberForcesAt::from_local(
+                    0.5,
+                    [normal_mpa * section.area, -15000., 12000., 0., 0., 0.],
+                )
+                .unwrap();
                 let ctx = DesignCtx {
                     kind,
                     term: LoadTerm::Short,

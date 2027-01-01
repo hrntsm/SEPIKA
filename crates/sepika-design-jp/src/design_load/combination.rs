@@ -174,32 +174,15 @@ pub fn ultimate_gravity_terms(
 }
 
 #[cfg(test)]
-mod state_tests {
-    use super::*;
-    use sepika_core::model::{LoadCase, LoadCaseKind as K};
+#[path = "../../../sepika-core/tests/support/load_cases.rs"]
+mod load_cases;
 
-    fn cases() -> Vec<LoadCase> {
-        [
-            K::Dead,
-            K::Live,
-            K::Snow,
-            K::Seismic,
-            K::Wind,
-            K::LiveSeismic,
-            K::Other,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, kind)| LoadCase {
-            origin: Default::default(),
-            id: LoadCaseId(i as u32),
-            name: "任意名称".into(),
-            nodal: vec![],
-            member: vec![],
-            kind,
-        })
-        .collect()
-    }
+#[cfg(test)]
+mod state_tests {
+    use super::load_cases::cases;
+    use super::*;
+    use sepika_core::model::LoadCaseKind as K;
+
     #[test]
     fn ultimate_gravity_keeps_residual_coefficient_in_any_saved_order() {
         let dead = LoadCaseId(0);

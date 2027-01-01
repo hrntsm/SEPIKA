@@ -18,6 +18,8 @@ pub use steel_brace::{incremental_brace_limits, BraceLimits};
 pub(crate) mod steel_concentrated;
 pub mod steel_shear;
 pub mod steel_yield;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod truss;
 
 /// ねじれ解放は曲げ用の半剛接ばねと独立。None は節点と回転を共有する。

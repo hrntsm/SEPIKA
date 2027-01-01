@@ -1111,17 +1111,26 @@ impl Model {
         Ok(())
     }
 
-    /// 参照先が存在しない最初の鉄骨部材の検定属性を、部材番号付きエラーで返す。
-    pub fn validate_steel_design_attr_refs(&self) -> Result<(), crate::error::CoreError> {
-        for attr in &self.steel_design_attrs {
-            if self.element(attr.elem).is_none() {
-                return Err(crate::error::CoreError::DanglingRef(format!(
-                    "{STEEL_DESIGN_ATTR_LABEL} -> 部材 {}",
-                    attr.elem.0
-                )));
-            }
+    fn validate_attr_elements(
+        &self,
+        label: &str,
+        mut elements: impl Iterator<Item = ElemId>,
+    ) -> Result<(), crate::error::CoreError> {
+        if let Some(id) = elements.find(|&id| self.element(id).is_none()) {
+            return Err(crate::error::CoreError::DanglingRef(format!(
+                "{label} -> 部材 {}",
+                id.0
+            )));
         }
         Ok(())
+    }
+
+    /// 参照先が存在しない最初の鉄骨部材の検定属性を、部材番号付きエラーで返す。
+    pub fn validate_steel_design_attr_refs(&self) -> Result<(), crate::error::CoreError> {
+        self.validate_attr_elements(
+            STEEL_DESIGN_ATTR_LABEL,
+            self.steel_design_attrs.iter().map(|a| a.elem),
+        )
     }
 
     pub fn is_girder(&self, elem: ElemId) -> bool {
@@ -1196,28 +1205,15 @@ impl Model {
 
     /// 参照先が存在しない最初の履歴則・RC梁基準分布の指定を、部材番号付きエラーで返す。
     pub fn validate_member_hysteresis_attr_refs(&self) -> Result<(), crate::error::CoreError> {
-        for attr in &self.member_hysteresis_attrs {
-            if self.element(attr.elem).is_none() {
-                return Err(crate::error::CoreError::DanglingRef(format!(
-                    "{MEMBER_HYSTERESIS_ATTR_LABEL} -> 部材 {}",
-                    attr.elem.0
-                )));
-            }
-        }
-        Ok(())
+        self.validate_attr_elements(
+            MEMBER_HYSTERESIS_ATTR_LABEL,
+            self.member_hysteresis_attrs.iter().map(|a| a.elem),
+        )
     }
 
     /// 参照先が存在しない最初の制振ダンパー属性を、部材番号付きエラーで返す。
     pub fn validate_damper_attr_refs(&self) -> Result<(), crate::error::CoreError> {
-        for attr in &self.damper_attrs {
-            if self.element(attr.elem).is_none() {
-                return Err(crate::error::CoreError::DanglingRef(format!(
-                    "{DAMPER_ATTR_LABEL} -> 部材 {}",
-                    attr.elem.0
-                )));
-            }
-        }
-        Ok(())
+        self.validate_attr_elements(DAMPER_ATTR_LABEL, self.damper_attrs.iter().map(|a| a.elem))
     }
 
     /// 条件に一致する部材属性・部材別重量指定の参照先と入力種別を返す。

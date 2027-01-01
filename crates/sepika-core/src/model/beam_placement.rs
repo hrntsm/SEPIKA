@@ -1449,7 +1449,7 @@ mod tests {
             [0.0, 0.0, 1.0]
         )
         .is_err());
-        let mut invalid = s.clone();
+        let mut invalid = s;
         invalid.shape = Some(SectionShape::RcBeamRect {
             b: 400.0,
             d: -600.0,

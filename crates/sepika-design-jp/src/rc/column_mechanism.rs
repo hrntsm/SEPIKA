@@ -21,7 +21,7 @@ use smallvec::SmallVec;
 use super::beam::{
     beam_supports_slab, column_transmits_bending, restrains_direction, transmits_bending,
 };
-use super::section_props::{axis_props_from_shape, rebar_info_from_shape};
+use super::section_props::column_bar_props;
 use crate::material_strength::{main_rebar_category_issue, rebar_sigma_y_of};
 use crate::member_design_check::combine_incomplete_reasons;
 use crate::ultimate::rc_props::RcDirection;
@@ -128,19 +128,12 @@ fn column_my_at_n(
     let mat = model.materials.get(sec.material?.index())?;
     let fc = mat.fc.filter(|&v| v > 0.0)?;
     let shape = sec.shape.as_ref()?;
-    let (props, b, d_full, as_total) = match shape {
-        SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. } => {
-            let direction = if strong {
-                RcDirection::Strong
-            } else {
-                RcDirection::Weak
-            };
-            let props = axis_props_from_shape(shape, direction, true)?;
-            let info = rebar_info_from_shape(shape, true)?;
-            (props, props.b, props.d_full, info.main_area)
-        }
-        _ => return None,
+    let direction = if strong {
+        RcDirection::Strong
+    } else {
+        RcDirection::Weak
     };
+    let (props, _) = column_bar_props(shape, direction)?;
     let rebar = sec
         .rebar_material
         .and_then(|id| model.materials.get(id.index()));
@@ -152,10 +145,10 @@ fn column_my_at_n(
         return None;
     }
     let inp = RcCapacityInput {
-        b,
-        d: d_full,
+        b: props.b_dir,
+        d: props.d_dir,
         at: props.at,
-        d_eff: props.d,
+        d_eff: props.d_eff,
         sigma_y,
         fc,
         pw: props.pw,
@@ -163,7 +156,7 @@ fn column_my_at_n(
         clear_span: 0.0,
         sigma_0: 0.0,
     };
-    Some(rc_column_mu_simple(&inp, as_total, n_axial))
+    Some(rc_column_mu_simple(&inp, props.ag, n_axial))
 }
 
 fn rigid_arm_is_parallel(
@@ -427,7 +420,7 @@ fn sum_beam_my_at_node<'a>(
             continue;
         }
         let walls = super::AttachedSection::resolve(model, other, sec);
-        if !walls.active() && topology.supports_floor(model, other) {
+        if !walls.active() && beam_supports_slab(model, other) {
             if let Some(sum) = &mut sum {
                 sum.floor_girders.push(other.id);
                 sum.girders.push(other);
@@ -550,10 +543,6 @@ impl ColumnMechanismTopology {
         } else {
             ColumnHead::Terminal
         }
-    }
-
-    fn supports_floor(&self, model: &Model, girder: &ElementData) -> bool {
-        beam_supports_slab(model, girder)
     }
 
     fn allows_continuous_head_yield(

@@ -1,19 +1,9 @@
-#[path = "fixtures/rc_beam_asymmetric_model.rs"]
-mod rc_beam;
-#[path = "fixtures/rc_column_axial_boundary_model.rs"]
-mod rc_column;
-#[path = "fixtures/rc_column_strength.rs"]
-mod rc_column_strength;
-#[path = "fixtures/rc_standard_beam_model.rs"]
-mod rc_standard_beam;
-#[path = "fixtures/rc_transversely_supported_column_model.rs"]
-mod supported_column;
+#[path = "fixtures/rebar_category_model.rs"]
+mod rebar_category_model;
+use rebar_category_model::*;
 
-use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, MaterialId, SectionId};
-use sepika_core::model::{
-    default_combinations, default_load_cases, FrameSectionUse, MaterialCategory, Model,
-};
+use sepika_core::model::{FrameSectionUse, MaterialCategory, Model};
 use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
 use sepika_design_jp::ultimate::{
     collect_rc_ultimate_checks, MemberDemand, StaticBeamHingeMechanism, UltimateShearOptions,
@@ -43,14 +33,6 @@ fn assert_material_diagnostic(reason: &str, category: MaterialCategory) {
     ] {
         assert!(reason.contains(text), "{reason}");
     }
-}
-
-fn rc_members(beam: Model) -> [Model; 3] {
-    [
-        beam,
-        supported_column::model(false),
-        supported_column::model(true),
-    ]
 }
 
 fn allowable_checks(
@@ -128,7 +110,7 @@ fn checked_components(outcome: CheckOutcome) -> Vec<CheckComponent> {
 fn rc_allowable_uses_fc60_for_bending_and_retains_independent_shear_above_it() {
     let demand = [0.0, 10_000_000.0, 0.0, 0.0, 0.0, 1_000_000.0];
     let requires_n = |kind| matches!(kind, CheckKind::Bending | CheckKind::AxialBending);
-    for mut model in rc_members(rc_standard_beam::model()) {
+    for (mut model, _) in rc_members(rc_standard_beam::model()) {
         let concrete = model.sections[0].material.unwrap().index();
         model.materials[concrete].fc = Some(60.0);
         let boundary = allowable_checks_with_demand(&model, demand, &short_term());
@@ -215,7 +197,7 @@ fn rc_column_pure_tension_uses_steel_above_fc60() {
 
 #[test]
 fn approved_main_bar_allowable_uses_only_the_specified_term() {
-    for mut model in rc_members(rc_standard_beam::model()) {
+    for (mut model, _) in rc_members(rc_standard_beam::model()) {
         assign_main_rebar(&mut model, MaterialCategory::Rebar);
         let main = model.sections[0].rebar_material.unwrap().index();
         let beam = matches!(
@@ -341,7 +323,7 @@ fn approved_main_bar_warning_identifies_the_specified_strength_and_the_limit() {
 #[test]
 fn rc_allowable_usd_grades_withhold_main_bar_checks_and_keep_independent_failures() {
     let demand = [0.0, 10_000_000.0, 0.0, 0.0, 0.0, 1_000_000.0];
-    for mut model in rc_members(rc_beam::model(false)) {
+    for (mut model, _) in rc_members(rc_beam::model(false)) {
         match model.sections[0].shape.as_mut().unwrap() {
             SectionShape::RcBeamRect { rebar, .. } => rebar.cover = 20.0,
             SectionShape::RcColumnRect { rebar, .. } => rebar.cover = 20.0,
@@ -522,7 +504,7 @@ fn unresolved_qd2_amplification_keeps_column_flexural_bond_and_axial_overloads()
 
 #[test]
 fn rc_allowable_preserves_elastic_shear_and_cover_failures() {
-    for mut model in rc_members(rc_standard_beam::model()) {
+    for (mut model, _) in rc_members(rc_standard_beam::model()) {
         match model.sections[0].shape.as_mut().unwrap() {
             SectionShape::RcBeamRect { rebar, .. } => rebar.cover = 20.0,
             SectionShape::RcColumnRect { rebar, .. } => rebar.cover = 20.0,
@@ -567,7 +549,7 @@ fn rc_allowable_preserves_explicit_deformed_bar_bond_failure() {
 
 #[test]
 fn rc_allowable_keeps_qd2_failure_without_replacing_unknown_qd1() {
-    for model in rc_members(rc_standard_beam::model()) {
+    for (model, _) in rc_members(rc_standard_beam::model()) {
         let long = [(
             ElemId(0),
             MemberForces {
@@ -637,7 +619,7 @@ fn assert_allowable_requires_rebar(mut model: Model) {
 
 #[test]
 fn rc_allowable_checks_require_rebar_for_beam_and_columns() {
-    for model in rc_members(rc_standard_beam::model()) {
+    for (model, _) in rc_members(rc_standard_beam::model()) {
         assert_allowable_requires_rebar(model);
     }
 }
@@ -659,43 +641,29 @@ fn allowable_checks_keep_both_material_and_torsion_diagnostics() {
 
 #[test]
 fn allowable_beam_keeps_material_and_missing_gravity_diagnostics() {
-    for (mut model, needs_gravity) in [(rc_standard_beam::model(), true)] {
-        assign_main_rebar(&mut model, MaterialCategory::Steel);
-        let checks = allowable_checks(
-            &model,
-            0.0,
-            &MemberDesignCheckOptions {
-                long_member_forces: Some(&[]),
-                ..short_term()
-            },
-        );
-        assert!(!checks.is_empty());
-        for (_, _, outcome) in checks {
-            let CheckOutcome::Skipped { reason } = outcome else {
-                panic!("主筋・重力参照に未算定条件があります: {outcome:?}");
-            };
-            assert_material_diagnostic(&reason, MaterialCategory::Steel);
-            assert_eq!(
-                reason.contains("重力参照内力が不足"),
-                needs_gravity,
-                "{reason}"
-            );
-        }
+    let mut model = rc_standard_beam::model();
+    assign_main_rebar(&mut model, MaterialCategory::Steel);
+    let checks = allowable_checks(
+        &model,
+        0.0,
+        &MemberDesignCheckOptions {
+            long_member_forces: Some(&[]),
+            ..short_term()
+        },
+    );
+    assert!(!checks.is_empty());
+    for (_, _, outcome) in checks {
+        let CheckOutcome::Skipped { reason } = outcome else {
+            panic!("主筋・重力参照に未算定条件があります: {outcome:?}");
+        };
+        assert_material_diagnostic(&reason, MaterialCategory::Steel);
+        assert!(reason.contains("重力参照内力が不足"), "{reason}");
     }
-}
-
-fn set_ultimate_input(model: &mut Model) {
-    model.load_cases = default_load_cases();
-    model.combinations = default_combinations();
-    model.ultimate_gravity_combination = Some(0);
-    model.nodes[1].restraint = Dof6Mask::FIXED;
-    model.elements[0].rigid_zone.face_i = Some(0.0);
-    model.elements[0].rigid_zone.face_j = Some(0.0);
 }
 
 #[test]
 fn rc_ultimate_checks_require_rebar_for_beam_and_columns() {
-    for mut model in rc_members(rc_beam::model(false)) {
+    for (mut model, _) in rc_members(rc_beam::model(false)) {
         set_ultimate_input(&mut model);
         let original_assignment = model.sections[0].rebar_material;
         let demand = MemberDemand {

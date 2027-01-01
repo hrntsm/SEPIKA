@@ -1,44 +1,7 @@
 //! 通り芯の自動生成のテスト。
 
 use super::*;
-use crate::dof::Dof6Mask;
-use crate::ids::ElemId;
-use crate::model::{ElementData, EndCondition, ForceRegime, LocalAxis, Node};
-
-/// 節点を追加して ID を返す。
-fn push_node(m: &mut Model, x: f64, y: f64, z: f64) -> NodeId {
-    let id = NodeId(m.nodes.len() as u32);
-    m.nodes.push(Node {
-        id,
-        coord: [x, y, z],
-        restraint: Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    });
-    id
-}
-
-/// 2 節点の線材を追加する。
-fn push_line(m: &mut Model, a: NodeId, b: NodeId) -> ElemId {
-    let id = ElemId(m.elements.len() as u32);
-    m.elements.push(ElementData {
-        id,
-        kind: ElementKind::Beam,
-        nodes: smallvec::smallvec![a, b],
-        section: None,
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    });
-    id
-}
+use crate::grid_model::{push_line, push_node};
 
 /// 指定した平面位置に、高さ `h` の柱を 1 本立てる。
 fn push_column(m: &mut Model, x: f64, y: f64, h: f64) -> (NodeId, NodeId) {

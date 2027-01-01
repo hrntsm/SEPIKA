@@ -310,18 +310,32 @@ impl EditCommand for RestoreNodeCoord {
     }
 }
 
+fn apply_frame_edit(command: &dyn EditCommand, model: &mut Model) -> Box<dyn EditCommand> {
+    let mut candidate = model.clone();
+    let inverse = command.apply_in_transaction(model, &mut candidate);
+    if inverse.rejection().is_none() && !inverse.is_noop() {
+        *model = candidate;
+    }
+    inverse
+}
+
+fn apply_member_change(command: &dyn EditCommand, model: &mut Model) -> Box<dyn EditCommand> {
+    let inverse = command.apply_candidate(model);
+    if inverse.rejection().is_none() && !inverse.is_noop() {
+        if let Err(reason) = crate::rebuild_plate_assignments(model) {
+            return Box::new(RejectedEdit(reason));
+        }
+    }
+    inverse
+}
+
 impl EditCommand for SetNodeCoord {
     fn changes_assignment_boundaries(&self) -> bool {
         true
     }
 
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let mut candidate = model.clone();
-        let inverse = self.apply_in_transaction(model, &mut candidate);
-        if inverse.rejection().is_none() && !inverse.is_noop() {
-            *model = candidate;
-        }
-        inverse
+        apply_frame_edit(self, model)
     }
 
     fn apply_in_transaction(&self, before: &Model, model: &mut Model) -> Box<dyn EditCommand> {
@@ -335,8 +349,7 @@ impl EditCommand for SetNodeCoord {
         if let Err(reason) = validate_coordinate_loads(before, model) {
             return Box::new(RejectedEdit(reason));
         }
-        let report = model.rebuild_assignment_regions_dropping_orphan_plates();
-        if let Some(reason) = report.floor.rejection.or(report.wall.rejection) {
+        if let Err(reason) = crate::rebuild_plate_assignments(model) {
             return Box::new(RejectedEdit(reason));
         }
         inverse
@@ -537,7 +550,7 @@ impl EditCommand for DeleteNode {
             }
         }
         let removed = model.nodes.remove(idx);
-        shift_node_ids(model, |id| {
+        model.visit_node_ids(|id| {
             if id.0 > self.id.0 {
                 id.0 -= 1;
             }
@@ -578,7 +591,7 @@ pub struct InsertNode {
 impl EditCommand for InsertNode {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let id = NodeId(self.index as u32);
-        shift_node_ids(model, |nid| {
+        model.visit_node_ids(|nid| {
             if nid.0 >= id.0 {
                 nid.0 += 1;
             }
@@ -616,14 +629,6 @@ impl EditCommand for InsertNode {
     }
 }
 
-/// モデル内の全ての `NodeId` 参照（節点自身の ID を含む）に `f` を適用する。
-/// [`DeleteNode`]／[`InsertNode`] の ID 繰り上げ・繰り下げで共用する。
-/// 走査そのものはフィールド定義と同じ core 側（[`Model::visit_node_ids`]）が
-/// 単一情報源として持つ（新フィールド追加時の追随漏れを防ぐ）。
-fn shift_node_ids(model: &mut Model, f: impl FnMut(&mut NodeId)) {
-    model.visit_node_ids(f);
-}
-
 /// 部材追加。逆操作は部材削除。
 ///
 /// `elem.id` は `ElemId(model.elements.len())`（末尾の次の添字）と一致し、参照する
@@ -638,23 +643,11 @@ impl EditCommand for AddMember {
     }
 
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let mut candidate = model.clone();
-        let inverse = self.apply_in_transaction(model, &mut candidate);
-        if inverse.rejection().is_none() && !inverse.is_noop() {
-            *model = candidate;
-        }
-        inverse
+        apply_frame_edit(self, model)
     }
 
     fn apply_in_transaction(&self, _before: &Model, model: &mut Model) -> Box<dyn EditCommand> {
-        let inverse = self.apply_candidate(model);
-        if inverse.rejection().is_none() && !inverse.is_noop() {
-            let report = model.rebuild_assignment_regions_dropping_orphan_plates();
-            if let Some(reason) = report.floor.rejection.or(report.wall.rejection) {
-                return Box::new(RejectedEdit(reason));
-            }
-        }
-        inverse
+        apply_member_change(self, model)
     }
 
     fn apply_candidate(&self, model: &mut Model) -> Box<dyn EditCommand> {
@@ -841,23 +834,11 @@ impl EditCommand for DeleteMember {
     }
 
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let mut candidate = model.clone();
-        let inverse = self.apply_in_transaction(model, &mut candidate);
-        if inverse.rejection().is_none() && !inverse.is_noop() {
-            *model = candidate;
-        }
-        inverse
+        apply_frame_edit(self, model)
     }
 
     fn apply_in_transaction(&self, _before: &Model, model: &mut Model) -> Box<dyn EditCommand> {
-        let inverse = self.apply_candidate(model);
-        if inverse.rejection().is_none() && !inverse.is_noop() {
-            let report = model.rebuild_assignment_regions_dropping_orphan_plates();
-            if let Some(reason) = report.floor.rejection.or(report.wall.rejection) {
-                return Box::new(RejectedEdit(reason));
-            }
-        }
-        inverse
+        apply_member_change(self, model)
     }
 
     fn apply_candidate(&self, model: &mut Model) -> Box<dyn EditCommand> {
@@ -1005,7 +986,7 @@ impl EditCommand for DeleteMember {
                 *id = ElemId(u32::MAX);
             }
         }
-        shift_elem_ids(model, |id| {
+        model.visit_elem_ids(|id| {
             if id.0 > self.id.0 {
                 id.0 -= 1;
             }
@@ -1066,7 +1047,7 @@ impl EditCommand for InsertMember {
             return Box::new(RejectedEdit(error.to_string()));
         }
         let id = ElemId(self.index as u32);
-        shift_elem_ids(model, |eid| {
+        model.visit_elem_ids(|eid| {
             if eid.0 >= id.0 {
                 eid.0 += 1;
             }
@@ -1087,11 +1068,6 @@ impl EditCommand for InsertMember {
     fn label(&self) -> &str {
         "部材削除の取り消し"
     }
-}
-
-/// モデル内の全ての `ElemId` 参照に `f` を適用する。
-fn shift_elem_ids(model: &mut Model, f: impl FnMut(&mut ElemId)) {
-    model.visit_elem_ids(f);
 }
 
 /// 何もしないコマンド。

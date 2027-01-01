@@ -278,7 +278,7 @@ fn design_distinguishes_current_conditions_from_ambiguous_recorded_loads() {
         MemberDesignLoad::resolve(&model, Ok(load), LoadTerm::Short).term,
         LoadTerm::Long
     );
-    let mut recorded = model.clone();
+    let mut recorded = model;
     recorded.combinations.push(recorded.combinations[0].clone());
     assert!(load
         .state(&recorded)

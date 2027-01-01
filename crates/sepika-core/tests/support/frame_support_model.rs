@@ -1,7 +1,7 @@
 use sepika_core::ids::*;
 use sepika_core::model::*;
 
-pub fn rectangle(wall: bool, kinds: [ElementKind; 4]) -> Model {
+pub fn rectangle(wall: bool) -> Model {
     let mut model = Model {
         panel_zone: PanelZoneMode::None,
         ..Default::default()
@@ -53,7 +53,7 @@ pub fn rectangle(wall: bool, kinds: [ElementKind; 4]) -> Model {
     for (i, [a, b]) in [[0, 1], [1, 2], [2, 3], [3, 0]].into_iter().enumerate() {
         model.elements.push(ElementData {
             id: ElemId(i as u32),
-            kind: kinds[i],
+            kind: ElementKind::Beam,
             nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
             section: Some(SectionId(if wall && i % 2 == 1 { 1 } else { 0 })),
             local_axis: LocalAxis {
@@ -70,8 +70,8 @@ pub fn rectangle(wall: bool, kinds: [ElementKind; 4]) -> Model {
     model
 }
 
-pub fn with_plate(wall: bool, kinds: [ElementKind; 4]) -> Model {
-    let mut model = rectangle(wall, kinds);
+pub fn with_plate(wall: bool) -> Model {
+    let mut model = rectangle(wall);
     model.rebuild_assignment_regions().unwrap();
     sepika_core::region_rebuild::rebuild_floor_regions(&mut model);
     sepika_core::wall_region_rebuild::rebuild_wall_regions(&mut model);

@@ -38,7 +38,7 @@ use super::rc_bond::{
     RcUltimateBeamBondSection, RcUltimateBeamBondTensionSide, RcUltimateBondAxis,
     RcUltimateBondDemand, RcUltimateBondInput, RcUltimateBondRow, RcUltimateBondStress,
 };
-use super::rc_props::{rc_bar_props, RcBarProps, RcDirection};
+use super::rc_props::{rc_bar_props, strong_bar_props, RcBarProps, RcDirection};
 use super::rc_strength::{biaxial_margin, column_mu, member_shear_strength};
 
 const BEAM_SHEAR_UPPER_BOUND_UNVERIFIED: &str =
@@ -298,24 +298,6 @@ impl RcBondAdoption {
             return RcBondAdoption::Pending("カットオフ筋の有無・必要延長が未確認".into());
         }
         RcBondAdoption::Confirmed
-    }
-}
-
-/// `mz > 0` は下端引張、`mz < 0` は上端引張。柱と確定総応答の `mz == 0` は
-/// 上下の引張鉄筋量 `at` が小さい側を使う。
-fn strong_tension_is_top(shape: &SectionShape, mz: f64) -> bool {
-    if mz < 0.0 {
-        return true;
-    }
-    if mz > 0.0 {
-        return false;
-    }
-    let at_top = rc_bar_props(shape, RcDirection::Strong, true).map(|p| p.at);
-    let at_bottom = rc_bar_props(shape, RcDirection::Strong, false).map(|p| p.at);
-    match (at_top, at_bottom) {
-        (Some(t), Some(b)) => t < b,
-        (Some(_), None) => true,
-        _ => false,
     }
 }
 
@@ -1281,14 +1263,14 @@ fn check_member(
         }
         _ => None,
     };
-    let tension_is_top = beam_mechanism.map_or_else(
-        || strong_tension_is_top(shape, demand.mz),
-        |mechanism| {
-            (mechanism == StaticBeamHingeMechanism::ITopJBottom)
-                != (position == Some(MemberPosition::J))
-        },
-    );
-    let p = rc_bar_props(shape, RcDirection::Strong, tension_is_top).ok_or_else(invalid_rebar)?;
+    let p = if let Some(mechanism) = beam_mechanism {
+        let top = (mechanism == StaticBeamHingeMechanism::ITopJBottom)
+            != (position == Some(MemberPosition::J));
+        rc_bar_props(shape, RcDirection::Strong, top)
+    } else {
+        strong_bar_props(shape, demand.mz)
+    }
+    .ok_or_else(invalid_rebar)?;
     let (legacy_span_mm, legacy_span_issue) = match &l_clear {
         Ok(span) => (Some(*span), None),
         Err(reason)
@@ -1316,7 +1298,7 @@ fn check_member(
         }
     };
     if static_beam_rebar.is_some() && p.at <= 0.0 {
-        let reason = if tension_is_top {
+        let reason = if p.top_bar {
             "ultimate_beam_tension_rebar_missing: 上端引張の主筋がありません"
         } else {
             "ultimate_beam_tension_rebar_missing: 下端引張の主筋がありません"
@@ -1443,7 +1425,7 @@ fn check_member(
             return Ok(qsu);
         }
         // 確定総応答の曲げは絶対値のみ保持するため、片側の配筋だけでは耐力を確定できない。
-        let other = rc_bar_props(shape, RcDirection::Strong, !tension_is_top)
+        let other = rc_bar_props(shape, RcDirection::Strong, !p.top_bar)
             .ok_or("反対側の配筋を確認できません")?;
         Ok(qsu.min(capacity(&other)?))
     });
@@ -1538,7 +1520,7 @@ fn check_member(
     let biaxial_bending_margin = if let Some(sigma_y) = sigma_y
         .filter(|_| kind == MemberKind::Column && opts.biaxial_bending && legacy_span_mm.is_some())
     {
-        rc_bar_props(shape, RcDirection::Weak, tension_is_top).map(|p_y| {
+        rc_bar_props(shape, RcDirection::Weak, false).map(|p_y| {
             let mux = mu;
             let muy = column_mu(
                 p_y.b_dir, p_y.d_dir, p_y.dt, p_y.at, p_y.ag, sigma_y, fc, n_axial,

@@ -1,5 +1,7 @@
 #[path = "../../sepika-solver/tests/support/rc_wall_side_column_model.rs"]
 mod fixture;
+#[path = "../../sepika-core/tests/support/rc_rebar_model.rs"]
+mod rc_rebar_model;
 
 #[test]
 fn 壁側柱の適用外理由を保ち線形時刻歴に標準地震荷重は要求しない() {

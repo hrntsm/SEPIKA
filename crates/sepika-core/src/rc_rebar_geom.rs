@@ -33,6 +33,12 @@ pub struct BeamBendingSteel {
     pub compression: SteelSide,
 }
 
+/// せん断補強筋比 pw。補強筋 1 組の断面積 [mm²]、検討方向の幅と間隔 [mm] から求める。
+/// 幅・間隔は正の有限値を前提とし、入力の判定や補正は行わない。
+pub fn shear_reinforcement_ratio(aw_mm2: f64, width_mm: f64, pitch_mm: f64) -> f64 {
+    aw_mm2 / (width_mm * pitch_mm)
+}
+
 /// 隣接主筋のあき k' [mm]（`max(25, 1.5・dia)`）。
 fn clear_mm(dia: f64) -> f64 {
     25.0_f64.max(1.5 * dia)
@@ -44,9 +50,9 @@ fn center_spacing_mm(dia: f64) -> f64 {
 }
 
 /// 段別本数の面積 [mm²]。未入力なら空。
-fn layer_areas(counts: &[u32], main_dia: RebarSize) -> Vec<f64> {
-    let area = main_dia.area_mm2();
-    counts.iter().map(|&c| c as f64 * area).collect()
+fn layer_areas(counts: &[u32], main_dia: RebarSize) -> impl Iterator<Item = f64> + '_ {
+    let area_mm2 = main_dia.area_mm2();
+    counts.iter().map(move |&count| f64::from(count) * area_mm2)
 }
 
 /// 段別本数を重みとした縁からの重心距離 [mm]。主筋がなければ 0。
@@ -107,14 +113,14 @@ fn check_non_negative(field: &'static str, value: f64) -> Result<(), RebarGeomet
 }
 
 /// 幅方向の配筋位置 [mm]。`count==1` は中心、`count>=2` は `±half` を含む等間隔。
-fn distribute(count: u32, half: f64) -> Vec<f64> {
-    if count == 1 {
-        return vec![0.0];
-    }
-    let n = count as usize;
-    (0..n)
-        .map(|i| -half + 2.0 * half * i as f64 / (n - 1) as f64)
-        .collect()
+fn distribute(count: u32, half_mm: f64) -> impl Iterator<Item = f64> {
+    (0..count).map(move |i| {
+        if count == 1 {
+            0.0
+        } else {
+            -half_mm + 2.0 * half_mm * f64::from(i) / f64::from(count - 1)
+        }
+    })
 }
 
 /// 全点の中心間距離が `min_spacing` 以上か。同一座標も距離 0 として拒否する。
@@ -216,20 +222,14 @@ impl RcBeamRebar {
         layer_spacing_mm(self.main_dia)
     }
 
-    /// 実鉄筋座標 `[mm]` を生成する。未入力（`is_unset`）なら空。
-    ///
-    /// 生成できない配置は [`RebarGeometryError`] を返す。
-    pub fn bar_positions(&self, b: f64, d: f64) -> Result<Vec<RebarPoint>, RebarGeometryError> {
-        self.place(b, d)
-    }
-
     /// 実鉄筋座標を生成できるか検証する。未入力なら `Ok(())`。
     pub fn validate(&self, b: f64, d: f64) -> Result<(), RebarGeometryError> {
-        self.place(b, d).map(|_| ())
+        self.bar_positions(b, d).map(|_| ())
     }
 
-    /// 上端筋・下端筋をかぶり側から内側へ段配置し、幅方向は `distribute` で等間隔に並べる。
-    fn place(&self, b: f64, d: f64) -> Result<Vec<RebarPoint>, RebarGeometryError> {
+    /// 上端筋、下端筋の順に、かぶり側から内側へ並べた鉄筋座標 `[mm]`。未入力なら空。
+    /// 配置できない場合は [`RebarGeometryError`] を返す。
+    pub fn bar_positions(&self, b: f64, d: f64) -> Result<Vec<RebarPoint>, RebarGeometryError> {
         if self.is_unset() {
             return Ok(Vec::new());
         }
@@ -239,21 +239,12 @@ impl RcBeamRebar {
         check_non_negative("cover", self.cover)?;
         check_non_negative("stirrup_dia", self.stirrup.dia.designation_or_diameter_mm())?;
 
-        for (layer, &count) in self.top.iter().enumerate() {
-            if count == 0 {
+        for (location, layers) in [("上端筋", &self.top), ("下端筋", &self.bottom)] {
+            if let Some(layer) = layers.iter().position(|&count| count == 0) {
                 return Err(RebarGeometryError::InvalidLayer {
-                    location: "上端筋",
+                    location,
                     layer,
-                    count,
-                });
-            }
-        }
-        for (layer, &count) in self.bottom.iter().enumerate() {
-            if count == 0 {
-                return Err(RebarGeometryError::InvalidLayer {
-                    location: "下端筋",
-                    layer,
-                    count,
+                    count: 0,
                 });
             }
         }
@@ -273,16 +264,10 @@ impl RcBeamRebar {
         }
 
         let mut points = Vec::new();
-        for (layer, &count) in self.top.iter().enumerate() {
-            let y = d / 2.0 - (k0 + layer as f64 * s);
-            for x in distribute(count, half) {
-                points.push(RebarPoint { x, y });
-            }
-        }
-        for (layer, &count) in self.bottom.iter().enumerate() {
-            let y = -(d / 2.0 - (k0 + layer as f64 * s));
-            for x in distribute(count, half) {
-                points.push(RebarPoint { x, y });
+        for (layers, sign) in [(&self.top, 1.0), (&self.bottom, -1.0)] {
+            for (layer, &count) in layers.iter().enumerate() {
+                let y = sign * (d / 2.0 - (k0 + layer as f64 * s));
+                points.extend(distribute(count, half).map(|x| RebarPoint { x, y }));
             }
         }
 
@@ -313,22 +298,22 @@ impl RcBeamRebar {
 
     /// 上端筋の段別面積 `[mm²]`。未入力なら空。
     pub fn layer_areas_top(&self) -> Vec<f64> {
-        layer_areas(&self.top, self.main_dia)
+        layer_areas(&self.top, self.main_dia).collect()
     }
 
     /// 下端筋の段別面積 `[mm²]`。未入力なら空。
     pub fn layer_areas_bottom(&self) -> Vec<f64> {
-        layer_areas(&self.bottom, self.main_dia)
+        layer_areas(&self.bottom, self.main_dia).collect()
     }
 
     /// 上端筋の総面積 `[mm²]`。
     pub fn top_area(&self) -> f64 {
-        self.layer_areas_top().iter().sum()
+        layer_areas(&self.top, self.main_dia).sum()
     }
 
     /// 下端筋の総面積 `[mm²]`。
     pub fn bottom_area(&self) -> f64 {
-        self.layer_areas_bottom().iter().sum()
+        layer_areas(&self.bottom, self.main_dia).sum()
     }
 
     /// 上端筋の縁からの重心距離 dt `[mm]`。主筋がなければ 0。
@@ -362,22 +347,17 @@ impl RcBeamRebar {
         count as f64 * self.main_dia.area_mm2()
     }
 
+    /// 梁せい `d_mm` に対する主筋諸元を上端、下端の順に返す。
+    pub fn top_and_bottom_steel(&self, d_mm: f64) -> [SteelSide; 2] {
+        let first_mm = self.first_layer_mm();
+        let spacing_mm = self.layer_spacing_mm();
+        [&self.top, &self.bottom]
+            .map(|bars| steel_side(bars, self.main_dia, first_mm, spacing_mm, d_mm))
+    }
+
     /// 指定した引張側の曲げ検討用諸元。`tension_is_top=true` は上端側を引張とする。
     pub fn bending_steel(&self, d: f64, tension_is_top: bool) -> BeamBendingSteel {
-        let top = steel_side(
-            &self.top,
-            self.main_dia,
-            self.first_layer_mm(),
-            self.layer_spacing_mm(),
-            d,
-        );
-        let bottom = steel_side(
-            &self.bottom,
-            self.main_dia,
-            self.first_layer_mm(),
-            self.layer_spacing_mm(),
-            d,
-        );
+        let [top, bottom] = self.top_and_bottom_steel(d);
         if tension_is_top {
             BeamBendingSteel {
                 tension: top,
@@ -401,7 +381,7 @@ impl RcBeamRebar {
         if self.stirrup.pitch <= 0.0 || b <= 0.0 {
             return 0.0;
         }
-        self.aw_mm2() / (b * self.stirrup.pitch)
+        shear_reinforcement_ratio(self.aw_mm2(), b, self.stirrup.pitch)
     }
 }
 
@@ -411,20 +391,14 @@ impl RcRectColumnRebar {
         first_layer_mm(self.cover, self.hoop.dia, self.main_dia)
     }
 
-    /// 実鉄筋座標 `[mm]` を生成する。未入力（`is_unset`）なら空。
-    ///
-    /// 生成できない配置は [`RebarGeometryError`] を返す。
-    pub fn bar_positions(&self, b: f64, d: f64) -> Result<Vec<RebarPoint>, RebarGeometryError> {
-        self.place(b, d)
-    }
-
     /// 実鉄筋座標を生成できるか検証する。未入力なら `Ok(())`。
     pub fn validate(&self, b: f64, d: f64) -> Result<(), RebarGeometryError> {
-        self.place(b, d).map(|_| ())
+        self.bar_positions(b, d).map(|_| ())
     }
 
-    /// X 方向・Y 方向の段を中心対称な 2 本の配筋線として配置し、交点を 1 本に重複除去する。
-    fn place(&self, b: f64, d: f64) -> Result<Vec<RebarPoint>, RebarGeometryError> {
+    /// X・Y 方向の交点を 1 本にまとめた鉄筋座標 `[mm]`。未入力なら空。
+    /// 配置できない場合は [`RebarGeometryError`] を返す。
+    pub fn bar_positions(&self, b: f64, d: f64) -> Result<Vec<RebarPoint>, RebarGeometryError> {
         if self.is_unset() {
             return Ok(Vec::new());
         }
@@ -456,69 +430,56 @@ impl RcRectColumnRebar {
             return Err(RebarGeometryError::SpacingOrSymmetry);
         }
 
-        for (layer, &count) in self.x.iter().enumerate() {
-            let required = (2 * ny) as u32;
-            if count < required {
-                return Err(RebarGeometryError::TooFewIntersectionBars {
-                    axis: "X",
-                    layer,
-                    count,
-                    required,
-                });
-            }
-        }
-        for (layer, &count) in self.y.iter().enumerate() {
-            let required = (2 * nx) as u32;
-            if count < required {
-                return Err(RebarGeometryError::TooFewIntersectionBars {
-                    axis: "Y",
-                    layer,
-                    count,
-                    required,
-                });
+        for (axis, layers, required) in [
+            ("X", &self.x, (2 * ny) as u32),
+            ("Y", &self.y, (2 * nx) as u32),
+        ] {
+            for (layer, &count) in layers.iter().enumerate() {
+                if count < required {
+                    return Err(RebarGeometryError::TooFewIntersectionBars {
+                        axis,
+                        layer,
+                        count,
+                        required,
+                    });
+                }
             }
         }
 
-        let mut x_lines = Vec::with_capacity(2 * ny);
-        for j in 0..ny {
-            let x = b / 2.0 - k0 - j as f64 * s;
-            x_lines.push(x);
-            x_lines.push(-x);
-        }
-        x_lines.sort_by(f64::total_cmp);
-
-        let mut y_lines = Vec::with_capacity(2 * nx);
-        for i in 0..nx {
-            let y = d / 2.0 - k0 - i as f64 * s;
-            y_lines.push(y);
-            y_lines.push(-y);
-        }
-        y_lines.sort_by(f64::total_cmp);
-
-        let mut points = Vec::new();
+        let offset_mm = |size_mm: f64, layer: usize| size_mm / 2.0 - k0 - layer as f64 * s;
+        let lines = |size_mm, layers| {
+            let mut lines = Vec::with_capacity(2 * layers);
+            for i in 0..layers {
+                let pos = offset_mm(size_mm, i);
+                lines.extend([pos, -pos]);
+            }
+            lines.sort_by(f64::total_cmp);
+            lines
+        };
+        let x_lines = lines(b, ny);
+        let y_lines = lines(d, nx);
+        let mut unique = Vec::new();
+        let mut add = |point| {
+            if !unique.contains(&point) {
+                unique.push(point);
+            }
+        };
         for (i, &count) in self.x.iter().enumerate() {
-            let y = d / 2.0 - k0 - i as f64 * s;
+            let y = offset_mm(d, i);
             let coords = line_bar_coords(&x_lines, count, s)?;
             for line_y in [y, -y] {
                 for &x in &coords {
-                    points.push(RebarPoint { x, y: line_y });
+                    add(RebarPoint { x, y: line_y });
                 }
             }
         }
         for (j, &count) in self.y.iter().enumerate() {
-            let x = b / 2.0 - k0 - j as f64 * s;
+            let x = offset_mm(b, j);
             let coords = line_bar_coords(&y_lines, count, s)?;
             for line_x in [x, -x] {
                 for &y in &coords {
-                    points.push(RebarPoint { x: line_x, y });
+                    add(RebarPoint { x: line_x, y });
                 }
-            }
-        }
-
-        let mut unique: Vec<RebarPoint> = Vec::with_capacity(points.len());
-        for p in points {
-            if !unique.contains(&p) {
-                unique.push(p);
             }
         }
 
@@ -619,22 +580,32 @@ impl RcCircleColumnRebar {
         first_layer_mm(self.cover, self.hoop.dia, self.main_dia)
     }
 
-    /// 実鉄筋座標 `[mm]` を生成する。未入力（`is_unset`）なら空。
-    ///
-    /// 生成できない配置は [`RebarGeometryError`] を返す。
+    /// 半径方向 +x を起点に反時計回りに並べた鉄筋座標 `[mm]`。未入力なら空。
+    /// 配置できない場合は [`RebarGeometryError`] を返す。
     pub fn bar_positions(&self, d: f64) -> Result<Vec<RebarPoint>, RebarGeometryError> {
-        self.place(d)
+        let Some(r) = self.checked_bar_radius_mm(d)? else {
+            return Ok(Vec::new());
+        };
+        let n = self.count;
+        let mut points = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let theta = 2.0 * std::f64::consts::PI * i as f64 / n as f64;
+            points.push(RebarPoint {
+                x: r * theta.cos(),
+                y: r * theta.sin(),
+            });
+        }
+        Ok(points)
     }
 
     /// 実鉄筋座標を生成できるか検証する。未入力なら `Ok(())`。
     pub fn validate(&self, d: f64) -> Result<(), RebarGeometryError> {
-        self.place(d).map(|_| ())
+        self.checked_bar_radius_mm(d).map(|_| ())
     }
 
-    /// 円周上へ等間隔配置する。`i=0` は +x 軸、以後反時計回り。
-    fn place(&self, d: f64) -> Result<Vec<RebarPoint>, RebarGeometryError> {
+    fn checked_bar_radius_mm(&self, d: f64) -> Result<Option<f64>, RebarGeometryError> {
         if self.is_unset() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         check_positive("d", d)?;
         check_positive("main_dia", self.main_dia.designation_or_diameter_mm())?;
@@ -652,16 +623,7 @@ impl RcCircleColumnRebar {
                 return Err(RebarGeometryError::SpacingOrSymmetry);
             }
         }
-
-        let mut points = Vec::with_capacity(n as usize);
-        for i in 0..n {
-            let theta = 2.0 * std::f64::consts::PI * i as f64 / n as f64;
-            points.push(RebarPoint {
-                x: r * theta.cos(),
-                y: r * theta.sin(),
-            });
-        }
-        Ok(points)
+        Ok(Some(r))
     }
 }
 
@@ -714,32 +676,20 @@ impl RcCircleColumnRebar {
         if self.hoop.pitch <= 0.0 || width_mm <= 0.0 {
             return 0.0;
         }
-        self.aw_mm2() / (width_mm * self.hoop.pitch)
+        shear_reinforcement_ratio(self.aw_mm2(), width_mm, self.hoop.pitch)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::RebarGeometryError;
-    use crate::section_shape::one_bar_area;
-    use crate::section_shape::{BeamStirrup, CircleColumnHoop, RectColumnHoop};
+    use crate::rc_rebar_model::{beam_rebar as beam, circle_rebar, rect_column_rebar};
+    use crate::section_shape::{one_bar_area, RectColumnHoop};
+    use std::f64::consts::PI;
 
-    fn beam(top: Vec<u32>, bottom: Vec<u32>) -> RcBeamRebar {
-        RcBeamRebar {
-            main_dia: crate::section_shape::RebarSize::DiameterMm(22.0),
-            top,
-            bottom,
-            cover: 40.0,
-            stirrup: BeamStirrup {
-                dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs: 2,
-            },
-        }
-    }
+    const AREA_22_MM2: f64 = 121.0 * PI;
 
-    fn rect_column(x: Vec<u32>, y: Vec<u32>) -> RcRectColumnRebar {
+    fn rect_column_25_mm(x: Vec<u32>, y: Vec<u32>) -> RcRectColumnRebar {
         RcRectColumnRebar {
             main_dia: crate::section_shape::RebarSize::DiameterMm(25.0),
             x,
@@ -750,19 +700,6 @@ mod tests {
                 pitch: 100.0,
                 legs_x: 3,
                 legs_y: 3,
-            },
-        }
-    }
-
-    fn circle(count: u32) -> RcCircleColumnRebar {
-        RcCircleColumnRebar {
-            main_dia: crate::section_shape::RebarSize::DiameterMm(22.0),
-            count,
-            cover: 40.0,
-            hoop: CircleColumnHoop {
-                kind: crate::section_shape::CircleColumnHoopKind::Other,
-                dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
             },
         }
     }
@@ -882,7 +819,7 @@ mod tests {
 
     #[test]
     fn test_rect_column_counts_shared_corner_bars_once() {
-        let r = rect_column(vec![3], vec![3]);
+        let r = rect_column_25_mm(vec![3], vec![3]);
         let pts = r.bar_positions(500.0, 500.0).unwrap();
         assert_eq!(pts.len(), 8);
         assert_eq!(count_at_x(&pts, 177.5), 3);
@@ -892,7 +829,7 @@ mod tests {
 
     #[test]
     fn test_rect_column_preserves_bar_counts_across_multiple_layers() {
-        let r = rect_column(vec![4, 2], vec![4]);
+        let r = rect_column_25_mm(vec![4, 2], vec![4]);
         assert_eq!(r.main_count(), 12);
         let pts = r.bar_positions(500.0, 500.0).unwrap();
         assert_eq!(pts.len(), 12);
@@ -908,7 +845,7 @@ mod tests {
     #[test]
     fn test_rect_column_rejects_layers_with_fewer_bars_than_intersections() {
         assert!(matches!(
-            rect_column(vec![4, 2], vec![3]).validate(500.0, 500.0),
+            rect_column_25_mm(vec![4, 2], vec![3]).validate(500.0, 500.0),
             Err(RebarGeometryError::TooFewIntersectionBars { axis: "Y", .. })
         ));
     }
@@ -916,11 +853,11 @@ mod tests {
     #[test]
     fn test_rect_column_one_side_empty() {
         assert!(matches!(
-            rect_column(vec![3], vec![]).validate(500.0, 500.0),
+            rect_column_25_mm(vec![3], vec![]).validate(500.0, 500.0),
             Err(RebarGeometryError::InvalidLayer { .. })
         ));
         assert!(matches!(
-            rect_column(vec![], vec![3]).validate(500.0, 500.0),
+            rect_column_25_mm(vec![], vec![3]).validate(500.0, 500.0),
             Err(RebarGeometryError::InvalidLayer { .. })
         ));
     }
@@ -928,25 +865,15 @@ mod tests {
     #[test]
     fn test_rect_column_rejects_layers_that_overlap_or_exceed_available_space() {
         assert!(matches!(
-            rect_column(vec![3], vec![3]).validate(100.0, 500.0),
+            rect_column_25_mm(vec![3], vec![3]).validate(100.0, 500.0),
             Err(RebarGeometryError::LayerCollision)
         ));
         assert!(matches!(
-            rect_column(vec![3, 3, 3, 3], vec![3, 3, 3, 3]).validate(500.0, 500.0),
+            rect_column_25_mm(vec![3, 3, 3, 3], vec![3, 3, 3, 3]).validate(500.0, 500.0),
             Err(RebarGeometryError::LayerCollision)
         ));
-        let tight = RcRectColumnRebar {
-            main_dia: crate::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![8],
-            y: vec![2],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 3,
-                legs_y: 3,
-            },
-        };
+        let mut tight = rect_column_rebar(vec![8], vec![2], 3);
+        tight.hoop.legs_x = 3;
         assert!(matches!(
             tight.validate(300.0, 300.0),
             Err(RebarGeometryError::SpacingOrSymmetry)
@@ -955,7 +882,7 @@ mod tests {
 
     #[test]
     fn test_circle_bars_are_evenly_spaced_from_positive_x() {
-        let r = circle(8);
+        let r = circle_rebar(8, 100.0);
         let pts = r.bar_positions(600.0).unwrap();
         // 主筋中心の半径は300−40−10−11 mm。正八角形の対角方向の座標は半径の1/√2。
         let diagonal_mm = 239.0 / std::f64::consts::SQRT_2;
@@ -981,11 +908,11 @@ mod tests {
     #[test]
     fn test_circle_rejects_nonpositive_radius_and_short_chords() {
         assert!(matches!(
-            circle(8).validate(100.0),
+            circle_rebar(8, 100.0).validate(100.0),
             Err(RebarGeometryError::OutOfBounds)
         ));
         assert!(matches!(
-            circle(8).validate(200.0),
+            circle_rebar(8, 100.0).validate(200.0),
             Err(RebarGeometryError::SpacingOrSymmetry)
         ));
     }
@@ -997,12 +924,12 @@ mod tests {
         assert_eq!(b.validate(400.0, 600.0), Ok(()));
         assert!(b.bar_positions(400.0, 600.0).unwrap().is_empty());
 
-        let c = rect_column(vec![], vec![]);
+        let c = rect_column_25_mm(vec![], vec![]);
         assert!(c.is_unset());
         assert_eq!(c.validate(500.0, 500.0), Ok(()));
         assert!(c.bar_positions(500.0, 500.0).unwrap().is_empty());
 
-        let ci = circle(0);
+        let ci = circle_rebar(0, 100.0);
         assert!(ci.is_unset());
         assert_eq!(ci.validate(600.0), Ok(()));
         assert!(ci.bar_positions(600.0).unwrap().is_empty());
@@ -1012,23 +939,17 @@ mod tests {
     fn test_beam_section_properties() {
         let r = beam(vec![4, 2], vec![3, 2]);
         let a22 = one_bar_area(22.0);
-        let a10 = one_bar_area(10.0);
-        // k0 = 40 + 10 + 11 = 61、s = 22 + 33 = 55。
         assert_eq!(r.layer_areas_top(), vec![4.0 * a22, 2.0 * a22]);
         assert_eq!(r.layer_areas_bottom(), vec![3.0 * a22, 2.0 * a22]);
-        assert!((r.top_area() - 6.0 * a22).abs() < 1e-9);
-        assert!((r.bottom_area() - 5.0 * a22).abs() < 1e-9);
-        assert!((r.total_main_area() - 11.0 * a22).abs() < 1e-9);
-
-        let top_centroid = 61.0 + (2.0 / 6.0) * 55.0;
-        let bottom_centroid = 61.0 + (2.0 / 5.0) * 55.0;
-        assert!((r.top_centroid_from_edge() - top_centroid).abs() < 1e-9);
-        assert!((r.bottom_centroid_from_edge() - bottom_centroid).abs() < 1e-9);
-        assert!((r.top_effective_depth(600.0) - (600.0 - top_centroid)).abs() < 1e-9);
-        assert!((r.bottom_effective_depth(600.0) - (600.0 - bottom_centroid)).abs() < 1e-9);
-
-        assert!((r.aw_mm2() - 2.0 * a10).abs() < 1e-12);
-        assert!((r.pw(400.0) - 2.0 * a10 / (400.0 * 100.0)).abs() < 1e-15);
+        assert!((r.top_area() - 2_280.796_266_506_19).abs() < 1e-9);
+        assert!((r.bottom_area() - 1_900.663_555_421_825).abs() < 1e-9);
+        assert!((r.total_main_area() - 4_181.459_821_928_015).abs() < 1e-9);
+        assert!((r.top_centroid_from_edge() - 79.333_333_333_333_33).abs() < 1e-9);
+        assert!((r.bottom_centroid_from_edge() - 83.).abs() < 1e-9);
+        assert!((r.top_effective_depth(600.) - 520.666_666_666_666_6).abs() < 1e-9);
+        assert!((r.bottom_effective_depth(600.) - 517.).abs() < 1e-9);
+        assert!((r.aw_mm2() - 157.079_632_679_489_66).abs() < 1e-12);
+        assert!((r.pw(400.0) - 0.003_926_990_816_987_242).abs() < 1e-15);
         assert_eq!(r.pw(0.0), 0.0);
     }
 
@@ -1039,74 +960,38 @@ mod tests {
         let top = r.bending_steel(600.0, true);
         assert_eq!(top.tension.count, 6);
         assert_eq!(top.compression.count, 5);
-        assert!((top.tension.area_mm2 - r.top_area()).abs() < 1e-9);
-        assert!((top.compression.area_mm2 - r.bottom_area()).abs() < 1e-9);
-        assert!((top.tension.effective_depth_mm - r.top_effective_depth(600.0)).abs() < 1e-9);
-        assert!(
-            (top.compression.effective_depth_mm - r.bottom_effective_depth(600.0)).abs() < 1e-9
-        );
+        assert!((top.tension.area_mm2 - 2_280.796_266_506_19).abs() < 1e-9);
+        assert!((top.compression.area_mm2 - 1_900.663_555_421_825).abs() < 1e-9);
+        assert!((top.tension.effective_depth_mm - 520.666_666_666_666_6).abs() < 1e-9);
+        assert!((top.compression.effective_depth_mm - 517.).abs() < 1e-9);
 
         let bottom = r.bending_steel(600.0, false);
-        assert_eq!(bottom.tension.count, 5);
-        assert_eq!(bottom.compression.count, 6);
-        assert!((bottom.tension.area_mm2 - r.bottom_area()).abs() < 1e-9);
-        assert!((bottom.compression.area_mm2 - r.top_area()).abs() < 1e-9);
+        assert_eq!(bottom.tension, top.compression);
+        assert_eq!(bottom.compression, top.tension);
     }
 
     #[test]
     fn test_rect_column_section_properties() {
-        let hoop = || RectColumnHoop {
-            dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-            pitch: 100.0,
-            legs_x: 2,
-            legs_y: 3,
-        };
-        let r = RcRectColumnRebar {
-            main_dia: crate::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![3],
-            y: vec![3],
-            cover: 40.0,
-            hoop: hoop(),
-        };
-        let a22 = one_bar_area(22.0);
-        let a10 = one_bar_area(10.0);
-        assert!((r.total_main_area() - 8.0 * a22).abs() < 1e-9);
-        assert!((r.aw_x_mm2() - 2.0 * a10).abs() < 1e-12);
-        assert!((r.aw_y_mm2() - 3.0 * a10).abs() < 1e-12);
+        let r = rect_column_rebar(vec![3], vec![3], 3);
+        assert!((r.total_main_area() - 8.0 * AREA_22_MM2).abs() < 1e-9);
+        assert!((r.aw_x_mm2() - 50.0 * PI).abs() < 1e-12);
+        assert!((r.aw_y_mm2() - 75.0 * PI).abs() < 1e-12);
 
-        let multi = RcRectColumnRebar {
-            main_dia: crate::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![4, 2],
-            y: vec![4],
-            cover: 40.0,
-            hoop: hoop(),
-        };
-        assert!((multi.total_main_area() - 12.0 * a22).abs() < 1e-9);
+        let multi = rect_column_rebar(vec![4, 2], vec![4], 3);
+        assert!((multi.total_main_area() - 12.0 * AREA_22_MM2).abs() < 1e-9);
     }
 
     #[test]
     fn test_rect_column_direction_areas() {
-        let r = RcRectColumnRebar {
-            main_dia: crate::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![4, 2],
-            y: vec![4],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 3,
-            },
-        };
-        let bar_area_mm2 = std::f64::consts::PI * 11.0_f64.powi(2);
-        assert!((r.x_direction_area_mm2() - 12.0 * bar_area_mm2).abs() < 1e-9);
-        assert!((r.y_direction_area_mm2() - 8.0 * bar_area_mm2).abs() < 1e-9);
+        let r = rect_column_rebar(vec![4, 2], vec![4], 3);
+        assert!((r.x_direction_area_mm2() - 12.0 * AREA_22_MM2).abs() < 1e-9);
+        assert!((r.y_direction_area_mm2() - 8.0 * AREA_22_MM2).abs() < 1e-9);
     }
 
     #[test]
     fn 柱の標準径は最外径と標準段間隔を全段重心にも使う() {
         use crate::section_shape::{RebarSize, StandardRebar};
-        let mut r = rect_column(vec![3, 3], vec![4]);
+        let mut r = rect_column_25_mm(vec![3, 3], vec![4]);
         r.cover = 40.;
         r.main_dia = RebarSize::Standard(StandardRebar::D22);
         r.hoop.dia = RebarSize::Standard(StandardRebar::D13);
@@ -1122,39 +1007,24 @@ mod tests {
 
     #[test]
     fn test_rect_column_edge_steel() {
-        let r = RcRectColumnRebar {
-            main_dia: crate::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![4, 2],
-            y: vec![4],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 3,
-            },
-        };
-        let a1 = one_bar_area(22.0);
+        let r = rect_column_rebar(vec![4, 2], vec![4], 3);
         // k0 = 40 + 10 + 11 = 61。
         let top = r.edge_steel(RectEdge::Top, 600.0, 700.0);
         assert_eq!(top.count, 4);
-        assert!((top.area_mm2 - 4.0 * a1).abs() < 1e-9);
+        assert!((top.area_mm2 - 4.0 * AREA_22_MM2).abs() < 1e-9);
         assert!((top.centroid_from_edge_mm - 61.0).abs() < 1e-9);
         assert!((top.effective_depth_mm - 639.0).abs() < 1e-9);
 
         let left = r.edge_steel(RectEdge::Left, 600.0, 700.0);
         assert_eq!(left.count, 4);
-        assert!((left.area_mm2 - 4.0 * a1).abs() < 1e-9);
+        assert!((left.area_mm2 - 4.0 * AREA_22_MM2).abs() < 1e-9);
         assert!((left.centroid_from_edge_mm - 61.0).abs() < 1e-9);
         assert!((left.effective_depth_mm - 539.0).abs() < 1e-9);
-
-        assert_eq!(top.count, r.x[0] as usize);
-        assert_ne!(top.count, (r.x[0] + r.x[1]) as usize);
     }
 
     #[test]
     fn rect_column_edge_centroid_weights_each_layer_by_steel_area() {
-        let r = rect_column(vec![4, 2], vec![4]);
+        let r = rect_column_25_mm(vec![4, 2], vec![4]);
         let top = r.edge_steel_all_layers(RectEdge::Top, 600.0, 700.0);
         assert_eq!(top.count, 6);
         // 4本が縁から72.5 mm、2本が135 mm。
@@ -1167,11 +1037,10 @@ mod tests {
 
     #[test]
     fn test_circle_equivalent_square() {
-        let r = circle(8);
+        let r = circle_rebar(8, 100.0);
         assert_eq!(r.main_count(), 8);
-        let a1 = one_bar_area(22.0);
-        assert!((r.total_main_area() - 8.0 * a1).abs() < 1e-9);
-        assert!((r.equivalent_tension_area_mm2() - 2.0 * a1).abs() < 1e-9);
+        assert!((r.total_main_area() - 8.0 * AREA_22_MM2).abs() < 1e-9);
+        assert!((r.equivalent_tension_area_mm2() - 2.0 * AREA_22_MM2).abs() < 1e-9);
 
         let side = 600.0 * std::f64::consts::PI.sqrt() / 2.0;
         assert!((r.equivalent_square_side_mm(600.0) - side).abs() < 1e-9);
@@ -1181,7 +1050,7 @@ mod tests {
 
     #[test]
     fn test_circle_hoop_ratio_uses_two_legs_and_equivalent_square_width() {
-        let r = circle(8);
+        let r = circle_rebar(8, 100.0);
         // 直径10 mmの帯筋2本、等価正方形の辺長300√π mm、間隔100 mm。
         let side_mm = r.equivalent_square_side_mm(600.0);
         assert!((r.aw_mm2() - 157.07963267948966).abs() < 1e-12);
@@ -1202,7 +1071,7 @@ mod tests {
         assert_eq!(b.bending_steel(600.0, true).tension.count, 0);
         assert_eq!(b.bending_steel(600.0, false).compression.count, 0);
 
-        let c = rect_column(vec![], vec![]);
+        let c = rect_column_25_mm(vec![], vec![]);
         assert_eq!(c.total_main_area(), 0.0);
         let side = c.edge_steel(RectEdge::Bottom, 600.0, 700.0);
         assert_eq!(side.count, 0);
@@ -1212,7 +1081,7 @@ mod tests {
         assert_eq!(c.x_direction_area_mm2(), 0.0);
         assert_eq!(c.y_direction_area_mm2(), 0.0);
 
-        let ci = circle(0);
+        let ci = circle_rebar(0, 100.0);
         assert_eq!(ci.main_count(), 0);
         assert_eq!(ci.total_main_area(), 0.0);
         assert_eq!(ci.aw_mm2(), 0.0);

@@ -1,5 +1,4 @@
 use super::*;
-use sepika_core as core_fixture_api;
 #[path = "../../../sepika-core/tests/support/assignment_identity_model.rs"]
 mod fixture;
 

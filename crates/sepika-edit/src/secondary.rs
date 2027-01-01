@@ -783,10 +783,7 @@ impl EditCommand for SetSecondaryMemberEndSupport {
         if !secondary_ends_ok(model, &candidate) {
             return Box::new(Noop);
         }
-        ApplySecondaryAction {
-            action: SecondaryAction::SetEnds(self.member, candidate),
-        }
-        .apply(model)
+        SecondaryAction::SetEnds(self.member, candidate).apply(model)
     }
 
     fn label(&self) -> &str {
@@ -912,18 +909,7 @@ impl EditCommand for PlaceSecondaryMember {
             parent: self.parent,
             member: SecondaryMember { id, ..candidate },
         };
-        if !apply_secondary_action(model, &action) {
-            return Box::new(Noop);
-        }
-        let report = model.rebuild_assignment_regions_dropping_orphan_plates();
-        if let Some(reason) = report.floor.rejection.or(report.wall.rejection) {
-            restore_secondary(model, snapshot);
-            return Box::new(crate::RejectedEdit(reason));
-        }
-        Box::new(RestoreSecondarySnapshot {
-            snapshot,
-            redo: action,
-        })
+        action.apply_with_snapshot(model, snapshot)
     }
 
     fn label(&self) -> &str {
@@ -945,10 +931,7 @@ impl EditCommand for DeleteSecondaryMember {
         if model.secondary_member(self.member).is_none() {
             return Box::new(Noop);
         }
-        ApplySecondaryAction {
-            action: SecondaryAction::Delete(self.member),
-        }
-        .apply(model)
+        SecondaryAction::Delete(self.member).apply(model)
     }
 
     fn label(&self) -> &str {
@@ -998,10 +981,7 @@ impl EditCommand for SetSecondaryMemberEnds {
         {
             return Box::new(Noop);
         }
-        ApplySecondaryAction {
-            action: SecondaryAction::SetEnds(self.member, candidate),
-        }
-        .apply(model)
+        SecondaryAction::SetEnds(self.member, candidate).apply(model)
     }
 
     fn label(&self) -> &str {
@@ -1190,9 +1170,7 @@ struct RestoreSecondarySnapshot {
 impl EditCommand for RestoreSecondarySnapshot {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         restore_secondary(model, self.snapshot.clone());
-        Box::new(ApplySecondaryAction {
-            action: self.redo.clone(),
-        })
+        Box::new(self.redo.clone())
     }
 
     fn label(&self) -> &str {
@@ -1200,26 +1178,30 @@ impl EditCommand for RestoreSecondarySnapshot {
     }
 }
 
-/// 二次部材操作と割当領域の再構築を実行し、復元用の逆操作を返す。
-struct ApplySecondaryAction {
-    action: SecondaryAction,
-}
-
-impl EditCommand for ApplySecondaryAction {
-    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let snapshot = snapshot_secondary(model);
-        if !apply_secondary_action(model, &self.action) {
+impl SecondaryAction {
+    fn apply_with_snapshot(
+        self,
+        model: &mut Model,
+        snapshot: SecondarySnapshot,
+    ) -> Box<dyn EditCommand> {
+        if !apply_secondary_action(model, &self) {
             return Box::new(Noop);
         }
-        let report = model.rebuild_assignment_regions_dropping_orphan_plates();
-        if let Some(reason) = report.floor.rejection.or(report.wall.rejection) {
+        if let Err(reason) = crate::rebuild_plate_assignments(model) {
             restore_secondary(model, snapshot);
             return Box::new(crate::RejectedEdit(reason));
         }
         Box::new(RestoreSecondarySnapshot {
             snapshot,
-            redo: self.action.clone(),
+            redo: self,
         })
+    }
+}
+
+impl EditCommand for SecondaryAction {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let snapshot = snapshot_secondary(model);
+        self.clone().apply_with_snapshot(model, snapshot)
     }
 
     fn label(&self) -> &str {
@@ -1228,12 +1210,16 @@ impl EditCommand for ApplySecondaryAction {
 }
 
 #[cfg(test)]
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use frame_members::{beam, node};
     use sepika_core::ids::{ElemId, FloorRegionId, NodeId, WallRegionId};
     use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, FloorRegion, ForceRegime, LocalAxis, Node,
-        SecondaryMemberAnchor, SlabPlate, SupportMemberId, WallRegion,
+        FloorRegion, SecondaryMemberAnchor, SlabPlate, SupportMemberId, WallRegion,
     };
 
     /// 4 辺を柱・梁で囲んだ 1 壁領域のモデル（XY ではなく XZ 面内）。
@@ -1256,35 +1242,6 @@ mod tests {
             vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         ));
         model
-    }
-
-    fn node(id: u32, coord: [f64; 3]) -> Node {
-        Node {
-            id: NodeId(id),
-            coord,
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn beam(id: u32, a: u32, b: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
     }
 
     fn anchor(elem: u32, position: f64) -> SecondaryMemberAnchor {

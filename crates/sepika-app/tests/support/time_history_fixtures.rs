@@ -1,10 +1,10 @@
 fn fixture() -> App {
     let mut app = App::default();
     app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
-    app.session_mut().core.analysis_cfg.threads = 1;
-    app.session_mut().core.analysis_cfg.th_record_every = 3;
+    app.core.analysis_cfg.threads = 1;
+    app.core.analysis_cfg.th_record_every = 3;
     app.generate_stories_action();
-    app.session_mut().ensure_preparation();
+    app.ensure_preparation();
     assert!(
         app.core.scoped.last_error.is_none(),
         "{:?}",

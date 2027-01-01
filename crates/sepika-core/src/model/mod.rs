@@ -98,8 +98,6 @@ pub use wall_side_column::*;
 pub use wall_weight::*;
 
 #[cfg(test)]
-use crate as core_fixture_api;
-#[cfg(test)]
 #[path = "../../tests/support/assignment_identity_model.rs"]
 mod assignment_fixture;
 #[cfg(test)]

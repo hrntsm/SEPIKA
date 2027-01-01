@@ -857,8 +857,8 @@ pub(super) fn member_strength_issue(
                 }
             }
             if !elastic_wall_girder {
-                for top_tension in [false, true] {
-                    let steel = rebar.bending_steel(*d, top_tension).tension;
+                let [top, bottom] = rebar.top_and_bottom_steel(*d);
+                for (label, steel) in [("下端", bottom), ("上端", top)] {
                     if let Err(error) = sepika_section::rc_capacity::rc_rebar_ratios(
                         *b,
                         *d,
@@ -867,9 +867,8 @@ pub(super) fn member_strength_issue(
                         sepika_section::rc_capacity::RcAlphaSection::Rectangular,
                     ) {
                         return Some(format!(
-                            "部材 ID {} の{}引張時の鉄筋比入力が不正です: {error}",
-                            data.id.0,
-                            if top_tension { "上端" } else { "下端" }
+                            "部材 ID {} の{label}引張時の鉄筋比入力が不正です: {error}",
+                            data.id.0
                         ));
                     }
                 }

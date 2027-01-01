@@ -1,7 +1,7 @@
 use super::*;
 use crate::factory::StrengthBasis;
 use approx::assert_relative_eq;
-use sepika_core::model::{AnalysisKind, ElementKind, EndCondition, Model};
+use sepika_core::model::{AnalysisKind, EndCondition, Model};
 use sepika_material::uniaxial::Bilinear;
 
 pub(super) fn bilinear_member() -> FiberBeam {
@@ -287,14 +287,12 @@ fn failed_trial_snapshot_checkpoint_revert_and_retry_preserve_axial_history() {
 
 #[test]
 fn public_fiber_factory_keep_axial_plasticity_for_fixed_pinned_and_semirigid_ends() {
-    let kind = ElementKind::Beam;
     for end in [
         EndCondition::Fixed,
         EndCondition::Pinned,
         EndCondition::SemiRigid { k_theta: 1e9 },
     ] {
         let mut model = super::tests::build_test_model(Some(80000.0));
-        model.elements[0].kind = kind;
         model.elements[0].end_cond = [end, end];
         model.elements[0].plastic_zone = Some(300.0);
         model.sections[0].j = 1e6;
@@ -331,7 +329,7 @@ fn public_fiber_factory_keep_axial_plasticity_for_fixed_pinned_and_semirigid_end
         let force = axial(member.as_mut(), 6.0, &mut previous, true, &ctx);
         assert!(
             force > 0.0 && force < 0.7 * initial * 6.0,
-            "{kind:?} {end:?}: N={force}, Kel={initial}"
+            "{end:?}: N={force}, Kel={initial}"
         );
         assert!(member.tangent_stiffness(&ctx).get(6, 6) < 0.2 * initial);
         let unloaded = axial(member.as_mut(), 5.5, &mut previous, false, &ctx);
@@ -615,9 +613,7 @@ fn original_rc_factory_combined_point_two_mm_trial_reaches_material_equilibrium(
 
 #[test]
 fn usual_factory_fiber_failed_trials_keep_exact_committed_and_trial_states() {
-    let kind = ElementKind::Beam;
     let mut model = super::tests::rc_fiber_model();
-    model.elements[0].kind = kind;
     model.elements[0].plastic_zone = Some(250.0);
     let ctx = Ctx { model: &model };
     let mut member = crate::factory::build_nonlinear_behavior(

@@ -425,7 +425,7 @@ fn rc断面の配筋に鉄筋を割り当てると解析できる() {
     let rc = SectionShape::RcColumnRect {
         b: 400.0,
         d: 600.0,
-        rebar: rebar_layout.clone(),
+        rebar: rebar_layout,
     };
     // 0.4 m × 0.6 m × 3 m、入力密度 2.4 t/m³ と重力加速度 9.80665 m/s² による自重の半分。
     let self_weight_at_top_n = 8_472.945_6;

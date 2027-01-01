@@ -1850,6 +1850,7 @@ impl Report<'_> {
                                     .enumerate()
                                     .map(|(j, h)| HingeRow {
                                         id: format!("{prefix}{j}"),
+                                        #[cfg(not(target_arch = "wasm32"))]
                                         label: format!(
                                             "{label} {name} step {} 部材 #{}",
                                             h.step, h.elem.0

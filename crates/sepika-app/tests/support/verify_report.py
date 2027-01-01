@@ -329,7 +329,8 @@ def verify(archive):
             assert f'href="{link}"' in row, key
         if "/earlier_hinges/" in ref["pointer"]:
             assert f'href="#{key}"' in row, key
-        cells = [plain(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)[:-1]]
+        html_cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)[:-1]
+        cells = [plain(c) for c in html_cells]
         assert cells and cells == rows.pop((ref["markdown"], ref["html"] + "#" + key)), key
         recorded(data, ref, key, cells)
         if not pages:
@@ -338,7 +339,8 @@ def verify(archive):
         if re.fullmatch(r"/positions/\d+", ref["pointer"]):
             assert f"検定比{cells[2]}／判定{cells[3]}" in body, (key, n)
         assert 0 <= body.find(compact(cells[0])) < len(texts[n - 1]), (key, n)
-        for cell in cells:
+        for raw in html_cells:
+            cell = plain(raw.replace("<li>", "•"))
             assert compact(cell) in body, (key, n, cell[:60])
     assert not rows, rows.keys()
 
@@ -378,16 +380,32 @@ def verify(archive):
             area = paper[captions[key]:end]
         for gap in fig["gaps"]:
             assert gap in unescape_md(block), (key, gap)
-        values = list(fig["gaps"])
-        for item in fig["items"]:
+            value = compact(gap)
+            assert value in svg and (not pages or value in area), (key, value[:60])
+
+        # 荷重変形曲線の全点は SVG で照合し、印刷の記号明細は Ds・Qu の評価点を照合する。
+        plot = fig.get("plot") or {}
+        curves = plot.get("curves", [])
+        marked = set()
+        if curves:
+            for curve in curves:
+                for point in (curve["ds_index"], curve["qu_index"]):
+                    if point is not None:
+                        assert 0 <= point < curve["count"], key
+                        marked.add(curve["start"] + point)
+            samples = plot["samples"]
+            assert len(samples) == len(fig["items"]), key
+            assert marked == {i for i, sample in enumerate(samples) if sample["marked"]}, key
+        for i, item in enumerate(fig["items"]):
             if item.get("target"):
                 target = item["target"]
                 ref = refs["locations"][target]
                 anchor = ref["html"] + "#" + target
                 assert f'href="../../{anchor}" target="_parent"' in source, key
-            values.extend((item["label"], item["detail"]))
-        for value in map(compact, values):
-            assert value in svg and (not pages or value in area), (key, value[:60])
+            for value in map(compact, (item["label"], item["detail"])):
+                assert value in svg, (key, value[:60])
+                if pages and (not curves or i in marked):
+                    assert value in area, (key, value[:60])
     print(f"{len(docs)} 巻　{len(texts)} 頁　根拠 {len(refs['locations'])} 件　図 {len(figures)} 件")
 
 

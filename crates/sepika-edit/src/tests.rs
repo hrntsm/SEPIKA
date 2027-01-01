@@ -828,14 +828,6 @@ fn radius_edit_updates_only_shape_properties_and_restores_basis() {
                     radius_mm: None
                 })
             ));
-            assert_eq!(model.sections[0], changed);
-            stack.undo(&mut model);
-            assert_eq!(model.sections[0], direct);
-            stack.undo(&mut model);
-            assert_eq!(model.sections[0], original);
-            stack.redo(&mut model);
-            stack.redo(&mut model);
-            assert_eq!(model.sections[0], changed);
         } else {
             assert!(stack.run(
                 &mut model,
@@ -867,15 +859,15 @@ fn radius_edit_updates_only_shape_properties_and_restores_basis() {
             stack.redo(&mut model);
             assert_eq!(model.sections[0], unknown);
             stack.undo(&mut model);
-            assert_eq!(model.sections[0], changed);
-            stack.undo(&mut model);
-            assert_eq!(model.sections[0], direct);
-            stack.undo(&mut model);
-            assert_eq!(model.sections[0], original);
-            stack.redo(&mut model);
-            stack.redo(&mut model);
-            assert_eq!(model.sections[0], changed);
         }
+        assert_eq!(model.sections[0], changed);
+        stack.undo(&mut model);
+        assert_eq!(model.sections[0], direct);
+        stack.undo(&mut model);
+        assert_eq!(model.sections[0], original);
+        stack.redo(&mut model);
+        stack.redo(&mut model);
+        assert_eq!(model.sections[0], changed);
         let expected = changed.with_surface_radius(Some(25.0)).unwrap();
         assert!(stack.run(
             &mut model,
@@ -2639,7 +2631,7 @@ fn test_nodal_loads_are_indexed_and_allow_duplicates_per_node() {
         vec![first.clone(), second.clone()]
     );
 
-    let mut edited = second.clone();
+    let mut edited = second;
     edited.values[2] = -80.0;
     stack.run(
         &mut model,
@@ -2845,7 +2837,7 @@ fn test_sync_slab_loads_to_case_keeps_manual_and_replaces_auto() {
             name: "床荷重(自動)".into(),
             kind: LoadCaseKind::Dead,
             nodal: Vec::new(),
-            member: auto_member.clone(),
+            member: auto_member,
         }),
     );
     assert_eq!(model.load_cases[0].member.len(), 2);
@@ -3580,7 +3572,7 @@ fn test_set_steel_design_attr_add_replace_and_remove_roundtrip() {
             attr: attr2.clone(),
         }),
     );
-    assert_eq!(model.steel_design_attrs, vec![attr2.clone()]);
+    assert_eq!(model.steel_design_attrs, vec![attr2]);
 
     stack.undo(&mut model);
     assert_eq!(model.steel_design_attrs, vec![attr1.clone()]);
@@ -7901,79 +7893,13 @@ fn add_member_rejects_frame_node_counts_without_changing_model_or_history() {
     }
 }
 
+#[path = "../../sepika-core/tests/support/rc_section_reference.rs"]
+mod rc_section_reference;
+
 mod rc_section_purpose {
+    use super::rc_section_reference::purpose_shapes;
     use super::*;
     use sepika_core::model::{FrameSectionUse, SecondaryMemberKind, WallRegion};
-    use sepika_core::section_shape::*;
-
-    fn shapes() -> Vec<(
-        SectionShape,
-        FrameSectionUse,
-        SecondaryMemberKind,
-        &'static str,
-    )> {
-        vec![
-            (
-                SectionShape::RcBeamRect {
-                    b: 300.0,
-                    d: 500.0,
-                    rebar: RcBeamRebar {
-                        main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                        top: vec![3],
-                        bottom: vec![4],
-                        cover: 40.0,
-                        stirrup: BeamStirrup {
-                            dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                            pitch: 150.0,
-                            legs: 2,
-                        },
-                    },
-                },
-                FrameSectionUse::Girder,
-                SecondaryMemberKind::Post,
-                "RC 梁用断面は大梁・小梁専用",
-            ),
-            (
-                SectionShape::RcColumnRect {
-                    b: 600.0,
-                    d: 600.0,
-                    rebar: RcRectColumnRebar {
-                        main_dia: sepika_core::section_shape::RebarSize::DiameterMm(19.0),
-                        x: vec![4],
-                        y: vec![4],
-                        cover: 40.0,
-                        hoop: RectColumnHoop {
-                            dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                            pitch: 150.0,
-                            legs_x: 2,
-                            legs_y: 2,
-                        },
-                    },
-                },
-                FrameSectionUse::Column,
-                SecondaryMemberKind::Beam,
-                "RC 柱用断面は柱・間柱専用",
-            ),
-            (
-                SectionShape::RcColumnCircle {
-                    d: 600.0,
-                    rebar: RcCircleColumnRebar {
-                        main_dia: sepika_core::section_shape::RebarSize::DiameterMm(19.0),
-                        count: 12,
-                        cover: 40.0,
-                        hoop: CircleColumnHoop {
-                            kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
-                            dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                            pitch: 150.0,
-                        },
-                    },
-                },
-                FrameSectionUse::Column,
-                SecondaryMemberKind::Beam,
-                "RC 柱用断面は柱・間柱専用",
-            ),
-        ]
-    }
 
     fn reject_unchanged(model: &Model, command: Box<dyn EditCommand>, reason: &str) {
         let mut actual = model.clone();
@@ -8007,7 +7933,7 @@ mod rc_section_purpose {
 
     #[test]
     fn rc_shape_creation_and_edit_reject_incompatible_explicit_frame_use() {
-        for (shape, correct, _, reason) in shapes() {
+        for (shape, correct, _, reason) in purpose_shapes() {
             shape.validate_rebar().unwrap();
             for wrong in [
                 FrameSectionUse::Girder,
@@ -8048,7 +7974,7 @@ mod rc_section_purpose {
 
     #[test]
     fn rc_secondary_inverse_kinds_reject_creation_assignment_and_referenced_shape_edit() {
-        for (shape, correct, wrong_kind, reason) in shapes() {
+        for (shape, correct, wrong_kind, reason) in purpose_shapes() {
             {
                 let usage = Some(correct);
                 for assigned in [false, true] {
@@ -8157,7 +8083,7 @@ mod rc_section_purpose {
 
     #[test]
     fn rc_primary_inverse_use_is_rejected_before_member_creation_or_assignment() {
-        for (shape, correct, _, reason) in shapes() {
+        for (shape, correct, _, reason) in purpose_shapes() {
             let wrong = if correct == FrameSectionUse::Column {
                 FrameSectionUse::Girder
             } else {

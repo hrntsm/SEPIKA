@@ -1,4 +1,5 @@
 use super::*;
+use crate::statics::simple_beam::ss_beam;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId, StoryId};
 use sepika_core::model::{
@@ -72,16 +73,15 @@ fn combined_story_shears_use_every_case_for_availability_and_only_nonzero_values
 }
 
 #[test]
-fn no_long_axial_column_targets_fiber_by_section_use() {
+fn 長期の柱軸変形を無視する対象を断面用途で判定する() {
     let mut model = Model::default();
     let mut section = Section::zero(SectionId(0), "C1".into());
     section.frame_use = Some(FrameSectionUse::Column);
     model.sections.push(section);
     model.stress_cfg.no_long_axial_column = true;
-    let kind = ElementKind::Beam;
     let elem = ElementData {
         id: ElemId(0),
-        kind,
+        kind: ElementKind::Beam,
         nodes: smallvec::smallvec![],
         section: Some(SectionId(0)),
         local_axis: LocalAxis {
@@ -147,89 +147,6 @@ fn simply_supported_udl_midspan_moment() {
         "end Mz should be ~0, got {}",
         end_mz_max
     );
-}
-
-/// 単純梁モデル（長さ l、i:ピン+ねじり拘束, j:ローラ）を指定の部材荷重で作る。
-fn ss_beam(l: f64, member: Vec<MemberLoad>) -> Model {
-    Model {
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask(0b001111),
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [l, 0.0, 0.0],
-                restraint: Dof6Mask(0b000110),
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-        ],
-        elements: vec![ElementData {
-            id: ElemId(0),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }],
-        sections: vec![Section {
-            frame_use: Some(FrameSectionUse::Girder),
-            id: SectionId(0),
-            name: "s".into(),
-            area: 1000.0,
-            iy: 1.0e7,
-            iz: 1.0e7,
-            j: 1.0e6,
-            depth: 200.0,
-            width: 100.0,
-            as_y: 800.0,
-            as_z: 800.0,
-            floor: None,
-            panel_thickness: None,
-            thickness: None,
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        }],
-        materials: vec![Material {
-            approved_rebar: Default::default(),
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "m".into(),
-            category: MaterialCategory::Steel,
-            young: 205000.0,
-            poisson: 0.3,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: None,
-        }],
-        load_cases: vec![LoadCase {
-            origin: Default::default(),
-            kind: Default::default(),
-            id: LoadCaseId(1),
-            name: "lc".into(),
-            nodal: vec![],
-            member,
-        }],
-        ..Default::default()
-    }
 }
 
 fn owned_udl_model() -> Model {
@@ -380,10 +297,8 @@ fn wall_normal_release_retains_loaded_support_balance_without_end_moments() {
 
 #[test]
 fn ordinary_fixed_udl_reactions_balance_original_force_and_moment() {
-    let kind = ElementKind::Beam;
     let mut model = owned_udl_model();
     model.nodes[1].coord = [6000.0, 0.0, 0.0];
-    model.elements[0].kind = kind;
     model.elements[0].local_axis.ref_vector = [0.0, 1.0, 0.0];
     model.load_cases[0].member[0] = sepika_core::model::MemberLoad::manual(
         model.elements[0].id,
@@ -1972,10 +1887,9 @@ fn assert_scalar_response(result: &StaticOnce, force: f64, factor: f64) {
 fn static_public_paths_adopt_all_column_kinds_and_load_classifications() {
     use crate::statics::analysis::Analysis;
     use sepika_core::model::LoadCaseKind::*;
-    let elem_kind = ElementKind::Beam;
     for column in [true, false] {
         for enabled in [false, true] {
-            let mut model = scalar_axial_model(elem_kind, column);
+            let mut model = scalar_axial_model(ElementKind::Beam, column);
             model.stress_cfg.no_long_axial_column = enabled;
             for (i, kind) in [Dead, Live, Snow, Other, LiveSeismic, Wind, Seismic]
                 .into_iter()
@@ -2105,7 +2019,6 @@ fn invalid_young_modulus_reaches_both_public_static_entries_as_same_reason() {
 #[test]
 fn invalid_beam_shear_modulus_is_rejected_by_public_static_entries_and_constructor() {
     use sepika_element::frame::beam::BeamElement;
-    let kind = ElementKind::Beam;
     for (shear, poisson) in [
         (Some(f64::NAN), 0.3),
         (Some(f64::INFINITY), 0.3),
@@ -2118,11 +2031,10 @@ fn invalid_beam_shear_modulus_is_rejected_by_public_static_entries_and_construct
         (None, f64::INFINITY),
     ] {
         let mut model = ss_beam(1000.0, vec![]);
-        model.elements[0].kind = kind;
         model.materials[0].shear = shear;
         model.materials[0].poisson = poisson;
         let error = match BeamElement::try_new(&model.elements[0], &model) {
-            Ok(_) => panic!("{kind:?}: G={shear:?}, nu={poisson} が受理された"),
+            Ok(_) => panic!("G={shear:?}, nu={poisson} が受理された"),
             Err(error) => error,
         };
         assert!(
@@ -2141,7 +2053,6 @@ fn invalid_beam_shear_modulus_is_rejected_by_public_static_entries_and_construct
     }
     for (shear, poisson) in [(None, 0.3), (Some(80000.0), -1.0)] {
         let mut model = ss_beam(1000.0, vec![]);
-        model.elements[0].kind = kind;
         model.materials[0].shear = shear;
         model.materials[0].poisson = poisson;
         assert!(BeamElement::try_new(&model.elements[0], &model).is_ok());

@@ -83,12 +83,10 @@ impl DiagnosticScope {
             Self::Combo(_) => Stage::Combination,
             Self::Modal => Stage::Modal,
             Self::Pushover(..) => Stage::Pushover,
-            Self::History { lumped: true, .. } => Stage::LumpedTimeHistory,
-            Self::History { .. } => Stage::TimeHistory,
+            Self::History { lumped: true, .. } | Self::Wave(true) => Stage::LumpedTimeHistory,
+            Self::History { lumped: false, .. } | Self::Wave(false) => Stage::TimeHistory,
             Self::Lumped => Stage::Lumped,
             Self::Design | Self::Floor => Stage::Design,
-            Self::Wave(true) => Stage::LumpedTimeHistory,
-            Self::Wave(false) => Stage::TimeHistory,
             Self::Ultimate(..) => Stage::Ultimate,
             Self::Holding(..) => Stage::Holding,
         }
@@ -225,6 +223,15 @@ impl DiagnosticSection {
             rows: vec![],
         }
     }
+    fn from_validation(scope: DiagnosticScope, valid: Result<(), String>) -> Self {
+        let mut section = Self::new(scope, Status::Current);
+        if let Err(reason) = valid {
+            section.status = Status::Stale;
+            section.add(Diagnostic::new("D09015", DiagSeverity::Info, reason));
+        }
+        section
+    }
+
     pub(in crate::app) fn add(&mut self, d: Diagnostic) {
         self.rows.push(d.into());
     }
@@ -574,18 +581,6 @@ impl App {
         self.record_attempt(scope, diagnostic);
         self.report_error(error);
     }
-    fn diagnostic_section(
-        &self,
-        scope: DiagnosticScope,
-        valid: Result<(), String>,
-    ) -> DiagnosticSection {
-        let mut section = DiagnosticSection::new(scope, Status::Current);
-        if let Err(reason) = valid {
-            section.status = Status::Stale;
-            section.add(Diagnostic::new("D09015", DiagSeverity::Info, reason));
-        }
-        section
-    }
 
     pub(super) fn preparation_section(&self) -> DiagnosticSection {
         let state = &self.core.scoped;
@@ -746,7 +741,7 @@ impl App {
             let Some((_, response)) = b.time_histories.iter().find(|(id, _)| *id == case.id) else {
                 continue;
             };
-            let mut row = self.diagnostic_section(
+            let mut row = DiagnosticSection::from_validation(
                 Scope::History {
                     lumped: false,
                     nonlinear: case.nonlinear,
@@ -790,7 +785,7 @@ impl App {
             let Some((_, result)) = b.lumped_results.iter().find(|(id, _)| *id == case.id) else {
                 continue;
             };
-            let mut row = self.diagnostic_section(
+            let mut row = DiagnosticSection::from_validation(
                 Scope::History {
                     lumped: true,
                     nonlinear: case.nonlinear,
@@ -822,7 +817,10 @@ impl App {
                 .any(|(k, _)| *k == ResultInputKey::Design)
         {
             if let Err(reason) = self.require_design_input() {
-                sections.push(self.diagnostic_section(Scope::Design, Err(reason)));
+                sections.push(DiagnosticSection::from_validation(
+                    Scope::Design,
+                    Err(reason),
+                ));
             } else {
                 let has_floor = !b.beam_checks.is_empty() || !b.slab_checks.is_empty();
                 if has_floor {
@@ -1060,13 +1058,13 @@ impl App {
         });
         if let Some(b) = &state.results {
             for (key, _) in b.statics.iter() {
-                sections.push(self.diagnostic_section(
+                sections.push(DiagnosticSection::from_validation(
                     Scope::Static(*key),
                     self.require_result_input(ResultInputKey::Static(*key)),
                 ));
             }
             for (name, combo) in &b.combos {
-                let mut row = self.diagnostic_section(
+                let mut row = DiagnosticSection::from_validation(
                     Scope::Combo(combo.id),
                     if recorded {
                         self.require_input_record(ResultInputKey::Combo(combo.id))
@@ -1078,7 +1076,7 @@ impl App {
                 sections.push(row);
             }
             if b.modal.is_some() {
-                sections.push(self.diagnostic_section(
+                sections.push(DiagnosticSection::from_validation(
                     Scope::Modal,
                     self.require_result_input(ResultInputKey::Modal),
                 ));
@@ -1088,9 +1086,10 @@ impl App {
                 if b.has_design_results() {
                     match self.recorded_design(b) {
                         Ok(record) => sections.extend(record.diagnostics.iter().cloned()),
-                        Err(reason) => {
-                            sections.push(self.diagnostic_section(Scope::Design, Err(reason)))
-                        }
+                        Err(reason) => sections.push(DiagnosticSection::from_validation(
+                            Scope::Design,
+                            Err(reason),
+                        )),
                     }
                 }
             } else {

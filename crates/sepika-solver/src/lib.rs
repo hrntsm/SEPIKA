@@ -22,5 +22,14 @@ pub mod statics;
 #[cfg(test)]
 extern crate self as sepika_solver;
 #[cfg(test)]
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
+#[cfg(test)]
 #[path = "../tests/support/mechanics.rs"]
 mod mechanics;
+#[cfg(test)]
+#[path = "../tests/support/pushover_column_model.rs"]
+mod pushover_column_model;
+#[cfg(test)]
+#[path = "../../sepika-core/tests/support/rc_rebar_model.rs"]
+mod rc_rebar_model;

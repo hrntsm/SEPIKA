@@ -3,7 +3,7 @@
 //! 実配筋モデル（梁・矩形柱・円形柱）の差異を [`rc_bar_props`] が吸収し、
 //! 検定ロジックへ共通の [`RcBarProps`] を渡す。
 
-use sepika_core::rc_rebar_geom::RectEdge;
+use sepika_core::rc_rebar_geom::{shear_reinforcement_ratio, RectEdge};
 use sepika_core::section_shape::RebarSize;
 use sepika_core::section_shape::{
     RcBeamRebar, RcCircleColumnRebar, RcRectColumnRebar, SectionShape,
@@ -20,8 +20,8 @@ pub(crate) enum RcDirection {
 
 /// RC 検定方向の諸元。実配筋モデルの各用途を共通化する。
 ///
-/// `b_dir`・`d_dir` は検討方向の幅・せい [mm]、`at`・`ac`・`ag` は引張側・圧縮側・
-/// 全主筋断面積 [mm²]、`dt` は引張縁〜引張鉄筋重心 [mm]、`d_eff` は有効せい [mm]、
+/// `b_dir`・`d_dir` は検討方向の幅・せい [mm]、`at`・`ag` は引張側・全主筋断面積 [mm²]。
+/// `dt` は引張縁〜引張鉄筋重心 [mm]、`d_eff` は有効せい [mm]。
 /// `pw` は検討方向のせん断補強筋比。`top_bar` は梁の上端主筋を引張側とする場合 true で、
 /// 付着検定の上端筋低減（`αt`）に用いる。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,7 +29,6 @@ pub(crate) struct RcBarProps {
     pub b_dir: f64,
     pub d_dir: f64,
     pub at: f64,
-    pub ac: f64,
     pub ag: f64,
     pub d_eff: f64,
     pub dt: f64,
@@ -47,7 +46,7 @@ pub(crate) struct RcBarProps {
 ///
 /// 対象外（RC 以外・対応しない形状）・未入力・実配筋を生成できない配筋・
 /// 有効せいが 0 以下なら `None`。
-/// `tension_is_top` は梁の曲げ引張側で、柱・円形柱では無視する。
+/// `tension_is_top` は梁・矩形柱の強軸曲げの引張側。弱軸・円形柱では無視する。
 pub(crate) fn rc_bar_props(
     shape: &SectionShape,
     direction: RcDirection,
@@ -65,15 +64,23 @@ pub(crate) fn rc_bar_props(
     }
 }
 
-/// せん断補強筋比 `Aw/(b·s)`。`b`・`s` が 0 以下なら 0。
-fn pw_from_aw(aw: f64, b_dir: f64, pitch: f64) -> f64 {
-    if b_dir <= 0.0 || pitch <= 0.0 {
-        return 0.0;
+/// 強軸曲げは正で下端引張、負で上端引張。符号を選べないときは算定できる側のうち
+/// 引張鉄筋量の小さい側を使い、同量なら下端とする。
+pub(crate) fn strong_bar_props(shape: &SectionShape, mz_nmm: f64) -> Option<RcBarProps> {
+    let props = |top| rc_bar_props(shape, RcDirection::Strong, top);
+    if mz_nmm < 0.0 {
+        return props(true);
     }
-    aw / (b_dir * pitch)
+    if mz_nmm > 0.0 {
+        return props(false);
+    }
+    match (props(true), props(false)) {
+        (Some(top), Some(bottom)) if top.at < bottom.at => Some(top),
+        (top, bottom) => bottom.or(top),
+    }
 }
 
-/// 新 `RcBeamRect`（強軸のみ）の諸元。弱軸は `None`。
+/// `RcBeamRect`（強軸のみ）の諸元。弱軸は `None`。
 fn rc_beam_rect_props(
     b: f64,
     d: f64,
@@ -84,16 +91,11 @@ fn rc_beam_rect_props(
     if direction == RcDirection::Weak {
         return None;
     }
-    if b <= 0.0
-        || d <= 0.0
-        || rebar.is_unset()
-        || rebar.main_dia.designation_or_diameter_mm() <= 0.0
-    {
+    if rebar.is_unset() {
         return None;
     }
     rebar.validate(b, d).ok()?;
-    let bending = rebar.bending_steel(d, tension_is_top);
-    let steel = bending.tension;
+    let steel = rebar.bending_steel(d, tension_is_top).tension;
     if steel.effective_depth_mm <= 0.0 {
         return None;
     }
@@ -101,7 +103,6 @@ fn rc_beam_rect_props(
         b_dir: b,
         d_dir: d,
         at: steel.area_mm2,
-        ac: bending.compression.area_mm2,
         ag: rebar.total_main_area(),
         d_eff: steel.effective_depth_mm,
         dt: steel.centroid_from_edge_mm,
@@ -116,7 +117,7 @@ fn rc_beam_rect_props(
     })
 }
 
-/// 新 `RcColumnRect` の諸元。強軸は上下辺、弱軸は左右辺の最外段 1 列を引張側とする。
+/// `RcColumnRect` の諸元。強軸は上下辺、弱軸は左右辺の最外段 1 列を引張側とする。
 fn rc_column_rect_props(
     b: f64,
     d: f64,
@@ -124,11 +125,7 @@ fn rc_column_rect_props(
     direction: RcDirection,
     tension_is_top: bool,
 ) -> Option<RcBarProps> {
-    if b <= 0.0
-        || d <= 0.0
-        || rebar.is_unset()
-        || rebar.main_dia.designation_or_diameter_mm() <= 0.0
-    {
+    if rebar.is_unset() {
         return None;
     }
     rebar.validate(b, d).ok()?;
@@ -154,7 +151,6 @@ fn rc_column_rect_props(
         b_dir,
         d_dir,
         at: steel.area_mm2,
-        ac: steel.area_mm2,
         ag: rebar.total_main_area(),
         d_eff: steel.effective_depth_mm,
         dt: steel.centroid_from_edge_mm,
@@ -164,16 +160,20 @@ fn rc_column_rect_props(
         shear_dia: rebar.hoop.dia,
         shear_pitch: rebar.hoop.pitch,
         shear_legs,
-        pw: pw_from_aw(aw, b_dir, rebar.hoop.pitch),
+        pw: if rebar.hoop.pitch <= 0.0 {
+            0.0
+        } else {
+            shear_reinforcement_ratio(aw, b_dir, rebar.hoop.pitch)
+        },
         top_bar: false,
     })
 }
 
-/// 新 `RcColumnCircle` の諸元。等価正方形断面として扱い、方向によらず同じ値を返す。
+/// `RcColumnCircle` の諸元。等価正方形断面として扱い、方向によらず同じ値を返す。
 ///
 /// 円形帯筋は 1 組 2 本（閉鎖フープ、検討方向あたり 2 本）として `shear_legs`・`pw` を算定する。
 fn rc_column_circle_props(d: f64, rebar: &RcCircleColumnRebar) -> Option<RcBarProps> {
-    if d <= 0.0 || rebar.is_unset() || rebar.main_dia.designation_or_diameter_mm() <= 0.0 {
+    if rebar.is_unset() {
         return None;
     }
     rebar.validate(d).ok()?;
@@ -182,24 +182,18 @@ fn rc_column_circle_props(d: f64, rebar: &RcCircleColumnRebar) -> Option<RcBarPr
     if side <= 0.0 || d_eff <= 0.0 {
         return None;
     }
-    let cover = rebar.cover;
-    let shear_dia = rebar.hoop.dia;
-    let main_dia = rebar.main_dia;
-    let dt = rebar.first_layer_mm();
-    let at = rebar.equivalent_tension_area_mm2();
     let n_tension = (f64::from(rebar.count) / 4.0).round() as u32;
     Some(RcBarProps {
         b_dir: side,
         d_dir: side,
-        at,
-        ac: at,
+        at: rebar.equivalent_tension_area_mm2(),
         ag: rebar.total_main_area(),
         d_eff,
-        dt,
-        main_dia,
+        dt: rebar.first_layer_mm(),
+        main_dia: rebar.main_dia,
         n_tension,
-        cover,
-        shear_dia,
+        cover: rebar.cover,
+        shear_dia: rebar.hoop.dia,
         shear_pitch: rebar.hoop.pitch,
         shear_legs: 2,
         pw: rebar.pw(side),
@@ -210,139 +204,90 @@ fn rc_column_circle_props(d: f64, rebar: &RcCircleColumnRebar) -> Option<RcBarPr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::section_shape::{one_bar_area, BeamStirrup, CircleColumnHoop, RectColumnHoop};
+    use crate::rc_bar_model::{beam_shape, column_circle_shape, column_rect_shape};
 
-    fn beam_shape() -> SectionShape {
-        SectionShape::RcBeamRect {
-            b: 400.0,
-            d: 600.0,
-            rebar: RcBeamRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                top: vec![4, 2],
-                bottom: vec![3, 2],
-                cover: 40.0,
-                stirrup: BeamStirrup {
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs: 2,
-                },
-            },
-        }
-    }
-
-    fn column_rect_shape() -> SectionShape {
-        SectionShape::RcColumnRect {
-            b: 600.0,
-            d: 700.0,
-            rebar: RcRectColumnRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                x: vec![4, 2],
-                y: vec![4],
-                cover: 40.0,
-                hoop: RectColumnHoop {
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs_x: 2,
-                    legs_y: 3,
-                },
-            },
-        }
-    }
-
-    fn column_circle_shape() -> SectionShape {
-        SectionShape::RcColumnCircle {
-            d: 600.0,
-            rebar: RcCircleColumnRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                count: 8,
-                cover: 40.0,
-                hoop: CircleColumnHoop {
-                    kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                },
-            },
+    #[test]
+    fn beam_tension_face_selects_area_count_and_centroid() {
+        let shape = beam_shape(vec![4, 2], vec![3, 2]);
+        for (top, count, at_mm2, dt_mm) in [
+            (true, 6, 2_280.796_266_506_19, 79.333_333_333_333_33),
+            (false, 5, 1_900.663_555_421_825, 83.0),
+        ] {
+            let p = rc_bar_props(&shape, RcDirection::Strong, top).unwrap();
+            assert!((p.at - at_mm2).abs() < 1e-9);
+            assert!((p.dt - dt_mm).abs() < 1e-9);
+            assert!((p.ag - 4_181.459_821_928_015).abs() < 1e-9);
+            assert_eq!(p.n_tension, count);
+            assert_eq!(p.top_bar, top);
         }
     }
 
     #[test]
-    fn test_rc_beam_rect_top_tension() {
-        let p = rc_bar_props(&beam_shape(), RcDirection::Strong, true).unwrap();
-        let a1 = one_bar_area(22.0);
-        assert!((p.at - 6.0 * a1).abs() < 1e-9);
-        assert!((p.ac - 5.0 * a1).abs() < 1e-9);
-        assert!((p.dt - (61.0 + 2.0 / 6.0 * 55.0)).abs() < 1e-9);
-        assert!((p.ag - 11.0 * a1).abs() < 1e-9);
-        assert_eq!(p.n_tension, 6);
-        assert!(p.top_bar);
-    }
-
-    #[test]
-    fn test_rc_beam_rect_bottom_tension() {
-        let p = rc_bar_props(&beam_shape(), RcDirection::Strong, false).unwrap();
-        let a1 = one_bar_area(22.0);
-        assert!((p.at - 5.0 * a1).abs() < 1e-9);
-        assert!((p.ac - 6.0 * a1).abs() < 1e-9);
-        assert!((p.dt - (61.0 + 2.0 / 5.0 * 55.0)).abs() < 1e-9);
-        assert_eq!(p.n_tension, 5);
-        assert!(!p.top_bar);
+    fn 強軸曲げがゼロなら引張鉄筋量の小さい側を同量なら下端を採る() {
+        for (top, bottom, expected_top) in [(2, 3, true), (3, 2, false), (3, 3, false)] {
+            let shape = beam_shape(vec![top], vec![bottom]);
+            let p = strong_bar_props(&shape, 0.0).unwrap();
+            assert_eq!(p.top_bar, expected_top, "上端 {top} 本、下端 {bottom} 本");
+        }
     }
 
     #[test]
     fn test_rc_beam_rect_weak_none() {
-        assert!(rc_bar_props(&beam_shape(), RcDirection::Weak, true).is_none());
+        assert!(
+            rc_bar_props(&beam_shape(vec![4, 2], vec![3, 2]), RcDirection::Weak, true).is_none()
+        );
     }
 
     #[test]
-    fn test_rc_column_rect_strong_props() {
-        let p = rc_bar_props(&column_rect_shape(), RcDirection::Strong, true).unwrap();
-        let a1 = one_bar_area(22.0);
-        let a10 = one_bar_area(10.0);
-        assert!((p.b_dir - 600.0).abs() < 1e-9);
-        assert!((p.d_dir - 700.0).abs() < 1e-9);
-        assert!((p.at - 4.0 * a1).abs() < 1e-9);
-        assert!((p.ac - 4.0 * a1).abs() < 1e-9);
-        assert!((p.ag - 12.0 * a1).abs() < 1e-9);
-        assert!((p.dt - 61.0).abs() < 1e-9);
-        assert!((p.d_eff - 639.0).abs() < 1e-9);
-        assert_eq!(p.n_tension, 4);
-        assert_eq!(p.shear_legs, 2);
-        assert!(!p.top_bar);
-        assert!((p.pw - 2.0 * a10 / (600.0 * 100.0)).abs() < 1e-15);
-    }
-
-    #[test]
-    fn test_rc_column_rect_weak_props() {
-        let p = rc_bar_props(&column_rect_shape(), RcDirection::Weak, true).unwrap();
-        let a1 = one_bar_area(22.0);
-        let a10 = one_bar_area(10.0);
-        assert!((p.b_dir - 700.0).abs() < 1e-9);
-        assert!((p.d_dir - 600.0).abs() < 1e-9);
-        assert!((p.at - 4.0 * a1).abs() < 1e-9);
-        assert!((p.ag - 12.0 * a1).abs() < 1e-9);
-        assert!((p.dt - 61.0).abs() < 1e-9);
-        assert!((p.d_eff - 539.0).abs() < 1e-9);
-        assert_eq!(p.n_tension, 4);
-        assert_eq!(p.shear_legs, 3);
-        assert!((p.pw - 3.0 * a10 / (700.0 * 100.0)).abs() < 1e-15);
+    fn rectangular_column_uses_directional_hoops_and_outer_bars() {
+        let shape = column_rect_shape(vec![4, 2], vec![4]);
+        for (direction, b_mm, d_mm, effective_mm, legs, pw) in [
+            (
+                RcDirection::Strong,
+                600.,
+                700.,
+                639.,
+                2,
+                0.002_617_993_877_991_494_5,
+            ),
+            (
+                RcDirection::Weak,
+                700.,
+                600.,
+                539.,
+                3,
+                0.003_365_992_128_846_206_6,
+            ),
+        ] {
+            let p = rc_bar_props(&shape, direction, true).unwrap();
+            assert!((p.b_dir - b_mm).abs() < 1e-9);
+            assert!((p.d_dir - d_mm).abs() < 1e-9);
+            assert!((p.at - 1_520.530_844_337_46).abs() < 1e-9);
+            assert!((p.ag - 4_561.592_533_012_38).abs() < 1e-9);
+            assert!((p.dt - 61.0).abs() < 1e-9);
+            assert!((p.d_eff - effective_mm).abs() < 1e-9);
+            assert_eq!(p.n_tension, 4);
+            assert_eq!(p.shear_legs, legs);
+            assert!(!p.top_bar);
+            assert!((p.pw - pw).abs() < 1e-15);
+        }
     }
 
     #[test]
     fn test_rc_column_circle_equivalent_square() {
-        let p = rc_bar_props(&column_circle_shape(), RcDirection::Strong, true).unwrap();
-        let a1 = one_bar_area(22.0);
-        let a10 = one_bar_area(10.0);
-        let side = (std::f64::consts::PI * 600.0 * 600.0 / 4.0).sqrt();
+        let shape = column_circle_shape(8, 100.0);
+        let p = rc_bar_props(&shape, RcDirection::Strong, true).unwrap();
+        let side = 531.736_155_271_654_8;
         assert!((p.b_dir - side).abs() < 1e-9);
         assert!((p.d_dir - side).abs() < 1e-9);
-        assert!((p.at - 2.0 * a1).abs() < 1e-9);
-        assert!((p.ag - 8.0 * a1).abs() < 1e-9);
+        assert!((p.at - 760.265_422_168_73).abs() < 1e-9);
+        assert!((p.ag - 3_041.061_688_674_92).abs() < 1e-9);
         assert!((p.dt - 61.0).abs() < 1e-9);
         assert_eq!(p.n_tension, 2);
         assert_eq!(p.shear_legs, 2);
         assert!(!p.top_bar);
-        assert!((p.pw - 2.0 * a10 / (side * 100.0)).abs() < 1e-15);
-        let weak = rc_bar_props(&column_circle_shape(), RcDirection::Weak, false).unwrap();
+        assert!((p.pw - 0.002_954_089_751_509_193_4).abs() < 1e-15);
+        let weak = rc_bar_props(&shape, RcDirection::Weak, false).unwrap();
         assert_eq!(p, weak);
     }
 
@@ -352,30 +297,15 @@ mod tests {
         use crate::LoadTerm;
         use sepika_core::units::ConcreteClass;
 
-        let circle = |pitch: f64| SectionShape::RcColumnCircle {
-            d: 600.0,
-            rebar: RcCircleColumnRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                count: 8,
-                cover: 40.0,
-                hoop: CircleColumnHoop {
-                    kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
-                    dia: RebarSize::DiameterMm(10.0),
-                    pitch,
-                },
-            },
-        };
-        let with_hoop = circle(100.0);
-        let without_hoop = circle(100_000.0);
+        let with_hoop = column_circle_shape(8, 100.0);
+        let without_hoop = column_circle_shape(8, 100_000.0);
 
-        let p = rc_bar_props(&with_hoop, RcDirection::Strong, true).unwrap();
-        let p0 = rc_bar_props(&without_hoop, RcDirection::Strong, true).unwrap();
-        assert!(p.pw > 0.0, "円形柱の pw が正: pw={}", p.pw);
-        assert!(p0.pw < p.pw, "pitch 大では pw が小さい");
-
-        let allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD345"), false);
         let props = axis_props_from_shape(&with_hoop, RcDirection::Strong, true).unwrap();
         let props0 = axis_props_from_shape(&without_hoop, RcDirection::Strong, true).unwrap();
+        assert!(props.pw > 0.0, "円形柱の pw が正: pw={}", props.pw);
+        assert!(props0.pw < props.pw, "pitch 大では pw が小さい");
+
+        let allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD345"), false);
         let qa = shear_capacity(&props, &allow, Some(1.5), LoadTerm::Short, true, true).unwrap();
         let qa0 = shear_capacity(&props0, &allow, Some(1.5), LoadTerm::Short, true, true).unwrap();
         assert!(qa > qa0, "許容せん断: with={qa}, without={qa0}");
@@ -383,75 +313,21 @@ mod tests {
 
     #[test]
     fn test_rc_props_unset_none() {
-        let beam = SectionShape::RcBeamRect {
-            b: 400.0,
-            d: 600.0,
-            rebar: RcBeamRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                top: vec![],
-                bottom: vec![],
-                cover: 40.0,
-                stirrup: BeamStirrup {
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs: 2,
-                },
-            },
-        };
-        assert!(rc_bar_props(&beam, RcDirection::Strong, true).is_none());
-
-        let column = SectionShape::RcColumnRect {
-            b: 600.0,
-            d: 700.0,
-            rebar: RcRectColumnRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                x: vec![],
-                y: vec![],
-                cover: 40.0,
-                hoop: RectColumnHoop {
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs_x: 2,
-                    legs_y: 3,
-                },
-            },
-        };
-        assert!(rc_bar_props(&column, RcDirection::Strong, true).is_none());
-
-        let circle = SectionShape::RcColumnCircle {
-            d: 600.0,
-            rebar: RcCircleColumnRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                count: 0,
-                cover: 40.0,
-                hoop: CircleColumnHoop {
-                    kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                },
-            },
-        };
-        assert!(rc_bar_props(&circle, RcDirection::Strong, true).is_none());
+        for shape in [
+            beam_shape(vec![], vec![]),
+            column_rect_shape(vec![], vec![]),
+            column_circle_shape(0, 100.0),
+        ] {
+            assert!(
+                rc_bar_props(&shape, RcDirection::Strong, true).is_none(),
+                "{shape:?}"
+            );
+        }
     }
 
     #[test]
     fn test_rc_props_inconsistent_column_none() {
-        let column = SectionShape::RcColumnRect {
-            b: 600.0,
-            d: 700.0,
-            rebar: RcRectColumnRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                x: vec![4, 2],
-                y: vec![3],
-                cover: 40.0,
-                hoop: RectColumnHoop {
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs_x: 2,
-                    legs_y: 3,
-                },
-            },
-        };
+        let column = column_rect_shape(vec![4, 2], vec![3]);
         assert!(rc_bar_props(&column, RcDirection::Strong, true).is_none());
         assert!(rc_bar_props(&column, RcDirection::Weak, true).is_none());
     }

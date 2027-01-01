@@ -123,15 +123,14 @@ impl Form {
                 loads == 0 || self.loads.is_some(),
                 "手入力部材荷重 {loads} 件を複写するか選択してください"
             );
-            let mut offsets = self.offsets_mm.clone();
-            if k == Kind::Array {
-                offsets = array(delta, self.counts(), s, view)?;
+            let offsets = if k == Kind::Array {
+                array(delta, self.counts(), s, view)?
             } else {
-                offsets.push(delta);
-            }
+                self.offsets_mm.iter().copied().chain([delta]).collect()
+            };
             let count = offsets.len();
             draft.ops.push(Box::new(EditFrameMembers::Copy {
-                members: ids.clone(),
+                members: ids,
                 offsets_mm: offsets.clone(),
                 member_loads: self.loads == Some(true),
             }));

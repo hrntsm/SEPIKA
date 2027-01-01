@@ -105,49 +105,24 @@ mod tests {
     }
 
     #[test]
-    fn is_seismic_wall_boundary_thickness_ok() {
-        let inp = WallJudgeInput {
-            thickness: 120.0,
-            r0: 0.1,
-            has_slit: false,
-        };
-        assert!(is_seismic_wall(&inp));
-    }
-
-    #[test]
-    fn is_seismic_wall_boundary_r0_ok() {
-        let inp = WallJudgeInput {
-            thickness: 150.0,
-            r0: 0.4,
-            has_slit: false,
-        };
-        assert!(is_seismic_wall(&inp));
-    }
-
-    #[test]
-    fn is_seismic_wall_false_when_slit_present() {
-        let inp = WallJudgeInput {
-            thickness: 150.0,
-            r0: 0.1,
-            has_slit: true,
-        };
-        assert!(!is_seismic_wall(&inp));
-    }
-
-    #[test]
-    fn is_seismic_wall_false_when_thin_or_large_opening() {
-        let thin = WallJudgeInput {
-            thickness: 119.999,
-            r0: 0.1,
-            has_slit: false,
-        };
-        assert!(!is_seismic_wall(&thin));
-
-        let big_opening = WallJudgeInput {
-            thickness: 150.0,
-            r0: 0.400_001,
-            has_slit: false,
-        };
-        assert!(!is_seismic_wall(&big_opening));
+    fn seismic_wall_includes_thickness_and_opening_limits_and_excludes_slits() {
+        for (thickness_mm, r0, has_slit, expected) in [
+            (120.0, 0.1, false, true),
+            (119.999, 0.1, false, false),
+            (150.0, 0.4, false, true),
+            (150.0, 0.400_001, false, false),
+            (150.0, 0.1, true, false),
+        ] {
+            let input = WallJudgeInput {
+                thickness: thickness_mm,
+                r0,
+                has_slit,
+            };
+            assert_eq!(
+                is_seismic_wall(&input),
+                expected,
+                "厚さ {thickness_mm} mm、開口周比 {r0}、スリット {has_slit}"
+            );
+        }
     }
 }

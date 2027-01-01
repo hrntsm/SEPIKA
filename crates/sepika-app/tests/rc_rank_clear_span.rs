@@ -6,6 +6,8 @@ mod holding_clear_span;
 use holding_clear_span::rc_rank_portal;
 #[path = "../../sepika-solver/tests/support/rc_wall_side_column_model.rs"]
 mod rc_fixture;
+#[path = "../../sepika-core/tests/support/rc_rebar_model.rs"]
+mod rc_rebar_model;
 
 #[test]
 fn nonpositive_rc_clear_span_stops_preparation() {

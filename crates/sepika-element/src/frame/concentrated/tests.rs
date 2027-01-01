@@ -1,47 +1,9 @@
 use super::*;
+use crate::frame::test_support::make_test_beam;
 use approx::assert_relative_eq;
-use sepika_core::ids::{ElemId, NodeId};
+use sepika_core::ids::ElemId;
 use sepika_core::model::RigidZone;
 use sepika_material::uniaxial::Bilinear;
-
-fn make_test_beam() -> crate::frame::beam::BeamElement {
-    crate::frame::beam::BeamElement {
-        id: ElemId(0),
-        e: 205000.0,
-        g: 78846.15,
-        a: 80000.0,
-        iy: 1.0666667e9,
-        iz: 1.0666667e9,
-        j: 0.0,
-        as_y: 66666.67,
-        as_z: 66666.67,
-        length: 3000.0,
-        mass_properties: sepika_core::model::SectionMassProperties::default(),
-        mass_properties_error: None,
-        nodes: [NodeId(0), NodeId(1)],
-        axis: crate::transform::LocalFrame {
-            rot: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        },
-        rigid: RigidZone::default(),
-        end_cond: [
-            sepika_core::model::EndCondition::Fixed,
-            sepika_core::model::EndCondition::Fixed,
-        ],
-        rotations: [[None; 3]; 2],
-        column_base: None,
-        post_restraints: None,
-        torsion_release: [false, false],
-        full_span_girder_loads: false,
-        eval_sections: vec![0.0, 0.5, 1.0],
-        section: None,
-        material: None,
-        committed_disp: [0.0; 12],
-        trial_disp: [0.0; 12],
-        committed_member_loads: Vec::new(),
-        trial_member_loads: Vec::new(),
-        local_stiffness_cache: std::sync::OnceLock::new(),
-    }
-}
 
 fn make_test_element() -> ConcentratedSpringBeam {
     let elastic = make_test_beam();

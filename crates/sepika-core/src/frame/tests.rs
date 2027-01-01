@@ -1,45 +1,9 @@
 //! 構面の切り出しのテスト。
 
 use super::*;
-use crate::dof::Dof6Mask;
-use crate::ids::{ElemId, NodeId};
-use crate::model::{
-    Axis, AxisGroup, AxisGroupKind, AxisSource, ElementData, EndCondition, ForceRegime, LocalAxis,
-    Node, Story,
-};
-
-fn push_node(m: &mut Model, x: f64, y: f64, z: f64) -> NodeId {
-    let id = NodeId(m.nodes.len() as u32);
-    m.nodes.push(Node {
-        id,
-        coord: [x, y, z],
-        restraint: Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    });
-    id
-}
-
-fn push_line(m: &mut Model, a: NodeId, b: NodeId) -> ElemId {
-    let id = ElemId(m.elements.len() as u32);
-    m.elements.push(ElementData {
-        id,
-        kind: ElementKind::Beam,
-        nodes: smallvec::smallvec![a, b],
-        section: None,
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    });
-    id
-}
+use crate::grid_model::{push_line, push_node};
+use crate::ids::NodeId;
+use crate::model::{Axis, AxisGroup, AxisGroupKind, AxisSource, Story};
 
 /// X 方向の平行芯グループ 1 つ（原点 (0,0)・方向角 270°）を持つモデル。
 fn x_group(axes: Vec<Axis>) -> AxisGroup {

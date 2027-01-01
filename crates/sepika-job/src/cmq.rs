@@ -110,15 +110,12 @@ pub fn cmq_traces(
     for (elem, loads) in grouped_loads(model, case, include) {
         let data = model.element(elem).ok_or("対象の大梁がありません")?;
         let section = cmq_with_rigid_zone(model, data, &loads)?.section;
-        let ends = model
-            .primary_frame_axis_ends(data)
-            .map_err(|e| e.to_string())?
-            .unwrap_or_else(|| {
-                [
-                    model.nodes[data.nodes[0].index()].coord,
-                    model.nodes[data.nodes[1].index()].coord,
-                ]
-            });
+        let ends = model.primary_frame_axis_ends(data)?.unwrap_or_else(|| {
+            [
+                model.nodes[data.nodes[0].index()].coord,
+                model.nodes[data.nodes[1].index()].coord,
+            ]
+        });
         let axes = sepika_core::geom::vec3::local_frame_axes(
             ends[0],
             ends[1],

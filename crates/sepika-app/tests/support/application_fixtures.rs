@@ -539,49 +539,6 @@ pub(super) fn dummy_th(time: Vec<f64>) -> sepika_solver::dynamic::timehistory::R
     }
 }
 
-pub(super) fn select_holding_points(app: &mut App) {
-    use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
-    let dir = app.core.scoped.pushover_view_dir;
-    let Some(bundle) = &mut app.session_mut().core.scoped.results else {
-        return;
-    };
-    for po in [&mut bundle.pushover_x, &mut bundle.pushover_y]
-        .into_iter()
-        .flatten()
-    {
-        let Some(step) = po.capacity_curve.last().map(|p| p.step) else {
-            continue;
-        };
-        if let Ok(mut ds) = po.evaluation_point(
-            EvaluationPurpose::Ds,
-            dir,
-            step,
-            "テストの明示採用点".into(),
-        ) {
-            let mut ids: std::collections::BTreeSet<_> =
-                po.member_response.iter().map(|r| r.elem).collect();
-            if let Some(walls) = &po.wall_history {
-                ids.extend(walls.iter().map(|r| r.elem));
-            }
-            ds.member_capacities_n = ids.into_iter().map(|id| (id, 1_000_000.0)).collect();
-            po.ds_evaluation = Some(ds);
-            if po.termination
-                == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached
-            {
-                continue;
-            }
-            po.capacity_evaluation = po
-                .evaluation_point(
-                    EvaluationPurpose::HoldingCapacity,
-                    dir,
-                    step,
-                    "テストの明示採用点".into(),
-                )
-                .ok();
-        }
-    }
-}
-
 fn fes_718_ready_app() -> App {
     let mut app = App::default();
     app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
@@ -589,7 +546,7 @@ fn fes_718_ready_app() -> App {
     app.run_seismic(SeismicDir::X);
     app.run_seismic(SeismicDir::Y);
     assert!(app.core.scoped.last_error.is_none());
-    app.session_mut().core.analysis_cfg.push_steps = 10;
+    app.core.analysis_cfg.push_steps = 10;
     app.run_pushover();
     select_holding_points(&mut app);
     assert!(app.core.scoped.last_error.is_none());

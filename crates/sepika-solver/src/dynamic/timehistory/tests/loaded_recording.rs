@@ -17,7 +17,7 @@ use std::sync::{
     Arc,
 };
 
-fn model(rotated: bool, kind: ElementKind) -> Model {
+fn model(rotated: bool) -> Model {
     let mut model = Model {
         nodes: (0..2)
             .map(|i| Node {
@@ -61,7 +61,7 @@ fn model(rotated: bool, kind: ElementKind) -> Model {
     };
     model.elements.push(ElementData {
         id: ElemId(10),
-        kind,
+        kind: ElementKind::Beam,
         nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
         section: Some(SectionId(0)),
         local_axis: LocalAxis {
@@ -115,9 +115,8 @@ fn close(actual: f64, expected: f64) {
 
 #[test]
 fn loaded_recording_keeps_signed_udl_sections_and_unstored_step_peaks() {
-    let kind = ElementKind::Beam;
     for rotated in [false, true] {
-        let model = model(rotated, kind);
+        let model = model(rotated);
         let map = DofMap::build(&model);
         let mut behaviors = vec![member(&model)];
         let wave = GroundMotion {
@@ -179,7 +178,7 @@ fn loaded_recording_point_force_keeps_left_limit_and_both_ends() {
     use crate::common::member_response::{ConfirmedTimeHistoryStep, MemberIndices};
 
     for rotated in [false, true] {
-        let model = model(rotated, ElementKind::Beam);
+        let model = model(rotated);
         let mut beam = FiberBeam::with_plastic_zone(
             &model.elements[0],
             &model,
@@ -323,7 +322,7 @@ impl ElementBehavior for Probe {
 #[test]
 fn loaded_recording_rejects_bad_owner_before_legacy_getters_and_restores_step() {
     for failure in 1..=11 {
-        let mut model = model(false, ElementKind::Beam);
+        let mut model = model(false);
         let mut second = model.elements[0].clone();
         second.id = ElemId(11);
         model.elements.push(second);
@@ -378,7 +377,7 @@ fn loaded_recording_rejects_bad_owner_before_legacy_getters_and_restores_step() 
 
 #[test]
 fn loaded_recording_rejects_count_mismatch_and_preserves_nonowner_sections() {
-    let model = model(false, ElementKind::Beam);
+    let model = model(false);
     assert!(member_forces_nonlinear(&model, &[]).is_err());
     let b = Probe {
         inner: FiberBeam::with_plastic_zone(

@@ -14,16 +14,8 @@ fn frame() -> App {
     app
 }
 
-fn reopen(app: &mut App) -> App {
-    let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
-    app.save_project_to(path.clone());
-    assert_eq!(app.core.scoped.last_error, None);
-    let mut restored = App::default();
-    restored.open_project_from(path.clone());
-    std::fs::remove_file(path).unwrap();
-    assert_eq!(restored.core.scoped.last_error, None);
-    restored
-}
+#[path = "support/project_file.rs"]
+mod project_file;
 
 fn wait(mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -47,7 +39,7 @@ fn analysis_design_and_saved_result_validity_use_only_the_public_api() {
     let checks = &app.current_design_results().unwrap().member_checks;
     assert!(!checks.is_empty());
     let expected = bincode::serialize(checks).unwrap();
-    let mut restored = reopen(&mut app);
+    let mut restored = project_file::reopen(app);
     restored.require_selected_static_input().unwrap();
     assert_eq!(
         bincode::serialize(&restored.current_design_results().unwrap().member_checks).unwrap(),

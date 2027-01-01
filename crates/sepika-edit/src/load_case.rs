@@ -579,7 +579,7 @@ impl EditCommand for DeleteSlab {
 
         let removed = model.slabs.remove(idx);
         let target = self.id.0;
-        shift_slab_ids(model, |id| {
+        model.visit_slab_ids(|id| {
             if id.0 > target {
                 id.0 -= 1;
             }
@@ -618,7 +618,7 @@ impl EditCommand for InsertSlab {
             return Box::new(Noop);
         }
         let id = SlabId(self.index as u32);
-        shift_slab_ids(model, |x| {
+        model.visit_slab_ids(|x| {
             if x.0 >= id.0 {
                 x.0 += 1;
             }
@@ -647,20 +647,28 @@ impl EditCommand for InsertSlab {
     }
 }
 
-/// モデル内の全ての `SlabId` 参照（床板自身の ID・床領域の `slab_ids`）に `f` を適用する。
-fn shift_slab_ids(model: &mut Model, f: impl FnMut(&mut SlabId)) {
-    model.visit_slab_ids(f);
-}
-
 /// 準備計算の確定済み作業コピーを、重量・質量・荷重とともに一括採用する。
 pub struct ApplyPreparedModel {
     pub prepared: Model,
 }
 
+impl ApplyPreparedModel {
+    pub(crate) fn adopt(
+        candidate: Result<Model, String>,
+        model: &mut Model,
+    ) -> Box<dyn EditCommand> {
+        match candidate {
+            Ok(next) => Box::new(Self {
+                prepared: std::mem::replace(model, next),
+            }),
+            Err(reason) => Box::new(RejectedEdit(reason)),
+        }
+    }
+}
+
 impl EditCommand for ApplyPreparedModel {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let previous = std::mem::replace(model, self.prepared.clone());
-        Box::new(Self { prepared: previous })
+        Self::adopt(Ok(self.prepared.clone()), model)
     }
 
     fn label(&self) -> &str {

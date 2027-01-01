@@ -1,15 +1,7 @@
-#[path = "fixtures/rc_beam_asymmetric_model.rs"]
-mod rc_beam;
-#[path = "fixtures/rc_column_axial_boundary_model.rs"]
-mod rc_column;
-#[path = "fixtures/rc_column_strength.rs"]
-mod rc_column_strength;
-#[path = "fixtures/rc_standard_beam_model.rs"]
-mod rc_standard_beam;
-#[path = "fixtures/rc_transversely_supported_column_model.rs"]
-mod supported_column;
+#[path = "fixtures/rebar_category_model.rs"]
+mod rebar_category_model;
+use rebar_category_model::*;
 
-use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, MaterialId};
 use sepika_core::model::{default_combinations, default_load_cases, MaterialCategory, Model};
 use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
@@ -44,14 +36,6 @@ fn assert_diagnostic(reason: &str, model: &Model, member: &str, category: Materi
     ] {
         assert!(reason.contains(text), "{text}: {reason}");
     }
-}
-
-fn rc_members(beam: Model) -> [(Model, &'static str); 3] {
-    [
-        (beam, "RC梁"),
-        (supported_column::model(false), "RC柱"),
-        (supported_column::model(true), "RC柱"),
-    ]
 }
 
 fn allowable(
@@ -237,15 +221,6 @@ fn ultimate(model: &Model, demand: MemberDemand, opts: &UltimateShearOptions) ->
     result
 }
 
-fn set_ultimate_input(model: &mut Model) {
-    model.load_cases = default_load_cases();
-    model.combinations = default_combinations();
-    model.ultimate_gravity_combination = Some(0);
-    model.nodes[1].restraint = Dof6Mask::FIXED;
-    model.elements[0].rigid_zone.face_i = Some(0.0);
-    model.elements[0].rigid_zone.face_j = Some(0.0);
-}
-
 #[test]
 fn ultimate_withholds_shear_and_bond_and_keeps_independent_moment_and_axial_capacity() {
     for (mut model, member) in rc_members(rc_beam::model(false)) {
@@ -398,7 +373,7 @@ fn arakawa_mean_uses_unamplified_shear_rebar_strength_and_checks_its_limits() {
         biaxial_shear: true,
         ..Default::default()
     };
-    for (mut model, _) in rc_members(rc_beam::model(false)).into_iter().take(2) {
+    for (mut model, _) in rectangular_members(rc_beam::model(false)) {
         set_ultimate_input(&mut model);
         assign_shear_rebar(&mut model, MaterialCategory::Rebar);
         let material = model.sections[0].shear_rebar_material.unwrap().index();
@@ -530,7 +505,7 @@ fn allowable_shear_uses_the_supported_grade_table_with_infinite_fy() {
 
 #[test]
 fn ultimate_is_unchecked_without_shear_reinforcement() {
-    for (mut model, member) in rc_members(rc_beam::model(false)).into_iter().take(2) {
+    for (mut model, member) in rectangular_members(rc_beam::model(false)) {
         set_ultimate_input(&mut model);
         match model.sections[0].shape.as_mut().unwrap() {
             SectionShape::RcBeamRect { rebar, .. } => rebar.stirrup.legs = 0,
@@ -542,9 +517,7 @@ fn ultimate_is_unchecked_without_shear_reinforcement() {
         }
         let normal = model.clone();
         assign_shear_rebar(&mut model, MaterialCategory::Concrete);
-        let opts = UltimateShearOptions {
-            ..Default::default()
-        };
+        let opts = UltimateShearOptions::default();
         let demand = MemberDemand {
             min_axial_for_shear_n: Some(0.0),
             ..MemberDemand::from_pushover(0.0, -1e7, 0.0, 10e6, 0.0, 0.0)
@@ -774,9 +747,7 @@ fn both_invalid_rebar_assignments_keep_independent_failures_and_both_diagnostics
             min_axial_for_shear_n: Some(0.0),
             ..MemberDemand::from_pushover(0.0, 0.0, 0.0, 10e6, 0.0, 0.0)
         },
-        &UltimateShearOptions {
-            ..Default::default()
-        },
+        &UltimateShearOptions::default(),
     );
     assert!(result.mu.is_nan());
     assert!(

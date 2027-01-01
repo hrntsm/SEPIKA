@@ -1,4 +1,4 @@
-use sepika_core::{dof::Dof6Mask, ids::*, model::*, section_shape::*};
+use sepika_core::{dof::Dof6Mask, ids::*, model::*, section_shape::SectionShape};
 use sepika_edit::{EditSectionShape, PlaceSecondaryMember, SetPostGravityEndShares, UndoStack};
 use sepika_io::ovika::{load_ovika, save_ovika, OvikaExtras};
 use sepika_solver::statics::analysis::{
@@ -6,63 +6,11 @@ use sepika_solver::statics::analysis::{
     Analysis,
 };
 
-#[derive(Clone, Copy)]
-enum RcKind {
-    Beam,
-    RectColumn,
-    CircleColumn,
-}
+#[path = "../../sepika-core/tests/support/rc_section_model.rs"]
+mod rc_section_model;
+use rc_section_model::RcKind;
 
 impl RcKind {
-    fn shape(self, extra_depth_mm: f64) -> SectionShape {
-        match self {
-            Self::Beam => SectionShape::RcBeamRect {
-                b: 300.0,
-                d: 500.0 + extra_depth_mm,
-                rebar: RcBeamRebar {
-                    main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                    top: vec![3],
-                    bottom: vec![4],
-                    cover: 40.0,
-                    stirrup: BeamStirrup {
-                        dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                        pitch: 150.0,
-                        legs: 2,
-                    },
-                },
-            },
-            Self::RectColumn => SectionShape::RcColumnRect {
-                b: 600.0,
-                d: 600.0 + extra_depth_mm,
-                rebar: RcRectColumnRebar {
-                    main_dia: sepika_core::section_shape::RebarSize::DiameterMm(19.0),
-                    x: vec![4],
-                    y: vec![4],
-                    cover: 40.0,
-                    hoop: RectColumnHoop {
-                        dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                        pitch: 150.0,
-                        legs_x: 2,
-                        legs_y: 2,
-                    },
-                },
-            },
-            Self::CircleColumn => SectionShape::RcColumnCircle {
-                d: 600.0 + extra_depth_mm,
-                rebar: RcCircleColumnRebar {
-                    main_dia: sepika_core::section_shape::RebarSize::DiameterMm(19.0),
-                    count: 12,
-                    cover: 40.0,
-                    hoop: CircleColumnHoop {
-                        kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
-                        dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                        pitch: 150.0,
-                    },
-                },
-            },
-        }
-    }
-
     fn secondary_kind(self) -> SecondaryMemberKind {
         match self {
             Self::Beam => SecondaryMemberKind::Beam,

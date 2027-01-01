@@ -1,5 +1,7 @@
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
 use sepika_core::dof::DofMap;
-use sepika_core::model::{ElementKind, ForceRegime};
+use sepika_core::model::ForceRegime;
 use sepika_solver::common::constraint::Reducer;
 use sepika_solver::nonlinear::pushover::pushover_analysis;
 use sepika_solver::statics::analysis::SeismicDir;
@@ -17,106 +19,106 @@ fn direct_input_main_rebar_strength_is_used_by_fiber_and_mn_surface() {
         AnalysisHingeModel, StrengthBasis,
     };
 
-    let (rc, rebar, _b, _d) = rc_hinge_model();
-    for (mut model, steel_plastic_axial_n) in [(rc, 0.0)] {
-        model.elements[0].kind = ElementKind::Beam;
-        for (name, concrete_factor, rebar_factor, basis, kind, expected_fy) in [
-            (
-                "直接入力主筋",
-                Some(1.2),
-                Some(1.0),
-                StrengthBasis::MaterialStrength,
-                AnalysisKind::Incremental,
-                345.0,
-            ),
-            (
-                "直接入力主筋",
-                None,
-                Some(1.0),
-                StrengthBasis::MaterialStrength,
-                AnalysisKind::Incremental,
-                345.0,
-            ),
-            (
-                "直接入力主筋",
-                Some(1.0),
-                None,
-                StrengthBasis::MaterialStrength,
-                AnalysisKind::Incremental,
-                345.0,
-            ),
-            (
-                "直接入力主筋",
-                Some(1.2),
-                Some(1.05),
-                StrengthBasis::MaterialStrength,
-                AnalysisKind::Incremental,
-                362.25,
-            ),
-            (
-                "直接入力主筋",
-                Some(1.2),
-                Some(1.05),
-                StrengthBasis::Nominal,
-                AnalysisKind::TimeHistory,
-                345.0,
-            ),
-            (
-                "SD345",
-                Some(1.2),
-                Some(1.0),
-                StrengthBasis::MaterialStrength,
-                AnalysisKind::Incremental,
-                345.0,
-            ),
-            (
-                "SD345",
-                Some(1.2),
-                None,
-                StrengthBasis::MaterialStrength,
-                AnalysisKind::Incremental,
-                379.5,
-            ),
-        ] {
-            model.materials[0].strength_factor = concrete_factor;
-            model.materials[1].name = name.into();
-            model.materials[1].strength_factor = rebar_factor;
+    let (mut model, ..) = rc_hinge_model();
+    // 径25 mmの主筋12本。四隅は各1本として数える。
+    let main_area_mm2 = 5_890.486_225_480_862;
+    for (name, concrete_factor, rebar_factor, basis, kind, expected_fy) in [
+        (
+            "直接入力主筋",
+            Some(1.2),
+            Some(1.0),
+            StrengthBasis::MaterialStrength,
+            AnalysisKind::Incremental,
+            345.0,
+        ),
+        (
+            "直接入力主筋",
+            None,
+            Some(1.0),
+            StrengthBasis::MaterialStrength,
+            AnalysisKind::Incremental,
+            345.0,
+        ),
+        (
+            "直接入力主筋",
+            Some(1.0),
+            None,
+            StrengthBasis::MaterialStrength,
+            AnalysisKind::Incremental,
+            345.0,
+        ),
+        (
+            "直接入力主筋",
+            Some(1.2),
+            Some(1.05),
+            StrengthBasis::MaterialStrength,
+            AnalysisKind::Incremental,
+            362.25,
+        ),
+        (
+            "直接入力主筋",
+            Some(1.2),
+            Some(1.05),
+            StrengthBasis::Nominal,
+            AnalysisKind::TimeHistory,
+            345.0,
+        ),
+        (
+            "SD345",
+            Some(1.2),
+            Some(1.0),
+            StrengthBasis::MaterialStrength,
+            AnalysisKind::Incremental,
+            345.0,
+        ),
+        (
+            "SD345",
+            Some(1.2),
+            None,
+            StrengthBasis::MaterialStrength,
+            AnalysisKind::Incremental,
+            379.5,
+        ),
+    ] {
+        model.materials[0].strength_factor = concrete_factor;
+        model.materials[1].name = name.into();
+        model.materials[1].strength_factor = rebar_factor;
 
-            ensure_nonlinear_input_with_basis(&model, kind, basis).unwrap();
-            let data = &model.elements[0];
-            let mut element = build_nonlinear_behavior(data, &model, basis, kind, None);
-            let mut axial_extension = LocalVec {
-                data: smallvec::smallvec![0.0; 12],
-            };
-            axial_extension.data[8] = 0.03;
-            element
-                .update_state(&axial_extension, false, &Ctx { model: &model })
-                .unwrap();
-            let states = element.fiber_section_states().unwrap();
-            for section in states {
-                let mut main_bars = section
-                    .fibers
-                    .iter()
-                    .filter(|fiber| fiber.material == 1)
-                    .peekable();
-                assert!(main_bars.peek().is_some());
-                for bar in main_bars {
-                    let fy = bar.strain.abs() * 205_000.0 / bar.yield_ratio;
-                    assert!((fy - expected_fy).abs() < 1e-9, "{name} {concrete_factor:?} {rebar_factor:?} {basis:?}: {fy} != {expected_fy}");
-                }
+        ensure_nonlinear_input_with_basis(&model, kind, basis).unwrap();
+        let data = &model.elements[0];
+        let mut element = build_nonlinear_behavior(data, &model, basis, kind, None);
+        let mut axial_extension = LocalVec {
+            data: smallvec::smallvec![0.0; 12],
+        };
+        axial_extension.data[8] = 0.03;
+        element
+            .update_state(&axial_extension, false, &Ctx { model: &model })
+            .unwrap();
+        let states = element.fiber_section_states().unwrap();
+        for section in states {
+            let mut main_bars = section
+                .fibers
+                .iter()
+                .filter(|fiber| fiber.material == 1)
+                .peekable();
+            assert!(main_bars.peek().is_some());
+            for bar in main_bars {
+                let fy = bar.strain.abs() * 205_000.0 / bar.yield_ratio;
+                assert!(
+                    (fy - expected_fy).abs() < 1e-9,
+                    "{name} {concrete_factor:?} {rebar_factor:?} {basis:?}: {fy} != {expected_fy}"
+                );
             }
-
-            let view = build_hinge_view(data, &model, basis, kind, 0.0, 8, 8).unwrap();
-            assert_eq!(view.model, AnalysisHingeModel::Fiber);
-            let n_tens = view.mn_surface.unwrap().n_tens;
-            let steel_factor = match basis {
-                StrengthBasis::MaterialStrength => 1.05,
-                StrengthBasis::Nominal => 1.0,
-            };
-            let expected_n_tens =
-                rebar.total_main_area() * expected_fy + steel_plastic_axial_n * steel_factor;
-            assert!((n_tens - expected_n_tens).abs() < 1e-6, "{name} {concrete_factor:?} {rebar_factor:?} {basis:?}: {n_tens} != {expected_n_tens}");
         }
+
+        let view = build_hinge_view(data, &model, basis, kind, 0.0, 8, 8).unwrap();
+        assert_eq!(view.model, AnalysisHingeModel::Fiber);
+        let n_tens = view.mn_surface.unwrap().n_tens;
+        let expected_n_tens = main_area_mm2 * expected_fy;
+        assert!(
+            (n_tens - expected_n_tens).abs() < 1e-6,
+            "{name} {concrete_factor:?} {rebar_factor:?} {basis:?}: {n_tens} != {expected_n_tens}"
+        );
     }
 }
 
@@ -125,56 +127,53 @@ fn direct_input_main_rebar_invalid_strength_stops_pushover_and_hinge_view() {
     use sepika_core::model::AnalysisKind;
     use sepika_element::factory::{build_hinge_view, StrengthBasis};
 
-    let (mut model, _, _, _) = rc_hinge_model();
+    let (mut model, ..) = rc_hinge_model();
     model.materials[1].name = "直接入力主筋".into();
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
 
-    for (kind, force_regime) in [(ElementKind::Beam, ForceRegime::Fiber)] {
-        model.elements[0].kind = kind;
-        model.elements[0].force_regime = force_regime;
-        for (fy, factor, reason) in [
-            (345.0, 0.0, "割増には正の有限値"),
-            (345.0, -1.0, "割増には正の有限値"),
-            (345.0, f64::NAN, "割増には正の有限値"),
-            (345.0, f64::INFINITY, "割増には正の有限値"),
-            (345.0, f64::MAX, "割増後の材料強度は正の有限値"),
-            (0.25, f64::from_bits(1), "割増後の材料強度は正の有限値"),
-            (f64::NAN, 1.0, "Fy には正の有限値"),
-        ] {
-            model.materials[1].strength_factor = Some(factor);
-            model.materials[1].fy = Some(fy);
-            let diagnostic = pushover_analysis::<mechanics::Mechanics>(
-                &model,
-                &dofmap,
-                &reducer,
-                SeismicDir::X,
-                40,
-                60.0,
-                &[],
-            )
-            .expect_err("直接入力した主筋の不正値を診断する");
-            assert!(
-                diagnostic.contains("部材 ID 0 の主筋の材料 ID 1「直接入力主筋」"),
-                "{diagnostic}"
-            );
-            assert!(diagnostic.contains(reason), "{diagnostic}");
-            let view = build_hinge_view(
-                &model.elements[0],
-                &model,
-                StrengthBasis::MaterialStrength,
-                AnalysisKind::Incremental,
-                0.0,
-                8,
-                8,
-            )
-            .unwrap();
-            assert!(view.mn_surface.is_none());
-            assert_eq!(
-                view.unavailability_reason.as_deref(),
-                Some(diagnostic.as_str())
-            );
-        }
+    model.elements[0].force_regime = ForceRegime::Fiber;
+    for (fy, factor, reason) in [
+        (345.0, 0.0, "割増には正の有限値"),
+        (345.0, -1.0, "割増には正の有限値"),
+        (345.0, f64::NAN, "割増には正の有限値"),
+        (345.0, f64::INFINITY, "割増には正の有限値"),
+        (345.0, f64::MAX, "割増後の材料強度は正の有限値"),
+        (0.25, f64::from_bits(1), "割増後の材料強度は正の有限値"),
+        (f64::NAN, 1.0, "Fy には正の有限値"),
+    ] {
+        model.materials[1].strength_factor = Some(factor);
+        model.materials[1].fy = Some(fy);
+        let diagnostic = pushover_analysis::<mechanics::Mechanics>(
+            &model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            40,
+            60.0,
+            &[],
+        )
+        .expect_err("直接入力した主筋の不正値を診断する");
+        assert!(
+            diagnostic.contains("部材 ID 0 の主筋の材料 ID 1「直接入力主筋」"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains(reason), "{diagnostic}");
+        let view = build_hinge_view(
+            &model.elements[0],
+            &model,
+            StrengthBasis::MaterialStrength,
+            AnalysisKind::Incremental,
+            0.0,
+            8,
+            8,
+        )
+        .unwrap();
+        assert!(view.mn_surface.is_none());
+        assert_eq!(
+            view.unavailability_reason.as_deref(),
+            Some(diagnostic.as_str())
+        );
     }
 }
 

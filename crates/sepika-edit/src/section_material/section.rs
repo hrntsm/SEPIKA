@@ -587,7 +587,7 @@ impl EditCommand for RestoreElementSectionAndDeleteSection {
             .retain(|l| l.section != self.new_section);
         model.sections.remove(new_idx);
         let removed_id = self.new_section;
-        shift_section_ids(model, |sid| {
+        model.visit_section_ids(|sid| {
             if sid.0 > removed_id.0 {
                 sid.0 -= 1;
             }
@@ -614,7 +614,7 @@ id_indexed_delete_insert!(
     id = SectionId,
     entity = sepika_core::model::Section,
     vec = sections,
-    shift = shift_section_ids,
+    shift = Model::visit_section_ids,
     guard = section_in_use,
     validate_insert = |model: &Model, section: &sepika_core::model::Section| {
         section.registered_use()?;
@@ -630,13 +630,6 @@ id_indexed_delete_insert!(
     del_label = "断面削除",
     ins_label = "断面追加",
 );
-
-/// モデル内の全ての `SectionId` 参照（断面自身の ID を含む）に `f` を適用する。
-/// 走査は core 側（[`Model::visit_section_ids`]）が単一情報源として持つ
-/// （新フィールド追加時の追随漏れを防ぐ）。
-fn shift_section_ids(model: &mut Model, f: impl FnMut(&mut SectionId)) {
-    model.visit_section_ids(f);
-}
 
 fn section_in_use(model: &Model, id: SectionId) -> bool {
     DeleteSection { id }.blocked_reason(model).is_some()

@@ -279,73 +279,31 @@ mod tests {
     }
 
     #[test]
-    fn test_c_factor_double_curvature_equal_clamps_to_2_3() {
-        let ctx = DesignCtx {
-            end_moments_z: Some((100.0, -100.0)),
-            ..Default::default()
-        };
-        let c = end_and_mid_parameters(&ctx).0;
-        assert!((c - 2.3).abs() < 1e-9, "c={}", c);
-    }
-
-    #[test]
-    fn test_c_factor_single_curvature_uniform_is_1_0() {
-        let ctx = DesignCtx {
-            end_moments_z: Some((100.0, 100.0)),
-            ..Default::default()
-        };
-        let c = end_and_mid_parameters(&ctx).0;
-        assert!((c - 1.0).abs() < 1e-9, "c={}", c);
-    }
-
-    #[test]
-    fn test_c_factor_m2_zero_is_1_75() {
-        let ctx = DesignCtx {
-            end_moments_z: Some((100.0, 0.0)),
-            ..Default::default()
-        };
-        let c = end_and_mid_parameters(&ctx).0;
-        assert!((c - 1.75).abs() < 1e-9, "c={}", c);
-    }
-
-    #[test]
-    fn test_c_factor_mid_moment_dominant_is_1_0() {
-        let ctx = DesignCtx {
-            end_moments_z: Some((50.0, 50.0)),
-            mid_moment_z: Some(200.0),
-            ..Default::default()
-        };
-        let c = end_and_mid_parameters(&ctx).0;
-        assert!((c - 1.0).abs() < 1e-9, "c={}", c);
-    }
-
-    #[test]
-    fn test_c_factor_none_end_moments_is_1_0() {
-        let ctx = DesignCtx {
-            end_moments_z: None,
-            ..Default::default()
-        };
-        let c = end_and_mid_parameters(&ctx).0;
-        assert!((c - 1.0).abs() < 1e-9, "c={}", c);
-    }
-
-    #[test]
-    fn test_c_factor_diff_sign_gt_same_sign_for_same_ratio() {
-        let ctx_diff = DesignCtx {
-            end_moments_z: Some((100.0, -30.0)),
-            ..Default::default()
-        };
-        let ctx_same = DesignCtx {
-            end_moments_z: Some((100.0, 30.0)),
-            ..Default::default()
-        };
-        let c_diff = end_and_mid_parameters(&ctx_diff).0;
-        let c_same = end_and_mid_parameters(&ctx_same).0;
-        assert!(
-            c_diff > c_same,
-            "異符号(複曲率)の方が C が大きいはず: c_diff={} c_same={}",
-            c_diff,
-            c_same
-        );
+    fn end_and_mid_samples_determine_moment_coefficient_and_plastic_limit() {
+        for (ends_nmm, mid_nmm, expected_c, expected_p) in [
+            (Some((100.0, -100.0)), None, 2.3, 0.9),
+            (Some((100.0, 100.0)), None, 1.0, 0.3),
+            (Some((100.0, 0.0)), None, 1.75, 0.6),
+            (Some((100.0, -30.0)), None, 2.092, 0.69),
+            (Some((100.0, 30.0)), None, 1.462, 0.51),
+            (Some((50.0, 50.0)), Some(200.0), 1.0, 0.3),
+            (Some((50.0, -50.0)), Some(200.0), 1.0, 0.3),
+            (None, None, 1.0, 0.3),
+        ] {
+            let ctx = DesignCtx {
+                end_moments_z: ends_nmm,
+                mid_moment_z: mid_nmm,
+                ..Default::default()
+            };
+            let (c, p) = end_and_mid_parameters(&ctx);
+            assert!(
+                (c - expected_c).abs() < 1e-9,
+                "{ends_nmm:?}, {mid_nmm:?}: C={c}"
+            );
+            assert!(
+                (p - expected_p).abs() < 1e-9,
+                "{ends_nmm:?}, {mid_nmm:?}: pλb={p}"
+            );
+        }
     }
 }

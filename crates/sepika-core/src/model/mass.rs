@@ -57,58 +57,47 @@ impl SectionMassProperties {
     ) -> Result<Self, String> {
         section.validate_shape_area()?;
         validate_section_materials(section, main, rebar, shear_rebar)?;
-
         validate_section_geometry(section)?;
 
-        let Some(shape) = section.shape.as_ref() else {
-            let properties = Self::uniform(
-                main.map_or(0.0, |m| m.density),
-                section.area,
-                section.iy,
-                section.iz,
-            );
-            return if valid_mass_properties(properties) {
-                Ok(properties)
-            } else {
-                Err(format!(
-                    "断面{}の質量特性が有限な非負値ではありません",
-                    section.name
-                ))
-            };
-        };
-
-        if matches!(
-            shape,
-            SectionShape::SteelH { .. } | SectionShape::SteelBox { .. }
-        ) {
-            shape.validate_surface_radius()?;
-            let (area, iy, iz) = match shape.rounded_steel_properties() {
-                Ok(Some(p)) => (p.area, p.iy, p.iz),
-                Err(error)
-                    if matches!(shape, SectionShape::SteelBox { corner_r: None, .. })
-                        && [
-                            section.property_basis.area,
-                            section.property_basis.iy,
-                            section.property_basis.iz,
-                        ]
-                        .iter()
-                        .all(|basis| *basis == super::PropertyBasis::Supplied) =>
-                {
-                    if ![section.area, section.iy, section.iz]
-                        .iter()
-                        .all(|v| v.is_finite() && *v >= 0.0)
+        let density = main.map_or(0.0, |m| m.density);
+        let properties = match section.shape.as_ref() {
+            None => Self::uniform(density, section.area, section.iy, section.iz),
+            Some(shape @ (SectionShape::SteelH { .. } | SectionShape::SteelBox { .. })) => {
+                let (area_mm2, iy_mm4, iz_mm4) = match shape.try_area_and_inertias() {
+                    Ok(values) => values,
+                    Err(_)
+                        if matches!(shape, SectionShape::SteelBox { corner_r: None, .. })
+                            && [
+                                section.property_basis.area,
+                                section.property_basis.iy,
+                                section.property_basis.iz,
+                            ]
+                            .into_iter()
+                            .all(|basis| basis == super::PropertyBasis::Supplied)
+                            && [section.area, section.iy, section.iz]
+                                .into_iter()
+                                .all(|v| v.is_finite() && v >= 0.0) =>
                     {
-                        return Err(error);
+                        (section.area, section.iy, section.iz)
                     }
-                    (section.area, section.iy, section.iz)
+                    Err(error) => return Err(error),
+                };
+                return Ok(Self::uniform(density, area_mm2, iy_mm4, iz_mm4));
+            }
+            Some(shape) => {
+                let density = if shape.is_concrete_like() {
+                    concrete_density(main, ConcreteComposition::Rc)
+                } else {
+                    density
+                };
+                let (area_mm2, iy_mm4, mut iz_mm4) = shape.try_area_and_inertias()?;
+                // 壁の質量は面外曲げ用の断面値を流用せず、幅 1 m の帯を面内方向にも評価する。
+                if let SectionShape::RcWall { thickness, .. } = shape {
+                    iz_mm4 = crate::section_shape::rectangle_inertia_mm4(*thickness, 1000.0);
                 }
-                Err(error) => return Err(error),
-                Ok(None) => return Err("鋼材の材料領域を解決できません".into()),
-            };
-            return Ok(Self::uniform(main.map_or(0.0, |m| m.density), area, iy, iz));
-        }
-
-        let properties = shaped_mass(shape, main);
+                Self::uniform(density, area_mm2, iy_mm4, iz_mm4)
+            }
+        };
         if valid_mass_properties(properties) {
             Ok(properties)
         } else {
@@ -163,46 +152,29 @@ pub fn validate_section_materials(
         .validate_rebar_size_materials(rebar, shear_rebar)
         .map_err(|error| format!("断面{}の{error}", section.name))?;
 
-    let concrete_shape = matches!(
-        shape,
-        SectionShape::RcBeamRect { .. }
-            | SectionShape::RcColumnRect { .. }
-            | SectionShape::RcColumnCircle { .. }
-            | SectionShape::RcWall { .. }
-            | SectionShape::RcSlab { .. }
-    );
-    if concrete_shape && main.is_none() {
-        return Err(format!("RC断面{}の主材料が未設定です", section.name));
-    }
-    if concrete_shape
-        && main.is_some_and(|material| material.category != super::MaterialCategory::Concrete)
-    {
-        return Err(format!(
-            "RC断面{}の主材料がコンクリートではありません",
-            section.name
-        ));
-    }
-
-    if concrete_shape
-        && main
-            .and_then(|material| material.fc)
-            .is_none_or(|fc| !fc.is_finite() || fc <= 0.0)
-    {
-        return Err(format!(
-            "RC断面{}のコンクリート材料のFcが未設定または不正です",
-            section.name
-        ));
-    }
-    if concrete_shape
-        && main.is_some_and(|material| !material.density.is_finite() || material.density <= 0.0)
-    {
-        return Err(format!(
-            "断面{}のコンクリート系主材料の密度が不正です",
-            section.name
-        ));
-    }
-
-    if shape.is_steel() {
+    if shape.is_concrete_like() {
+        let Some(main) = main else {
+            return Err(format!("RC断面{}の主材料が未設定です", section.name));
+        };
+        if main.category != super::MaterialCategory::Concrete {
+            return Err(format!(
+                "RC断面{}の主材料がコンクリートではありません",
+                section.name
+            ));
+        }
+        if main.fc.is_none_or(|fc| !fc.is_finite() || fc <= 0.0) {
+            return Err(format!(
+                "RC断面{}のコンクリート材料のFcが未設定または不正です",
+                section.name
+            ));
+        }
+        if main.density <= 0.0 {
+            return Err(format!(
+                "断面{}のコンクリート系主材料の密度が不正です",
+                section.name
+            ));
+        }
+    } else if shape.is_steel() {
         let Some(main) = main else {
             return Err(format!("鋼材断面{}の主材料が未設定です", section.name));
         };
@@ -245,16 +217,6 @@ pub fn validate_section_geometry(section: &Section) -> Result<(), String> {
             ))
         }
     };
-    let nonnegative = |name: &str, value: f64| {
-        if value.is_finite() && value >= 0.0 {
-            Ok(())
-        } else {
-            Err(format!(
-                "断面{}の形状寸法{name}が有限な非負値ではありません",
-                section.name
-            ))
-        }
-    };
     let relation = |description: &str, condition: bool| {
         if condition {
             Ok(())
@@ -265,89 +227,52 @@ pub fn validate_section_geometry(section: &Section) -> Result<(), String> {
             ))
         }
     };
-    let mut dimensions = Vec::new();
-    shape.validate_surface_radius()?;
-    match shape {
-        SectionShape::SteelH {
+    match *shape {
+        SectionShape::SteelH { .. } | SectionShape::SteelBox { .. } => {
+            shape.validate_surface_radius()
+        }
+        SectionShape::SteelChannel {
             height,
             width,
             web_thick,
             flange_thick,
-            ..
         }
-        | SectionShape::SteelChannel {
-            height,
-            width,
-            web_thick,
-            flange_thick,
-        } => {
-            dimensions.extend([
-                ("height", *height),
-                ("width", *width),
-                ("web_thick", *web_thick),
-                ("flange_thick", *flange_thick),
-            ]);
-            relation("height > 2 * flange_thick", *height > 2.0 * *flange_thick)?;
-            relation("width >= web_thick", *width >= *web_thick)?;
-        }
-        SectionShape::SteelTee {
+        | SectionShape::SteelTee {
             height,
             width,
             web_thick,
             flange_thick,
         } => {
-            dimensions.extend([
-                ("height", *height),
-                ("width", *width),
-                ("web_thick", *web_thick),
-                ("flange_thick", *flange_thick),
-            ]);
-            relation("height > flange_thick", *height > *flange_thick)?;
-            relation("width >= web_thick", *width >= *web_thick)?;
-        }
-        SectionShape::SteelBox {
-            height,
-            width,
-            thick,
-            horizontal_thick,
-            corner_r,
-        } => {
-            dimensions.extend([
-                ("height", *height),
-                ("width", *width),
-                ("thick", *thick),
-                ("horizontal_thick", *horizontal_thick),
-            ]);
-            if let Some(r) = corner_r {
-                nonnegative("corner_r", *r)?;
+            if matches!(shape, SectionShape::SteelTee { .. }) {
+                relation("height > flange_thick", height > flange_thick)?;
+            } else {
+                relation("height > 2 * flange_thick", height > 2.0 * flange_thick)?;
             }
-            relation(
-                "height > 2 * horizontal_thick",
-                *height > 2.0 * *horizontal_thick,
-            )?;
-            relation("width > 2 * thick", *width > 2.0 * *thick)?;
+            relation("width >= web_thick", width >= web_thick)?;
+            positive("height", height)?;
+            positive("width", width)?;
+            positive("web_thick", web_thick)?;
+            positive("flange_thick", flange_thick)
         }
         SectionShape::SteelPipe { outer_dia, thick } => {
-            dimensions.extend([("outer_dia", *outer_dia), ("thick", *thick)]);
-            relation("outer_dia > 2 * thick", *outer_dia > 2.0 * *thick)?;
+            relation("outer_dia > 2 * thick", outer_dia > 2.0 * thick)?;
+            positive("outer_dia", outer_dia)?;
+            positive("thick", thick)
         }
         SectionShape::SteelFlatBar { width, thick } => {
-            dimensions.extend([("width", *width), ("thick", *thick)])
+            positive("width", width)?;
+            positive("thick", thick)
         }
-        SectionShape::SteelRoundBar { dia } => dimensions.push(("dia", *dia)),
+        SectionShape::SteelRoundBar { dia } => positive("dia", dia),
         SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
-            dimensions.extend([("b", *b), ("d", *d)]);
+            positive("b", b)?;
+            positive("d", d)
         }
-        SectionShape::RcColumnCircle { d, .. } => {
-            dimensions.push(("d", *d));
+        SectionShape::RcColumnCircle { d, .. } => positive("d", d),
+        SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
+            positive("thickness", thickness)
         }
-        SectionShape::RcWall { thickness, .. } => dimensions.push(("thickness", *thickness)),
-        SectionShape::RcSlab { thickness } => dimensions.push(("thickness", *thickness)),
     }
-    for (name, value) in dimensions {
-        positive(name, value)?;
-    }
-    Ok(())
 }
 
 /// 階生成で使用した部材別ダンパー重量と配置の記録。質量の入力元ではない。
@@ -824,25 +749,6 @@ impl Model {
     }
 }
 
-fn shaped_mass(shape: &SectionShape, main: Option<&Material>) -> SectionMassProperties {
-    let density = match shape {
-        SectionShape::RcBeamRect { .. }
-        | SectionShape::RcColumnRect { .. }
-        | SectionShape::RcColumnCircle { .. }
-        | SectionShape::RcWall { .. }
-        | SectionShape::RcSlab { .. } => concrete_density(main, ConcreteComposition::Rc),
-        _ => main.map_or(0.0, |m| m.density),
-    };
-    let iz = match shape {
-        // 壁の質量は面外曲げ用の断面値を流用せず、幅 1 m の帯を面内方向にも評価する。
-        SectionShape::RcWall { thickness, .. } => {
-            crate::section_shape::rectangle_inertia_mm4(*thickness, 1000.0)
-        }
-        _ => shape.calc_iz(),
-    };
-    SectionMassProperties::uniform(density, shape.calc_area(), shape.calc_iy(), iz)
-}
-
 fn concrete_density(material: Option<&Material>, composition: ConcreteComposition) -> f64 {
     material.map_or(0.0, |m| {
         m.fc.filter(|fc| *fc > 0.0).map_or(m.density, |fc| {
@@ -1136,7 +1042,7 @@ mod tests {
             SectionShape::RcBeamRect {
                 b: 400.0,
                 d: 600.0,
-                rebar: beam.clone(),
+                rebar: beam,
             },
             SectionShape::RcColumnRect {
                 b: 400.0,

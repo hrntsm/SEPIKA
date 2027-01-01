@@ -369,31 +369,13 @@ pub(super) fn perimeter_slabs_matching(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_members::{beam, node};
 
     fn element(id: u32, nodes: [u32; 2], section: SectionId, ref_vector: [f64; 3]) -> ElementData {
         ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: nodes.into_iter().map(NodeId).collect(),
             section: Some(section),
             local_axis: LocalAxis { ref_vector },
-            end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
-
-    fn node(id: u32, coord: [f64; 3]) -> Node {
-        Node {
-            id: NodeId(id),
-            coord,
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
+            ..beam(id, nodes[0], nodes[1])
         }
     }
 

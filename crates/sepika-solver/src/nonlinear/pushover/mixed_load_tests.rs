@@ -5,7 +5,7 @@ use sepika_core::model::{ElementKind, ForceRegime, LocalAxis, MemberLoadKind};
 use sepika_element::behavior::Ctx;
 use sepika_element::factory::build_nonlinear_behavior;
 
-fn mixed_model(kind: ElementKind) -> Model {
+fn mixed_model() -> Model {
     let mut model = super::super::tests::prepared_wall_story_model_with(4000., 1000.);
     for elem in &mut model.elements {
         let face_i = elem.rigid_zone.face_i;
@@ -39,18 +39,13 @@ fn mixed_model(kind: ElementKind) -> Model {
         };
         model.nodes.push(node);
     }
-    for (id, kind, nodes, force_regime) in [
-        (5, kind, [4, 5], ForceRegime::Fiber),
-        (
-            6,
-            ElementKind::Beam,
-            [5, 6],
-            ForceRegime::ConcentratedSpring,
-        ),
+    for (id, nodes, force_regime) in [
+        (5, [4, 5], ForceRegime::Fiber),
+        (6, [5, 6], ForceRegime::ConcentratedSpring),
     ] {
         let mut elem = model.elements[2].clone();
         elem.id = ElemId(id);
-        elem.kind = kind;
+        elem.kind = ElementKind::Beam;
         elem.nodes = nodes.map(NodeId).into_iter().collect();
         elem.section = Some(SectionId(3));
         elem.local_axis = LocalAxis {
@@ -206,8 +201,7 @@ fn 連成壁の正負繰返しで壁脚応力と終局耐力が各確定荷重�
 
 #[test]
 fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() {
-    let kind = ElementKind::Beam;
-    let model = mixed_model(kind);
+    let model = mixed_model();
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
     let mut reference = model.clone();
@@ -395,9 +389,7 @@ fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() 
 
 #[test]
 fn fixed_member_full_initial_load_matches_one_committed_trial_and_restores_on_failure() {
-    let kind = ElementKind::Beam;
     let mut model = super::super::tests::single_column_model(1e10, 0.);
-    model.elements[0].kind = kind;
     for node in &mut model.nodes {
         node.restraint = Dof6Mask::FIXED;
     }

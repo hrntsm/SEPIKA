@@ -176,7 +176,7 @@ pub fn validate_additional_walls(
                 DiagSeverity::Info,
                 format!("{}: 方立て壁{count}区間を認識。{status}。", layer.name),
             )
-            .at(layer.name.clone()),
+            .at(layer.name),
         );
     }
     if !piers.is_empty() {

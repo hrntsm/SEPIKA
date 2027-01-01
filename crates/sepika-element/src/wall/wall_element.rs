@@ -89,23 +89,13 @@ pub fn wall_column_fiber_lp(data: &ElementData, model: &Model) -> Option<f64> {
     ))
 }
 
-/// 側柱断面の主筋総断面積 at [mm²]。RC 耐力式を適用できない形状は `None`。
-///
-/// 検証済みの総主筋量を返す。未入力は 0、検証失敗は `None`。
+/// 側柱の主筋総断面積 [mm²]。未入力は 0、配筋不整合・対象外の形状は None。
 fn side_column_main_area(shape: &SectionShape) -> Option<f64> {
+    shape.validate_rebar().ok()?;
     match shape {
-        SectionShape::RcBeamRect { b, d, rebar } => {
-            rebar.validate(*b, *d).ok()?;
-            Some(rebar.total_main_area())
-        }
-        SectionShape::RcColumnRect { b, d, rebar } => {
-            rebar.validate(*b, *d).ok()?;
-            Some(rebar.total_main_area())
-        }
-        SectionShape::RcColumnCircle { d, rebar } => {
-            rebar.validate(*d).ok()?;
-            Some(rebar.total_main_area())
-        }
+        SectionShape::RcBeamRect { rebar, .. } => Some(rebar.total_main_area()),
+        SectionShape::RcColumnRect { rebar, .. } => Some(rebar.total_main_area()),
+        SectionShape::RcColumnCircle { rebar, .. } => Some(rebar.total_main_area()),
         _ => None,
     }
 }
@@ -887,16 +877,12 @@ impl WallElement {
         if let Some(issue) = sepika_core::model::wall_steel_input_issue(data, model) {
             return Some(issue);
         }
-        match wall_element_geometry(data, model) {
-            Some(_) => (),
-            None if data.nodes.len() >= 4 => {
-                return Some(format!(
+        if wall_element_geometry(data, model).is_none() {
+            return (data.nodes.len() >= 4).then(|| format!(
                     "耐震壁 ID {} を壁エレメントとして構築できません（4 節点の指定と節点座標を確認してください）。解析を開始できません。",
                     data.id.0
-                ));
-            }
-            None => return None,
-        };
+            ));
+        }
         if !crate::wall::misc_wall::wall_is_seismic(data, model) {
             return None;
         }
@@ -2023,18 +2009,12 @@ mod tests {
                 beam.section = Some(if i % 2 == 0 { girder_id } else { column_id });
                 model.elements.push(beam);
             }
-            let kind = ElementKind::Beam;
-            model.elements.retain(|e| e.kind != ElementKind::Wall);
-            for frame in &mut model.elements {
-                frame.kind = kind;
-            }
             for order in [[0, 1, 2, 3], [0, 3, 2, 1], [0, 3, 1, 2], [2, 0, 3, 1]] {
                 let mut reordered = data.clone();
                 reordered.nodes = order.into_iter().map(|i| data.nodes[i]).collect();
                 model.elements.retain(|e| e.kind != ElementKind::Wall);
                 model.elements.push(reordered.clone());
                 let wall = WallElement::try_new(&reordered, &model).unwrap();
-                let expected = expected_mass;
                 for option in [MassOption::Lumped, MassOption::Consistent] {
                     let mass = wall.mass_matrix(option);
                     for dir in 0..3 {
@@ -2043,8 +2023,8 @@ mod tests {
                             .map(|(i, j)| mass.get(i * 6 + dir, j * 6 + dir))
                             .sum();
                         assert!(
-                            (total - expected).abs() < 1e-10,
-                            "total={total} expected={expected}"
+                            (total - expected_mass).abs() < 1e-10,
+                            "total={total} expected={expected_mass}"
                         );
                     }
                 }
@@ -2269,7 +2249,7 @@ mod tests {
             .fold(0.0_f64, f64::max);
         assert!(
             max_force < 1e-6,
-            "剛体回転で内力: axis={axis}, max={max_force}"
+            "剛体回転で内力: 軸={axis}, ファイバー={nonlinear}, 最大={max_force}"
         );
         let ctx = Ctx { model: &model };
         wall.update_state(
@@ -2283,7 +2263,7 @@ mod tests {
         let force = wall.internal_force(&ctx);
         assert!(
             force.data.iter().all(|v| v.abs() < 1e-6),
-            "剛体回転の状態内力: {:?}",
+            "剛体回転の状態内力: 軸={axis}, ファイバー={nonlinear}, {:?}",
             force.data
         );
         let recovered = wall.recover_forces(&u).unwrap();
@@ -2293,20 +2273,18 @@ mod tests {
             .flat_map(|(_, f)| f.iter())
             .map(|v| v.abs())
             .fold(0.0, f64::max);
-        assert!(max_recovered < 1e-5, "max recovered force={max_recovered}");
+        assert!(
+            max_recovered < 1e-5,
+            "軸={axis}, ファイバー={nonlinear}, 最大復元力={max_recovered}"
+        );
     }
 
     #[test]
-    fn test_wall_element_rigid_rotations_zero_force() {
-        for axis in 0..3 {
-            assert_rigid_rotation_zero_force(axis, false);
-        }
-    }
-
-    #[test]
-    fn test_fiber_wall_rigid_rotations_zero_force() {
-        for axis in 0..3 {
-            assert_rigid_rotation_zero_force(axis, true);
+    fn elastic_and_fiber_walls_have_zero_force_under_rigid_rotations() {
+        for nonlinear in [false, true] {
+            for axis in 0..3 {
+                assert_rigid_rotation_zero_force(axis, nonlinear);
+            }
         }
     }
 
@@ -3110,16 +3088,8 @@ mod capacity_issue_tests {
     }
 
     #[test]
-    fn beam_fiber_share_independent_wall_section_and_both_capacity_limits() {
-        let kind = ElementKind::Beam;
-        let (mut model, wall) = model_with(Some(rc_col(true)), 0.0025);
-        for member in model
-            .elements
-            .iter_mut()
-            .filter(|e| e.kind != ElementKind::Wall)
-        {
-            member.kind = kind;
-        }
+    fn 両側柱を含む壁断面と正負のせん断耐力を照合する() {
+        let (model, wall) = model_with(Some(rc_col(true)), 0.0025);
         let section = crate::wall::shear_section::WallSection::new(&wall, &model).unwrap();
         assert!(section.columns.iter().all(Option::is_some));
         let properties = section.properties().unwrap();
@@ -3131,10 +3101,7 @@ mod capacity_issue_tests {
             fixture_directional_capacity(&wall, &model, crate::factory::StrengthBasis::Nominal)
                 .unwrap();
         for limit in capacity {
-            assert!(
-                (limit - 3_027_363.174_700_624).abs() < 1e-6,
-                "{kind:?}: {capacity:?}"
-            );
+            assert!((limit - 3_027_363.174_700_624).abs() < 1e-6, "{capacity:?}");
         }
     }
 

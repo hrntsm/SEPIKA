@@ -1,5 +1,7 @@
 #[path = "../../sepika-solver/tests/support/pushover_column_model.rs"]
 mod column;
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
 use sepika_core::{
     dof::Dof6Mask,
     ids::ElemId,

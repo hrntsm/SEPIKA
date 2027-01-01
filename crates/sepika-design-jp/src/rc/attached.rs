@@ -327,11 +327,9 @@ mod tests {
         let props = AxisProps {
             b: 400.,
             d_full: 600.,
-            dt: 50.,
             d: 550.,
             j: 481.25,
             at: 600.,
-            ac: 600.,
             pw: 0.002,
         };
         let allow = super::super::rc_allow(21., Default::default(), Some("SD295"), false);

@@ -168,14 +168,11 @@ struct FloorOutline {
 
 impl FloorOutline {
     fn new(coords_mm: &[[f64; 3]]) -> Option<Self> {
-        if coords_mm.len() < 3 {
-            return None;
-        }
-        let xy_mm: Vec<_> = coords_mm.iter().map(|c| [c[0], c[1]]).collect();
+        let (xy_mm, level_mm) = polygon::floor_projection(coords_mm)?;
         Some(Self {
             area_mm2: polygon::area(&xy_mm),
             xy_mm,
-            level_mm: coords_mm.iter().map(|c| c[2]).sum::<f64>() / coords_mm.len() as f64,
+            level_mm,
         })
     }
 
@@ -254,42 +251,13 @@ fn assign_beams(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_members::{beam as element_beam, node};
     use crate::ids::{ElemId, FloorRegionId, NodeId, SectionId, SlabId};
     use crate::model::{
-        AreaLoad, DistributionMethod, ElementData, ElementKind, EndCondition, ForceRegime,
-        LocalAxis, Node, SecondaryMember, SecondaryMemberKind, Slab, SlabPlate,
+        AreaLoad, DistributionMethod, SecondaryMember, SecondaryMemberKind, Slab, SlabPlate,
     };
     use crate::region_gen::generate_region_boundaries;
     use crate::section_shape::SectionShape;
-
-    fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [x, y, z],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn element_beam(id: u32, i: u32, j: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
 
     fn plate(section: Option<SectionId>, loads: Vec<AreaLoad>) -> SlabPlate {
         SlabPlate {
@@ -355,7 +323,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            model.nodes.push(node(i as u32, x, y, 0.0));
+            model.nodes.push(node(i as u32, [x, y, 0.0]));
         }
         model.elements.extend([
             element_beam(0, 0, 1),
@@ -396,7 +364,7 @@ mod tests {
             .enumerate()
         {
             let id = i as u32;
-            model.nodes.push(node(id, x, y, 0.));
+            model.nodes.push(node(id, [x, y, 0.]));
             model.elements.push(element_beam(id, id, (id + 1) % 4));
         }
         let mut beam = secondary_beam(0, [[0.; 3]; 2]);
@@ -463,10 +431,10 @@ mod tests {
             (2000.0, 6000.0),
         ];
         for (i, (x, y)) in outer.into_iter().enumerate() {
-            model.nodes.push(node(i as u32, x, y, 0.0));
+            model.nodes.push(node(i as u32, [x, y, 0.0]));
         }
         for (i, (x, y)) in inner.into_iter().enumerate() {
-            model.nodes.push(node(4 + i as u32, x, y, 0.0));
+            model.nodes.push(node(4 + i as u32, [x, y, 0.0]));
         }
         model.elements.extend([
             element_beam(0, 0, 1),
@@ -509,8 +477,8 @@ mod tests {
     fn 重心が内部にあっても面積差が新領域の千分の一に達したら名前を引き継がない() {
         for (depth_mm, name) in [(3997.0, "事務室"), (3996.0, "")] {
             let mut model = two_piece_square();
-            model.nodes.push(node(6, 4000.0, depth_mm, 0.0));
-            model.nodes.push(node(7, 0.0, depth_mm, 0.0));
+            model.nodes.push(node(6, [4000.0, depth_mm, 0.0]));
+            model.nodes.push(node(7, [0.0, depth_mm, 0.0]));
             let mut old = FloorRegion::new(
                 FloorRegionId(0),
                 vec![NodeId(0), NodeId(2), NodeId(6), NodeId(7)],
@@ -530,7 +498,7 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            model.nodes.push(node(i as u32, x, y, 0.0));
+            model.nodes.push(node(i as u32, [x, y, 0.0]));
         }
         model.elements.extend([
             element_beam(0, 0, 1),
@@ -557,7 +525,7 @@ mod tests {
         r.name = "階段室".into();
         model.floor_regions.push(r);
 
-        model.nodes.push(node(4, 2000.0, 0.0, 0.0));
+        model.nodes.push(node(4, [2000.0, 0.0, 0.0]));
         model.elements[0] = element_beam(0, 0, 4);
         model.elements.push(element_beam(4, 4, 1));
 
@@ -577,8 +545,8 @@ mod tests {
     #[test]
     fn test_beam_outside_building_is_unassigned() {
         let mut model = two_piece_square();
-        model.nodes.push(node(6, 10000.0, 0.0, 0.0));
-        model.nodes.push(node(7, 10000.0, 4000.0, 0.0));
+        model.nodes.push(node(6, [10000.0, 0.0, 0.0]));
+        model.nodes.push(node(7, [10000.0, 4000.0, 0.0]));
         model.unassigned_beams.push(beam_of(&model, 1, 6, 7));
         let report = rebuild_floor_regions(&mut model);
         assert_eq!(
@@ -602,7 +570,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
             {
-                model.nodes.push(node(i as u32, x, y, 0.0));
+                model.nodes.push(node(i as u32, [x, y, 0.0]));
             }
             if two_girders {
                 model.elements.push(element_beam(0, 0, 1));
@@ -634,7 +602,7 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            m.nodes.push(node(i as u32, x, y, 0.));
+            m.nodes.push(node(i as u32, [x, y, 0.]));
         }
         m.elements.extend([
             element_beam(0, 0, 1),

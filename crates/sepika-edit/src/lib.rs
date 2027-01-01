@@ -107,6 +107,14 @@ impl EditCommand for RejectedEdit {
     }
 }
 
+fn rebuild_plate_assignments(model: &mut Model) -> Result<(), String> {
+    let report = model.rebuild_assignment_regions_dropping_orphan_plates();
+    match report.floor.rejection.or(report.wall.rejection) {
+        Some(reason) => Err(reason),
+        None => Ok(()),
+    }
+}
+
 /// 編集を確定せず、失う版 ID・入力荷重を診断する。履歴は変更しない。
 pub fn preview_plate_assignment_loss(
     model: &Model,

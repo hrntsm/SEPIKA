@@ -33,8 +33,8 @@ pub(crate) fn pure_bending() -> App {
     )];
     let mut app = App::default();
     app.load_model(model);
-    app.session_mut().core.analysis_cfg.threads = 1;
-    app.session_mut().core.analysis_cfg.th_duration = 0.02;
+    app.core.analysis_cfg.threads = 1;
+    app.core.analysis_cfg.th_duration = 0.02;
     app.run_linear_static(LoadCaseId(0));
     assert!(
         app.core.scoped.last_error.is_none(),

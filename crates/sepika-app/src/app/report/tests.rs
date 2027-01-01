@@ -3329,7 +3329,7 @@ fn 床配筋の内法は支持材の偏心と回転に追随し離れた支持�
     use sepika_core::model::SlabSpanBasis::{BeamCenter, Clear};
     use sepika_core::model::SupportMemberId;
     use sepika_load::floor::slab_design_spans_mm;
-    let mut model = three_story_frame().core.model.clone();
+    let mut model = three_story_frame().core.model;
     let slab = model.slabs[0].clone();
     let p = model.resolved_slab_placement(slab.id).unwrap();
     let SupportMemberId::Primary(id) = p.support_boundary[3].support else {

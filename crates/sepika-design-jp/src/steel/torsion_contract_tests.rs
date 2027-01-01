@@ -4,15 +4,7 @@ use sepika_core::ids::SectionId;
 use sepika_core::model::PropertyBasis;
 
 fn forces() -> MemberForcesAt {
-    MemberForcesAt {
-        pos: 0.5,
-        n: Some(-50_000.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(50_000_000.0),
-    }
+    MemberForcesAt::from_local(0.5, [-50_000.0, 0.0, 0.0, 0.0, 0.0, 50_000_000.0]).unwrap()
 }
 
 fn context(kind: MemberKind) -> DesignCtx {

@@ -188,7 +188,7 @@ fn 非正方柱の方位とコンクリート外周から実柱面力を取得�
             SectionShape::RcColumnRect {
                 b: 400.0,
                 d: 600.0,
-                rebar: rebar.clone(),
+                rebar,
             },
             true,
         ),

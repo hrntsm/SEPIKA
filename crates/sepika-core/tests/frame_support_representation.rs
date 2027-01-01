@@ -5,7 +5,7 @@ use sepika_core::model::*;
 #[test]
 fn 再構築しても床壁の物理境界と割当支持idを保持する() {
     for wall in [false, true] {
-        let mut model = fixture::with_plate(wall, [ElementKind::Beam; 4]);
+        let mut model = fixture::with_plate(wall);
         fixture::assert_geometry(&model, wall);
         let floor = model.floor_assignment_regions.clone();
         let vertical = model.wall_assignment_regions.clone();
@@ -24,7 +24,7 @@ fn ブレース壁パネルは床壁の閉領域を支持しない() {
             ElementKind::Wall,
             ElementKind::PanelZone,
         ] {
-            let mut extra = fixture::with_plate(wall, [ElementKind::Beam; 4]);
+            let mut extra = fixture::with_plate(wall);
             let mut diagonal = extra.elements[0].clone();
             diagonal.id = sepika_core::ids::ElemId(4);
             diagonal.kind = excluded;
@@ -35,7 +35,7 @@ fn ブレース壁パネルは床壁の閉領域を支持しない() {
             extra.elements.push(diagonal);
             extra.rebuild_assignment_regions().unwrap();
             fixture::assert_geometry(&extra, wall);
-            let mut model = fixture::rectangle(wall, [ElementKind::Beam; 4]);
+            let mut model = fixture::rectangle(wall);
             model.elements[1].kind = excluded;
             assert!(
                 sepika_core::region_gen::floor::scan_region_boundaries(&model)
@@ -50,7 +50,7 @@ fn ブレース壁パネルは床壁の閉領域を支持しない() {
             model.rebuild_assignment_regions().unwrap();
             assert!(model.floor_assignment_regions.regions.is_empty());
             assert!(model.wall_assignment_regions.regions.is_empty());
-            let mut assigned = fixture::with_plate(wall, [ElementKind::Beam; 4]);
+            let mut assigned = fixture::with_plate(wall);
             assigned.elements[1].kind = excluded;
             assert!(if wall {
                 assigned.wall_assignment_regions.validate(&assigned)
@@ -63,9 +63,8 @@ fn ブレース壁パネルは床壁の閉領域を支持しない() {
 }
 
 #[test]
-fn 床同一レベルと壁同一面と二節点制限は全表現で維持する() {
-    let kind = ElementKind::Beam;
-    let mut floor = fixture::rectangle(false, [kind; 4]);
+fn 床の同一レベルと壁の同一面と支持部材の二節点制限を守る() {
+    let mut floor = fixture::rectangle(false);
     floor.nodes[1].coord[2] = 1000.;
     assert!(
         sepika_core::region_gen::floor::scan_region_boundaries(&floor)
@@ -74,7 +73,7 @@ fn 床同一レベルと壁同一面と二節点制限は全表現で維持す�
     );
     floor.rebuild_assignment_regions().unwrap();
     assert!(floor.floor_assignment_regions.regions.is_empty());
-    let mut wall = fixture::rectangle(true, [kind; 4]);
+    let mut wall = fixture::rectangle(true);
     wall.nodes[2].coord[1] = 1000.;
     assert!(
         sepika_core::region_gen::wall::scan_wall_region_boundaries(&wall)
@@ -84,7 +83,7 @@ fn 床同一レベルと壁同一面と二節点制限は全表現で維持す�
     wall.rebuild_assignment_regions().unwrap();
     assert!(wall.wall_assignment_regions.regions.is_empty());
     for vertical in [false, true] {
-        let mut model = fixture::with_plate(vertical, [kind; 4]);
+        let mut model = fixture::with_plate(vertical);
         model.elements[0].nodes.push(sepika_core::ids::NodeId(2));
         assert!(if vertical {
             model.wall_assignment_regions.validate(&model)
@@ -98,7 +97,7 @@ fn 床同一レベルと壁同一面と二節点制限は全表現で維持す�
 #[test]
 fn 未割当断面でも幾何列挙に新しい用途必須条件を加えない() {
     for wall in [false, true] {
-        let mut model = fixture::with_plate(wall, [ElementKind::Beam; 4]);
+        let mut model = fixture::with_plate(wall);
         for element in &mut model.elements {
             element.section = None;
         }
@@ -135,7 +134,7 @@ fn 二次材は両端支持の場合だけ割当領域を分割する() {
                 free_end_vector: [0., height],
             },
         ] {
-            let mut model = fixture::rectangle(wall, [ElementKind::Beam; 4]);
+            let mut model = fixture::rectangle(wall);
             let secondary = SecondaryMember {
                 id: SecondaryMemberId(0),
                 kind: if wall {
@@ -173,7 +172,7 @@ fn 二次材は両端支持の場合だけ割当領域を分割する() {
 fn 二次材の主架構支持アンカーを再推定しても両端支持を保持する() {
     use sepika_core::ids::*;
     for wall in [false, true] {
-        let mut model = fixture::rectangle(wall, [ElementKind::Beam; 4]);
+        let mut model = fixture::rectangle(wall);
         let anchors = [
             SecondaryMemberAnchor {
                 support: SupportMemberId::Primary(ElemId(0)),

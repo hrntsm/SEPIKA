@@ -181,6 +181,7 @@ fn test_rebar_allowable_tension_table() {
         }
     }
     assert_eq!(rebar_allowable_tension("SD295A", 16.0, true), Some(195.0));
+    assert_eq!(rebar_allowable_tension("SD345", 32.0, true), Some(195.0));
     assert_eq!(rebar_allowable_tension("SD390", 22.0, true), Some(215.0));
     assert_eq!(rebar_allowable_tension("SD390", 32.0, true), Some(195.0));
     assert_eq!(rebar_allowable_tension("SD390", 22.0, false), Some(390.0));
@@ -243,55 +244,44 @@ fn test_pw_ratio_capped_long_term() {
 }
 
 #[test]
-fn test_beam_shear_damage_control_vs_safety() {
+fn test_beam_shear_damage_control_and_safety_by_rebar_grade() {
     let shape = rc_rect_shape(300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2);
     let props = axis_props_from_shape(&shape, crate::ultimate::rc_props::RcDirection::Strong, true)
         .unwrap();
-    let allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD345"), false);
-    let alpha = 1.4;
-
-    let qa_damage =
-        shear_capacity(&props, &allow, Some(alpha), LoadTerm::Short, true, false).unwrap();
-    let qa_safety =
-        shear_capacity(&props, &allow, Some(alpha), LoadTerm::Short, false, false).unwrap();
-
-    // 有効せい540.5 mm、pw≈0.5236%、短期の許容せん断応力度1.095 N/mm²。
-    let expected_damage_n = 224_201.870_396_114_3;
-    let expected_safety_n = 296_703.189_146_114_34;
-    assert!((qa_damage - expected_damage_n).abs() / expected_damage_n < 1e-9);
-    assert!((qa_safety - expected_safety_n).abs() / expected_safety_n < 1e-9);
-    assert!(
-        qa_damage < qa_safety,
-        "損傷制御式は安全確保式より小さいはず"
-    );
-}
-
-#[test]
-fn test_beam_shear_damage_control_wft_cap_sd490() {
-    let shape = rc_rect_shape(300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2);
-    let props = axis_props_from_shape(&shape, crate::ultimate::rc_props::RcDirection::Strong, true)
-        .unwrap();
-    assert!(props.pw > 0.002, "テストの前提として pw > 0.002 が必要");
-
-    let allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD490"), false);
-    assert!((allow.w_ft.unwrap() - 490.0).abs() < 1e-9);
-
-    let alpha = 1.4;
-    let qa_damage =
-        shear_capacity(&props, &allow, Some(alpha), LoadTerm::Short, true, false).unwrap();
-    let qa_safety =
-        shear_capacity(&props, &allow, Some(alpha), LoadTerm::Short, false, false).unwrap();
-
-    // 補強筋の許容応力度は損傷制御で390、安全確保で490 N/mm²。
-    let expected_damage_n = 234_532.205_121_694_45;
-    let expected_safety_n = 329_989.823_261_872_6;
-    assert!((qa_damage - expected_damage_n).abs() / expected_damage_n < 1e-9);
-    assert!((qa_safety - expected_safety_n).abs() / expected_safety_n < 1e-9);
-
-    assert!(
-        qa_damage < qa_safety,
-        "損傷制御（w_ft=390）は安全確保（w_ft=490）より小さいはず"
-    );
+    assert!(props.pw > 0.002);
+    // 有効せい 540.5 mm、pw 約 0.5236 %。SD490 の損傷制御時は 390 N/mm² が上限。
+    for (grade, w_ft_mpa, damage_n, safety_n) in [
+        (
+            "SD345",
+            345.0,
+            224_201.870_396_114_3,
+            296_703.189_146_114_34,
+        ),
+        (
+            "SD490",
+            490.0,
+            234_532.205_121_694_45,
+            329_989.823_261_872_6,
+        ),
+    ] {
+        let allow = rc_allow(24.0, ConcreteClass::Normal, Some(grade), false);
+        assert!((allow.w_ft.unwrap() - w_ft_mpa).abs() < 1e-9, "{grade}");
+        for (damage_control, expected_n) in [(true, damage_n), (false, safety_n)] {
+            let qa_n = shear_capacity(
+                &props,
+                &allow,
+                Some(1.4),
+                LoadTerm::Short,
+                damage_control,
+                false,
+            )
+            .unwrap();
+            assert!(
+                (qa_n - expected_n).abs() / expected_n < 1e-9,
+                "{grade} 損傷制御={damage_control} 耐力={qa_n} N"
+            );
+        }
+    }
 }
 
 #[test]
@@ -357,15 +347,7 @@ fn test_fc_missing_fallback() {
         fy: None,
     };
     let ctx = ctx_beam(LoadTerm::Long);
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(0.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(0.0),
-    };
+    let forces = MemberForcesAt::from_local(0.0, [0.0; 6]).unwrap();
     let design = RcDesign;
     let outcome = design.check(&forces, &sec, &mat, &ctx);
     match outcome {
@@ -399,15 +381,7 @@ fn test_shape_missing_fallback() {
     };
     let mat = make_material(24.0, "SD345");
     let ctx = ctx_beam(LoadTerm::Long);
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(0.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(0.0),
-    };
+    let forces = MemberForcesAt::from_local(0.0, [0.0; 6]).unwrap();
     let design = RcDesign;
     let outcome = design.check(&forces, &sec, &mat, &ctx);
     match outcome {
@@ -422,15 +396,7 @@ fn test_rc_unsupported_shear_rebar_grade_skip() {
         300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2,
     ));
     let mat = make_material(24.0, "SD345");
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(0.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(0.0),
-    };
+    let forces = MemberForcesAt::from_local(0.0, [0.0; 6]).unwrap();
     let ctx = DesignCtx {
         shear_rebar_material: Some(make_rebar_material("KH785", 785.0)),
         ..ctx_beam(LoadTerm::Short)
@@ -452,15 +418,7 @@ fn test_rc_supported_shear_rebar_fy_missing_skip() {
         300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2,
     ));
     let mat = make_material(24.0, "SD345");
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(0.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(0.0),
-    };
+    let forces = MemberForcesAt::from_local(0.0, [0.0; 6]).unwrap();
     let mut shear_mat = make_rebar_material("SD295", 295.0);
     shear_mat.fy = None;
     let ctx = DesignCtx {
@@ -507,15 +465,18 @@ fn test_rc_circle_beam_and_column_smoke() {
     let mat = make_material(24.0, "SD345");
     let design = RcDesign;
 
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(-200_000.0),
-        qy: Some(30_000.0),
-        qz: Some(20_000.0),
-        mx: Some(0.0),
-        my: Some(10_000_000.0),
-        mz: Some(20_000_000.0),
-    };
+    let forces = MemberForcesAt::from_local(
+        0.0,
+        [
+            -200_000.0,
+            30_000.0,
+            20_000.0,
+            0.0,
+            10_000_000.0,
+            20_000_000.0,
+        ],
+    )
+    .unwrap();
 
     let ctx_col = ctx_column(LoadTerm::Short);
     let r_col = design.check(&forces, &sec, &mat, &ctx_col).unwrap_checked();
@@ -530,21 +491,7 @@ fn test_rc_circle_beam_and_column_smoke() {
 }
 
 fn rc_beam_rect_shape() -> SectionShape {
-    SectionShape::RcBeamRect {
-        b: 400.0,
-        d: 600.0,
-        rebar: RcBeamRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            top: vec![4, 2],
-            bottom: vec![2, 1],
-            cover: 40.0,
-            stirrup: BeamStirrup {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs: 2,
-            },
-        },
-    }
+    crate::rc_bar_model::beam_shape(vec![4, 2], vec![2, 1])
 }
 
 pub(crate) fn rc_column_rect_shape() -> SectionShape {
@@ -566,36 +513,14 @@ pub(crate) fn rc_column_rect_shape() -> SectionShape {
     }
 }
 
-fn rc_column_circle_shape() -> SectionShape {
-    SectionShape::RcColumnCircle {
-        d: 600.0,
-        rebar: RcCircleColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            count: 8,
-            cover: 40.0,
-            hoop: CircleColumnHoop {
-                kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-            },
-        },
-    }
-}
-
 #[test]
 fn test_rc_column_rect_check_components_axial_bending_and_shear() {
     let sec = make_section(rc_column_rect_shape());
     let mat = make_material(24.0, "SD345");
     let ctx = ctx_column(LoadTerm::Long);
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(-200_000.0),
-        qy: Some(50_000.0),
-        qz: Some(30_000.0),
-        mx: Some(0.0),
-        my: Some(10.0e6),
-        mz: Some(20.0e6),
-    };
+    let forces =
+        MemberForcesAt::from_local(0.0, [-200_000.0, 50_000.0, 30_000.0, 0.0, 10.0e6, 20.0e6])
+            .unwrap();
     let result = RcDesign.check(&forces, &sec, &mat, &ctx).unwrap_checked();
     assert!(result
         .components
@@ -610,18 +535,12 @@ fn test_rc_column_rect_check_components_axial_bending_and_shear() {
 
 #[test]
 fn test_rc_column_circle_check_checked() {
-    let sec = make_section(rc_column_circle_shape());
+    let sec = make_section(crate::rc_bar_model::column_circle_shape(8, 100.0));
     let mat = make_material(24.0, "SD345");
     let ctx = ctx_column(LoadTerm::Long);
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(-200_000.0),
-        qy: Some(30_000.0),
-        qz: Some(20_000.0),
-        mx: Some(0.0),
-        my: Some(10.0e6),
-        mz: Some(20.0e6),
-    };
+    let forces =
+        MemberForcesAt::from_local(0.0, [-200_000.0, 30_000.0, 20_000.0, 0.0, 10.0e6, 20.0e6])
+            .unwrap();
     let result = RcDesign.check(&forces, &sec, &mat, &ctx).unwrap_checked();
     assert!(result
         .components
@@ -635,15 +554,8 @@ fn single_column_uses_approved_fy_only_for_directions_requiring_a_qd1_fallback()
     use crate::{CheckKind, QdMethod, SectionComparison, SeismicQd};
 
     let mat = make_material(24., "Fc24");
-    let forces = MemberForcesAt {
-        pos: 0.,
-        n: Some(-100_000.),
-        qy: Some(1_000_000.),
-        qz: Some(800_000.),
-        mx: Some(0.),
-        my: Some(0.),
-        mz: Some(1e9),
-    };
+    let forces =
+        MemberForcesAt::from_local(0., [-100_000., 1_000_000., 800_000., 0., 0., 1e9]).unwrap();
     let shear = |result: &crate::CheckResult| {
         result
             .components
@@ -653,7 +565,10 @@ fn single_column_uses_approved_fy_only_for_directions_requiring_a_qd1_fallback()
                 _ => None,
             })
     };
-    for shape in [rc_column_rect_shape(), rc_column_circle_shape()] {
+    for shape in [
+        rc_column_rect_shape(),
+        crate::rc_bar_model::column_circle_shape(8, 100.0),
+    ] {
         let sec = make_section(shape);
         let mut ctx = ctx_column(LoadTerm::Short);
         ctx.rc_damage_control = false;
@@ -711,23 +626,9 @@ fn single_column_uses_approved_fy_only_for_directions_requiring_a_qd1_fallback()
 
 #[test]
 fn test_rc_column_circle_hoop_pw_provision_ok() {
-    use crate::ultimate::rc_props::RcDirection;
-
-    let shape = rc_column_circle_shape();
-    let info = rebar_info_from_shape(&shape, true).unwrap();
-    let props = axis_props_from_shape(&shape, RcDirection::Strong, true).unwrap();
-    let d = 600.0;
-    let gross = std::f64::consts::PI * d * d / 4.0;
-    assert!(props.pw > 0.002, "pw={}", props.pw);
-
-    let prov = super::provisions::column_provisions_info(
-        &info,
-        d,
-        3000.0,
-        ConcreteClass::Normal,
-        gross,
-        props.pw,
-    );
+    let mat = make_material(24.0, "SD345");
+    let shape = crate::rc_bar_model::column_circle_shape(8, 100.0);
+    let prov = column_provisions_at_length(&shape, &mat, 3000.0).unwrap();
     assert!(
         !prov.warnings.iter().any(|w| w.starts_with("pw=")),
         "pw 警告が出た: {:?}",
@@ -740,15 +641,8 @@ fn test_rc_beam_rect_bending_depends_on_tension_side() {
     let sec = make_section(rc_beam_rect_shape());
     let mat = make_material(24.0, "SD345");
     let ctx = ctx_beam(LoadTerm::Short);
-    let forces_pos = MemberForcesAt {
-        pos: 0.0,
-        n: Some(0.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(40_000_000.0),
-    };
+    let forces_pos =
+        MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, 40_000_000.0]).unwrap();
     let forces_neg = MemberForcesAt {
         pos: forces_pos.pos,
         n: forces_pos.n,
@@ -797,15 +691,8 @@ fn circular_column_stress_ratio_scales_with_moment() {
     let sec = make_section(shape);
     let mat = make_material(24.0, "SD345");
     let ctx = ctx_column(LoadTerm::Short);
-    let forces_at = |mz: f64| MemberForcesAt {
-        pos: 0.0,
-        n: Some(0.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(mz),
-    };
+    let forces_at =
+        |mz: f64| MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, mz]).unwrap();
     let axial_bending = |mz: f64| {
         RcDesign
             .check(&forces_at(mz), &sec, &mat, &ctx)
@@ -828,33 +715,11 @@ fn circular_column_stress_ratio_scales_with_moment() {
 
 #[test]
 fn test_rc_beam_rect_unset_rebar_skipped() {
-    let shape = SectionShape::RcBeamRect {
-        b: 400.0,
-        d: 600.0,
-        rebar: RcBeamRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            top: vec![],
-            bottom: vec![],
-            cover: 40.0,
-            stirrup: BeamStirrup {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs: 2,
-            },
-        },
-    };
+    let shape = crate::rc_bar_model::beam_shape(vec![], vec![]);
     let sec = make_section(shape);
     let mat = make_material(24.0, "SD345");
     let ctx = ctx_beam(LoadTerm::Short);
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(0.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(10_000_000.0),
-    };
+    let forces = MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, 10_000_000.0]).unwrap();
     match RcDesign.check(&forces, &sec, &mat, &ctx) {
         CheckOutcome::Skipped { reason } => assert!(reason.contains("配筋が未入力"), "{reason}"),
         CheckOutcome::Checked(_) => panic!("配筋未入力は検定不能(Skipped)のはず"),
@@ -881,15 +746,8 @@ fn test_rc_inconsistent_column_rebar_skipped() {
     };
     let sec = make_section(shape);
     let mat = make_material(24.0, "SD345");
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(-100_000.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(10_000_000.0),
-    };
+    let forces =
+        MemberForcesAt::from_local(0.0, [-100_000.0, 0.0, 0.0, 0.0, 0.0, 10_000_000.0]).unwrap();
     match RcDesign.check(&forces, &sec, &mat, &ctx_column(LoadTerm::Short)) {
         CheckOutcome::Skipped { reason } => assert!(reason.contains("配筋が不整合"), "{reason}"),
         CheckOutcome::Checked(_) => panic!("配筋不整合は検定不能(Skipped)のはず"),
@@ -897,46 +755,30 @@ fn test_rc_inconsistent_column_rebar_skipped() {
 }
 
 #[test]
-fn test_rc_beam_shape_on_column_skipped() {
-    let sec = make_section(rc_beam_rect_shape());
+fn test_rc_beam_and_column_shape_mismatches_skip_design() {
     let mat = make_material(24.0, "SD345");
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(-100_000.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(10_000_000.0),
-    };
-    match RcDesign.check(&forces, &sec, &mat, &ctx_column(LoadTerm::Short)) {
-        CheckOutcome::Skipped { reason } => {
-            assert!(reason.contains("用途不一致"), "{reason}");
-            assert!(reason.contains("梁用断面"), "{reason}");
-        }
-        CheckOutcome::Checked(_) => panic!("用途不一致は検定不能(Skipped)のはず"),
-    }
-}
-
-#[test]
-fn test_rc_column_shape_on_beam_skipped() {
-    let sec = make_section(rc_column_rect_shape());
-    let mat = make_material(24.0, "SD345");
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(0.0),
-        qy: Some(0.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(10_000_000.0),
-    };
-    match RcDesign.check(&forces, &sec, &mat, &ctx_beam(LoadTerm::Short)) {
-        CheckOutcome::Skipped { reason } => {
-            assert!(reason.contains("用途不一致"), "{reason}");
-            assert!(reason.contains("柱用断面"), "{reason}");
-        }
-        CheckOutcome::Checked(_) => panic!("用途不一致は検定不能(Skipped)のはず"),
+    for (shape, ctx, axial_n, expected) in [
+        (
+            rc_beam_rect_shape(),
+            ctx_column(LoadTerm::Short),
+            -100_000.0,
+            "梁用断面",
+        ),
+        (
+            rc_column_rect_shape(),
+            ctx_beam(LoadTerm::Short),
+            0.0,
+            "柱用断面",
+        ),
+    ] {
+        let forces =
+            MemberForcesAt::from_local(0.0, [axial_n, 0.0, 0.0, 0.0, 0.0, 10_000_000.0]).unwrap();
+        let outcome = RcDesign.check(&forces, &make_section(shape), &mat, &ctx);
+        let CheckOutcome::Skipped { reason } = outcome else {
+            panic!("用途不一致は検定不能のはず: {outcome:?}");
+        };
+        assert!(reason.contains("用途不一致"), "{reason}");
+        assert!(reason.contains(expected), "{reason}");
     }
 }
 
@@ -947,15 +789,8 @@ fn direct_rc_beam_qd1_rejects_missing_q0_without_reviving_ql_and_accepts_valid_z
         300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2,
     ));
     let material = make_material(24.0, "Fc24");
-    let forces = MemberForcesAt {
-        pos: 0.0,
-        n: Some(0.0),
-        qy: Some(20_000.0),
-        qz: Some(0.0),
-        mx: Some(0.0),
-        my: Some(0.0),
-        mz: Some(30_000_000.0),
-    };
+    let forces =
+        MemberForcesAt::from_local(0.0, [0.0, 20_000.0, 0.0, 0.0, 0.0, 30_000_000.0]).unwrap();
     let mut ctx = ctx_beam(crate::LoadTerm::Short);
     ctx.rc_damage_control = false;
     ctx.length = 6000.0;
@@ -1389,15 +1224,7 @@ fn concrete_shear_922_rc_beam_and_column_reject_old_passing_shear() {
     ] {
         let section = make_section(shape);
         let mat = make_material(24.0, "Fc24");
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(0.0),
-            qy: Some(q_n),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(0.0),
-        };
+        let forces = MemberForcesAt::from_local(0.0, [0.0, q_n, 0.0, 0.0, 0.0, 0.0]).unwrap();
         for term in [LoadTerm::Long, LoadTerm::Short] {
             ctx.term = term;
             let result = RcDesign

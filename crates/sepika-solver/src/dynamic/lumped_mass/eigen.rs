@@ -237,28 +237,21 @@ pub(super) fn damping_omega(lm: &LumpedMassModel, modal: &LumpedMassModal) -> f6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dynamic::lumped_mass::{LumpedMassType, StoryStick, StoryTrilinear};
+    use crate::dynamic::lumped_mass::{elastic_story, LumpedMassType};
     use crate::statics::analysis::SeismicDir;
-    use sepika_core::ids::StoryId;
 
     fn close(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9 * b.abs().max(1.), "{a} != {b}");
-    }
-
-    fn layer(i: u32, mass: f64, height: f64, k: f64) -> StoryStick {
-        StoryStick {
-            story: StoryId(i),
-            mass,
-            height,
-            skeleton: StoryTrilinear::elastic(k),
-        }
     }
 
     #[test]
     fn 不等質量二層で負の刺激係数と全質量基準の打切り比を保つ() {
         let mut lm = LumpedMassModel::from_stories(
             LumpedMassType::EquivalentShear,
-            vec![layer(0, 2., 4800., 200.), layer(1, 1., 3000., 100.)],
+            vec![
+                elastic_story(0, 2., 4800., 200.),
+                elastic_story(1, 1., 3000., 100.),
+            ],
         );
         lm.dir = SeismicDir::Y;
         // det(K−λM)=2(λ−50)(λ−200)、頂部を 1 とした固有ベクトルは [1/2,1] と [−1,1]。
@@ -288,7 +281,7 @@ mod tests {
         use std::f64::consts::PI;
         for n in [5, 10, 20, 30] {
             let stories = (0..n)
-                .map(|i| layer(i as u32, 100., 3000., 40000.))
+                .map(|i| elastic_story(i as u32, 100., 3000., 40000.))
                 .collect();
             let lm = LumpedMassModel::from_stories(LumpedMassType::EquivalentShear, stories);
             let r = lumped_mass_eigen(&lm, n).unwrap();

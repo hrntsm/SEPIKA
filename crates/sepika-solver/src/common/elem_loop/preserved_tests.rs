@@ -1,8 +1,5 @@
 use super::*;
-fn damper_and_fiber_model(
-    kind: sepika_core::model::ElementKind,
-    damper_kind: sepika_core::model::DamperKind,
-) -> Model {
+fn damper_and_fiber_model(damper_kind: sepika_core::model::DamperKind) -> Model {
     use sepika_core::dof::Dof6Mask;
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
     use sepika_core::model::{
@@ -67,7 +64,7 @@ fn damper_and_fiber_model(
             ),
             element(
                 1,
-                kind,
+                ElementKind::Beam,
                 smallvec::smallvec![NodeId(2), NodeId(3)],
                 Some(SectionId(0)),
                 [0.0, 1.0, 0.0],
@@ -124,12 +121,11 @@ fn real_batch(model: &Model) -> Vec<Box<dyn ElementBehavior>> {
 
 #[test]
 fn failed_fiber_batch_restores_uncommitted_damper_state_with_and_without_load_table() {
-    use sepika_core::model::{DamperKind, ElementKind};
+    use sepika_core::model::DamperKind;
     for parallel in [false, true] {
         for damper_kind in [DamperKind::Maxwell, DamperKind::HystereticBilinear] {
-            let kind = ElementKind::Beam;
             for trial_displacement in [1.0, 20.0] {
-                let model = damper_and_fiber_model(kind, damper_kind);
+                let model = damper_and_fiber_model(damper_kind);
                 let dofmap = DofMap::build(&model);
                 let ctx = Ctx { model: &model };
                 let mut behaviors = real_batch(&model);

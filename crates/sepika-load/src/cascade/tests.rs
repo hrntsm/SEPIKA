@@ -5,11 +5,10 @@
 //! 確かめる。床分配との結線は `sepika-job` 側の統合テストで見る。
 
 use super::*;
-use sepika_core::dof::Dof6Mask;
+use crate::frame_members::{beam, node};
 use sepika_core::ids::{ElemId, MaterialId, SectionId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LoadCfg, LocalAxis,
-    Material, MaterialCategory, Node, Section,
+    ElementData, FrameSectionUse, LoadCfg, Material, MaterialCategory, Section,
 };
 
 /// 設計用単位体積重量 [N/mm³]（テストの期待値算定用。鋼材 78.5 kN/m³）。
@@ -23,32 +22,10 @@ fn w_self() -> f64 {
     DESIGN_UNIT_WEIGHT_N_PER_MM3 * AREA
 }
 
-fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
-    Node {
-        id: NodeId(id),
-        coord: [x, y, z],
-        restraint: Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    }
-}
-
 fn element_beam(id: u32, i: u32, j: u32) -> ElementData {
     ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
         section: Some(SectionId(0)),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
+        ..beam(id, i, j)
     }
 }
 
@@ -135,10 +112,10 @@ fn face_model(span: f64, widths: [f64; 2]) -> Model {
     });
     model.sections.push(end);
     model.nodes = vec![
-        node(0, -1000.0, 0.0, 0.0),
-        node(1, 1000.0, 0.0, 0.0),
-        node(2, -1000.0, span, 0.0),
-        node(3, 1000.0, span, 0.0),
+        node(0, [-1000.0, 0.0, 0.0]),
+        node(1, [1000.0, 0.0, 0.0]),
+        node(2, [-1000.0, span, 0.0]),
+        node(3, [1000.0, span, 0.0]),
     ];
     model.elements = vec![element_beam(0, 0, 1), element_beam(1, 2, 3)];
     model.elements[1].section = Some(SectionId(1));
@@ -173,7 +150,7 @@ fn validates_the_selected_primary_receiver_not_only_the_anchor() {
     assert_eq!(expected.len(), 2);
 
     m.nodes
-        .extend([node(4, -1000., -1000., 0.), node(5, 1000., 1000., 0.)]);
+        .extend([node(4, [-1000., -1000., 0.]), node(5, [1000., 1000., 0.])]);
     m.elements.insert(0, element_beam(0, 4, 5));
     for (i, e) in m.elements.iter_mut().enumerate() {
         e.id = ElemId(i as u32);
@@ -255,7 +232,7 @@ fn ineligible_end_does_not_pass_the_other_reaction_to_a_receiving_beam() {
     model.unassigned_beams[0].section = Some(beam);
     model
         .nodes
-        .extend([node(4, 3000., 1000., 0.), node(5, 3000., 3000., 0.)]);
+        .extend([node(4, [3000., 1000., 0.]), node(5, [3000., 3000., 0.])]);
     model.elements.push(element_beam(2, 4, 5));
     for (id, points) in [
         (11, [[0., 2000., 0.], [3000., 2000., 0.]]),
@@ -807,7 +784,7 @@ fn beam_on_girders_terminates_at_primary() {
     .iter()
     .enumerate()
     {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+        m.nodes.push(node(i as u32, *c));
     }
     m.elements.push(element_beam(0, 0, 1));
     m.elements.push(element_beam(1, 2, 3));
@@ -845,7 +822,7 @@ fn beam_mass_equiv_applies_steel_weight_factor() {
         .iter()
         .enumerate()
         {
-            m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+            m.nodes.push(node(i as u32, *c));
         }
         m.elements.push(element_beam(0, 0, 1));
         m.elements.push(element_beam(1, 2, 3));
@@ -906,7 +883,7 @@ fn rounded_secondary_supplied_area_mass_reaches_stories_and_unknown_is_error() {
                 )
             })
             .collect();
-        model.nodes.push(node(4, -1000.0, 0.0, -3000.0));
+        model.nodes.push(node(4, [-1000.0, 0.0, -3000.0]));
         model.elements.push(element_beam(2, 4, 0));
         model.elements[2].local_axis.ref_vector = [1.0, 0.0, 0.0];
         model.load_cfg = Some(LoadCfg {
@@ -1003,7 +980,7 @@ fn beam_on_beam_cascades_to_primary() {
     .iter()
     .enumerate()
     {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+        m.nodes.push(node(i as u32, *c));
     }
     m.elements.push(element_beam(0, 0, 1));
     m.elements.push(element_beam(1, 2, 3));
@@ -1060,7 +1037,7 @@ fn beam_anchored_to_girder_midspan_becomes_point_load() {
     .iter()
     .enumerate()
     {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+        m.nodes.push(node(i as u32, *c));
     }
     m.elements.push(element_beam(0, 0, 1));
     m.elements.push(element_beam(1, 2, 3));
@@ -1133,7 +1110,7 @@ fn vertical_post_splits_load_by_explicit_shares() {
     .iter()
     .enumerate()
     {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+        m.nodes.push(node(i as u32, *c));
     }
     m.elements.push(element_beam(0, 0, 1));
     m.elements.push(element_beam(1, 2, 3));
@@ -1210,7 +1187,7 @@ fn inclined_beam_reactions_match_simple_beam() {
     .iter()
     .enumerate()
     {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+        m.nodes.push(node(i as u32, *c));
     }
     m.elements.push(element_beam(0, 0, 1));
     m.elements.push(element_beam(1, 2, 3));
@@ -1249,8 +1226,8 @@ fn point_load_reactions_follow_lever_arms_unless_shares_are_specified() {
 #[test]
 fn floating_beam_is_unresolved() {
     let mut m = base_model();
-    m.nodes.push(node(0, 0.0, 0.0, 0.0));
-    m.nodes.push(node(1, 4000.0, 0.0, 0.0));
+    m.nodes.push(node(0, [0.0, 0.0, 0.0]));
+    m.nodes.push(node(1, [4000.0, 0.0, 0.0]));
     m.unassigned_beams.push(secondary_beam(&m, 0, 1, "SB"));
 
     let t = solved(&mut m);
@@ -1271,7 +1248,7 @@ fn cyclic_support_is_reported() {
     .iter()
     .enumerate()
     {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+        m.nodes.push(node(i as u32, *c));
     }
     m.unassigned_beams.push(secondary_beam(&m, 0, 1, "A"));
     m.unassigned_beams.push(secondary_beam(&m, 2, 3, "B"));
@@ -1313,7 +1290,7 @@ fn crossing_without_shared_node_is_reported() {
     .iter()
     .enumerate()
     {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+        m.nodes.push(node(i as u32, *c));
     }
     m.unassigned_beams.push(secondary_beam(&m, 0, 1, "A"));
     m.unassigned_beams.push(secondary_beam(&m, 2, 3, "B"));
@@ -1325,8 +1302,8 @@ fn crossing_without_shared_node_is_reported() {
 #[test]
 fn floating_beam_without_load_is_not_reported() {
     let mut m = base_model();
-    m.nodes.push(node(0, 0.0, 0.0, 0.0));
-    m.nodes.push(node(1, 4000.0, 0.0, 0.0));
+    m.nodes.push(node(0, [0.0, 0.0, 0.0]));
+    m.nodes.push(node(1, [4000.0, 0.0, 0.0]));
     m.unassigned_beams.push(SecondaryMember {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
@@ -1354,8 +1331,8 @@ fn floating_beam_without_load_is_not_reported() {
 #[test]
 fn complete_overlap_stops_self_weight_transfer() {
     let mut m = base_model();
-    m.nodes.push(node(0, 0.0, 0.0, 0.0));
-    m.nodes.push(node(1, 4000.0, 0.0, 0.0));
+    m.nodes.push(node(0, [0.0, 0.0, 0.0]));
+    m.nodes.push(node(1, [4000.0, 0.0, 0.0]));
     m.elements.push(element_beam(0, 0, 1));
     m.unassigned_beams.push(secondary_beam(&m, 0, 1, "SB"));
 
@@ -1380,7 +1357,7 @@ fn cantilever_beam_transfers_self_weight_to_base_at_either_input_end() {
         .into_iter()
         .enumerate()
         {
-            m.nodes.push(node(i as u32, x, y, z));
+            m.nodes.push(node(i as u32, [x, y, z]));
         }
         m.elements.push(element_beam(0, 0, 1));
         m.unassigned_beams.push(secondary_beam(&m, 2, 3, "SB"));
@@ -1425,7 +1402,7 @@ fn tip_rib_on_cantilever_free_ends_cascades_to_bases() {
     .iter()
     .enumerate()
     {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+        m.nodes.push(node(i as u32, *c));
     }
     m.elements.push(element_beam(0, 0, 1));
     m.unassigned_beams.push(secondary_beam(&m, 2, 3, "CA"));
@@ -1492,7 +1469,7 @@ fn midspan_beam_floor_conserves_total_through_cascade() {
     .iter()
     .enumerate()
     {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+        m.nodes.push(node(i as u32, *c));
     }
     m.elements.push(element_beam(0, 0, 1));
     m.elements.push(element_beam(1, 1, 2));
@@ -1664,7 +1641,7 @@ fn 階高全体の壁は長期反力を変えず部分線重量と質量を上�
     use sepika_core::ids::StoryId;
     use sepika_core::model::{SecondaryLineWeight, Story};
     let mut m = face_model(4000., [400.; 2]);
-    m.nodes.push(node(4, 0., 1500., 3000.));
+    m.nodes.push(node(4, [0., 1500., 3000.]));
     m.stories = vec![
         Story::new(StoryId(0), "1F".into(), Some(0.), Some(0.)),
         Story::new(StoryId(1), "2F".into(), Some(3000.), Some(0.)),

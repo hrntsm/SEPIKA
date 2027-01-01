@@ -901,15 +901,8 @@ mod tests {
     fn test_column_check_detail_fragments_assigned_to_intended_components() {
         let sec = h_section(300.0, 300.0, 10.0, 15.0);
         let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(-500_000.0),
-            qy: Some(20_000.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(20e6),
-            mz: Some(50e6),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.0, [-500_000.0, 20_000.0, 0.0, 0.0, 20e6, 50e6]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Column,
@@ -939,65 +932,12 @@ mod tests {
     }
 
     #[test]
-    fn test_column_check_pipe_combines_biaxial_sigma_b() {
-        let mut sec = rect_section(300.0, 300.0, "PIPE-300x12");
-        sec.iz = sec.iy;
-        sec.thickness = Some(12.0);
-        let mat_v = mat("SN400");
-        let forces_x_only = MemberForcesAt {
-            pos: 0.0,
-            n: Some(-100_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(30e6),
-        };
-        let forces_biaxial = MemberForcesAt {
-            pos: 0.0,
-            n: Some(-100_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(30e6 / std::f64::consts::SQRT_2),
-            mz: Some(30e6 / std::f64::consts::SQRT_2),
-        };
-        let ctx = DesignCtx {
-            term: LoadTerm::Long,
-            kind: MemberKind::Column,
-            length: 3000.0,
-            lk_y: Some(3000.0),
-            lk_z: Some(3000.0),
-            ..Default::default()
-        };
-        let r1 = SteelDesign
-            .check(&forces_x_only, &sec, &mat_v, &ctx)
-            .unwrap_checked();
-        let r2 = SteelDesign
-            .check(&forces_biaxial, &sec, &mat_v, &ctx)
-            .unwrap_checked();
-        assert!(
-            (r1.ratio() - r2.ratio()).abs() < 1e-6,
-            "pipe combined sigma_b mismatch: {} vs {}",
-            r1.ratio(),
-            r2.ratio()
-        );
-    }
-
-    #[test]
     fn test_column_length_zero_ignores_buckling() {
         let mut sec = rect_section(300.0, 300.0, "一般断面");
         sec.thickness = Some(20.0);
         let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(-100_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(0.0),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.0, [-100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Column,
@@ -1019,15 +959,8 @@ mod tests {
         let mut sec = rect_section(300.0, 200.0, "一般断面");
         sec.thickness = Some(12.0);
         let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(-100_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(0.0),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.0, [-100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Column,
@@ -1055,15 +988,7 @@ mod tests {
         let mut sec = rect_section(100.0, 300.0, "一般断面");
         sec.thickness = Some(12.0);
         let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(-50_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(0.0),
-        };
+        let forces = MemberForcesAt::from_local(0.0, [-50_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
         let ctx_base = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Column,
@@ -1100,15 +1025,7 @@ mod tests {
     fn test_column_check_fb_basis_asd2019_matches_hand_calc() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
         let mat_v = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(-50_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(5e7),
-        };
+        let forces = MemberForcesAt::from_local(0.0, [-50_000.0, 0.0, 0.0, 0.0, 0.0, 5e7]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Column,

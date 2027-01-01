@@ -69,32 +69,22 @@ pub fn member_flexural_yield(
     let ze = sec.map(section_elastic_modulus).unwrap_or(0.0);
     let fy = factors.steel_yield_mpa.or_else(|| mat.and_then(|m| m.fy));
     let my_nmm = match sec.and_then(|s| s.shape.as_ref()) {
-        Some(SectionShape::RcBeamRect { b: _, d, rebar }) => {
-            let bottom = rebar.bending_steel(*d, false);
-            let top = rebar.bending_steel(*d, true);
-            let my_bottom = rc_flexural_yield_moment(
-                elem,
-                model,
-                mat,
-                bottom.tension.area_mm2,
-                bottom.tension.effective_depth_mm,
-                *d,
-                ze,
-                factors.rebar,
-            );
-            let my_top = rc_flexural_yield_moment(
-                elem,
-                model,
-                mat,
-                top.tension.area_mm2,
-                top.tension.effective_depth_mm,
-                *d,
-                ze,
-                factors.rebar,
-            );
+        Some(SectionShape::RcBeamRect { d, rebar, .. }) => {
+            let [top_nmm, bottom_nmm] = rebar.top_and_bottom_steel(*d).map(|steel| {
+                rc_flexural_yield_moment(
+                    elem,
+                    model,
+                    mat,
+                    steel.area_mm2,
+                    steel.effective_depth_mm,
+                    *d,
+                    ze,
+                    factors.rebar,
+                )
+            });
             return FlexuralYield::RcBeam {
-                top_nmm: my_top,
-                bottom_nmm: my_bottom,
+                top_nmm,
+                bottom_nmm,
             };
         }
         Some(SectionShape::RcColumnRect { b, d, rebar }) => {

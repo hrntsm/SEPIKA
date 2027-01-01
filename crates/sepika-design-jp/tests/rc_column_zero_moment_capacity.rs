@@ -1,5 +1,4 @@
 use sepika_core::ids::{ElemId, LoadCaseId};
-use sepika_core::model::ElementKind;
 use sepika_design_jp::{
     run_member_design_checks_from_saved_response, CheckKind, CheckOutcome, LoadTerm,
     MemberDesignCheckOptions, QdMethod,
@@ -120,11 +119,9 @@ fn common_product_entry_retains_only_known_shear_ng_at_the_unchecked_position() 
 
 #[test]
 fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
-    let element_kind = ElementKind::Beam;
     for circle in [false, true] {
         let na_n = reference::axial_limit_n(circle);
         let mut model = column_model(circle, na_n);
-        model.elements[0].kind = element_kind;
         model.nodes[1].coord[2] = 500.0;
         model.nodes[1].restraint = sepika_core::dof::Dof6Mask::PINNED;
         model.elements[0].rigid_zone.face_i = Some(0.0);
@@ -237,7 +234,7 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
             assert_eq!(
                 middle.len(),
                 if missing_reason.is_none() { 2 } else { 1 },
-                "{circle} {element_kind:?} {qd_method:?} {middle:?}"
+                "{circle} {qd_method:?} {middle:?}"
             );
             let Some(CheckOutcome::Skipped { reason }) = middle.last() else {
                 panic!("{middle:?}")

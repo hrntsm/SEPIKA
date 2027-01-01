@@ -1,4 +1,3 @@
-use sepika_core as core_fixture_api;
 use sepika_core::ids::{MaterialId, SectionId};
 use sepika_core::model::{FrameSectionUse, Material, MaterialCategory};
 use sepika_core::section_shape::SectionShape;
@@ -6,6 +5,8 @@ use sepika_job::prepare::prepare_model_for_analysis;
 use sepika_job::settings::AnalysisSettings;
 #[path = "../../sepika-core/tests/support/assignment_identity_model.rs"]
 mod fixture;
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
 
 #[test]
 fn 解析準備は孤立版と入力荷重を候補で診断しモデルを確定しない() {

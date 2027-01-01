@@ -33,11 +33,9 @@ use eccentricity_model::{
 
 #[test]
 fn long_term_center_and_eccentricity_use_the_upper_cut_in_both_end_orders() {
-    let kind = ElementKind::Beam;
     for reversed in [false, true] {
         let mut model = column_model(&[[0.0, 0.0], [6000.0, 0.0]], 0.0, 0.0);
         model.nodes[1].mass = Some([1.0; 6]);
-        model.elements[0].kind = kind;
         if reversed {
             model.elements[0].nodes.swap(0, 1);
         }
@@ -98,7 +96,7 @@ fn long_term_center_and_eccentricity_use_the_upper_cut_in_both_end_orders() {
                 .unwrap();
         assert_relative_eq!(fallback.re_y.unwrap(), 1.0, epsilon = 1e-8);
 
-        let mut missing = live.clone();
+        let mut missing = live;
         missing.column_end_axial_forces.clear();
         let incomplete = superpose_static(&[(&dead, 1.0), (&missing, 1.0)]).unwrap();
         let reason = story_eccentricity_from_analysis(
@@ -394,7 +392,7 @@ fn rigid_floor_rigidity_matches_independent_responses_and_holds_coupled_eccentri
     );
     assert!(outside.design.is_err());
     assert_eq!(outside.reference, None);
-    let [mut prior_x, mut prior_y] = [res_x.clone(), res_y.clone()];
+    let [mut prior_x, mut prior_y] = [res_x, res_y];
     for response in [&mut prior_x, &mut prior_y] {
         response.story_rigidity = vec![(TOP, Ok(Some(rigidity)))];
     }

@@ -1,39 +1,21 @@
-use sepika_core::ids::{ElemId, NodeId};
+use sepika_core::ids::ElemId;
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, LoadCase, LoadCaseKind, LocalAxis,
-    MemberLoad, MemberLoadKind, Model, Node,
+    ElementData, LoadCase, LoadCaseKind, LocalAxis, MemberLoad, MemberLoadKind, Model,
 };
-fn mk_node(id: u32, x: f64, y: f64, z: f64) -> Node {
-    Node {
-        id: NodeId(id),
-        coord: [x, y, z],
-        restraint: Default::default(),
-        mass: None,
-        story: None,
-        support_spring: None,
-    }
-}
 
-fn mk_beam(id: u32, i: u32, j: u32, ref_vector: [f64; 3]) -> ElementData {
-    ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-        section: None,
-        local_axis: LocalAxis { ref_vector },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    }
-}
+#[path = "../../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
+use frame_members::{beam, node};
 
 pub fn cmq_model(loads: Vec<MemberLoadKind>, reverse: bool, ref_vec: [f64; 3]) -> Model {
     let mut model = Model {
-        nodes: vec![mk_node(0, 0.0, 0.0, 0.0), mk_node(1, 1000.0, 0.0, 0.0)],
-        elements: vec![mk_beam(0, u32::from(reverse), u32::from(!reverse), ref_vec)],
+        nodes: vec![node(0, [0.0, 0.0, 0.0]), node(1, [1000.0, 0.0, 0.0])],
+        elements: vec![ElementData {
+            local_axis: LocalAxis {
+                ref_vector: ref_vec,
+            },
+            ..beam(0, u32::from(reverse), u32::from(!reverse))
+        }],
         load_cases: vec![LoadCase {
             origin: Default::default(),
             id: sepika_core::ids::LoadCaseId(0),

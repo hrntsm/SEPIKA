@@ -4,9 +4,9 @@ use sepika_core::ids::{
     SectionId, SlabId,
 };
 use sepika_core::model::{
-    ElementKind, FloorPlateAssignmentRegion, FrameSectionUse, LoadCase, LoadCaseKind,
-    LoadCombination, MaterialCategory, Model, NodalLoad, PlateAssignment, SecondaryMember,
-    SecondaryMemberAnchor, SecondaryMemberEnds, Slab, SlabPlate, SupportBoundary, SupportMemberId,
+    FloorPlateAssignmentRegion, FrameSectionUse, LoadCase, LoadCaseKind, LoadCombination,
+    MaterialCategory, Model, NodalLoad, PlateAssignment, SecondaryMember, SecondaryMemberAnchor,
+    SecondaryMemberEnds, Slab, SlabPlate, SupportBoundary, SupportMemberId,
 };
 use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize, SectionShape};
 
@@ -102,7 +102,7 @@ pub fn column_with_yielding_head_girders(model: Model) -> Model {
     model
 }
 
-pub fn column_with_opposing_head_girders(model: Model, opposite_kind: ElementKind) -> Model {
+pub fn column_with_opposing_head_girders(model: Model) -> Model {
     let mut model = column_with_yielding_head_girders(model);
     for node in &mut model.nodes[1..] {
         node.coord[2] = 1700.0;
@@ -115,7 +115,6 @@ pub fn column_with_opposing_head_girders(model: Model, opposite_kind: ElementKin
     opposite_end.coord[0] = -4000.0;
     let mut opposite = model.elements[GIRDER.index()].clone();
     opposite.id = OPPOSITE_GIRDER;
-    opposite.kind = opposite_kind;
     opposite.nodes = [opposite_end.id, NodeId(1)].into_iter().collect();
     model.nodes.push(opposite_end);
     model.elements.push(opposite);
@@ -156,13 +155,12 @@ pub fn remove_opposite_girder_yield_strength(model: &mut Model) {
     model.sections.push(section);
 }
 
-pub fn add_column_above(model: &mut Model, base: NodeId, kind: ElementKind) {
+pub fn add_column_above(model: &mut Model, base: NodeId) {
     let mut top = model.nodes[base.index()].clone();
     top.id = NodeId(model.nodes.len() as u32);
     top.coord[2] = 4500.0;
     let mut upper = model.elements[COLUMN.index()].clone();
     upper.id = ElemId(model.elements.len() as u32);
-    upper.kind = kind;
     upper.nodes = [base, top.id].into_iter().collect();
     upper.end_offsets_mm = [[0.0; 3]; 2];
     model.nodes.push(top);
@@ -171,7 +169,7 @@ pub fn add_column_above(model: &mut Model, base: NodeId, kind: ElementKind) {
 
 pub fn column_with_reversible_girders(model: Model, head_bars: u32, foot_bars: u32) -> Model {
     let mut model = column_with_yielding_head_girders(model);
-    add_column_above(&mut model, NodeId(1), ElementKind::Beam);
+    add_column_above(&mut model, NodeId(1));
 
     let mut bottom = model.nodes[0].clone();
     bottom.id = NodeId(model.nodes.len() as u32);
@@ -383,7 +381,7 @@ pub fn column_with_slab_sensitive_head(model: Model, continuous: bool) -> (Model
         )
     } else {
         (
-            column_with_opposing_head_girders(model, ElementKind::Beam),
+            column_with_opposing_head_girders(model),
             1,
             [NodeId(1), NodeId(4)],
         )

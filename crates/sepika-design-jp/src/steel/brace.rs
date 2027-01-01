@@ -100,15 +100,7 @@ mod tests {
         let mut sec = rect_section(100.0, 100.0, "一般断面");
         sec.thickness = Some(10.0);
         let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(200_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(0.0),
-        };
+        let forces = MemberForcesAt::from_local(0.5, [200_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Brace,
@@ -118,73 +110,41 @@ mod tests {
         let result = SteelDesign
             .check(&forces, &sec, &mat_v, &ctx)
             .unwrap_checked();
-        let expected = (200_000.0 / sec.area) / (235.0 / 1.5);
+        // 断面積 10,000 mm² で引張応力度 20 N/mm²、長期許容応力度 235/1.5 N/mm²。
+        let expected = 0.127_659_574_468_085_1;
         assert!((result.ratio() - expected).abs() < 1e-9);
         assert!(result.ok());
     }
 
     #[test]
-    fn test_brace_compression_slender_fails() {
-        let mut sec = rect_section(20.0, 20.0, "一般断面");
-        sec.thickness = Some(3.0);
-        let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(-50_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(0.0),
-        };
-        let ctx = DesignCtx {
-            term: LoadTerm::Long,
-            kind: MemberKind::Brace,
-            length: 6000.0,
-            lk_y: Some(6000.0),
-            lk_z: Some(6000.0),
-            ..Default::default()
-        };
-        let result = SteelDesign
-            .check(&forces, &sec, &mat_v, &ctx)
-            .unwrap_checked();
-        assert!(
-            !result.ok(),
-            "slender brace should fail: ratio={}",
-            result.ratio()
-        );
-        assert!(result.ratio() > 1.0);
-    }
-
-    #[test]
-    fn test_brace_compression_stocky_passes() {
-        let mut sec = rect_section(300.0, 300.0, "BOX-300x300x16");
-        sec.thickness = Some(16.0);
-        let mat_v = mat("SN400");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(-100_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(0.0),
-        };
-        let ctx = DesignCtx {
-            term: LoadTerm::Long,
-            kind: MemberKind::Brace,
-            length: 1000.0,
-            lk_y: Some(1000.0),
-            lk_z: Some(1000.0),
-            ..Default::default()
-        };
-        let result = SteelDesign
-            .check(&forces, &sec, &mat_v, &ctx)
-            .unwrap_checked();
-        assert!(
-            result.ok(),
-            "stocky brace should pass: ratio={}",
-            result.ratio()
-        );
+    fn 圧縮ブレースの細長い断面は不合格で短い大断面は合格する() {
+        let material = mat("SN400");
+        for (name, side_mm, thickness_mm, length_mm, axial_n, expected_ok) in [
+            ("一般断面", 20.0, 3.0, 6000.0, -50_000.0, false),
+            ("BOX-300x300x16", 300.0, 16.0, 1000.0, -100_000.0, true),
+        ] {
+            let mut section = rect_section(side_mm, side_mm, name);
+            section.thickness = Some(thickness_mm);
+            let forces =
+                MemberForcesAt::from_local(0.5, [axial_n, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
+            let ctx = DesignCtx {
+                term: LoadTerm::Long,
+                kind: MemberKind::Brace,
+                length: length_mm,
+                lk_y: Some(length_mm),
+                lk_z: Some(length_mm),
+                ..Default::default()
+            };
+            let result = SteelDesign
+                .check(&forces, &section, &material, &ctx)
+                .unwrap_checked();
+            assert_eq!(result.ok(), expected_ok, "{name} 検定比={}", result.ratio());
+            assert_eq!(
+                result.ratio() > 1.0,
+                !expected_ok,
+                "{name} 検定比={}",
+                result.ratio()
+            );
+        }
     }
 }

@@ -742,8 +742,6 @@ fn elastic_wall_girder_requires_positive_finite_actual_young_for_every_section()
         model.materials.push(material);
         model.sections[0].material = Some(MaterialId(1));
         model.sections[0].frame_use = Some(FrameSectionUse::Girder);
-        let kind = ElementKind::Beam;
-        model.elements[0].kind = kind;
         model.materials[1].young = 20000.0;
         assert!(
             member_strength_issue(&model.elements[0], &model).is_none(),
@@ -767,11 +765,7 @@ fn elastic_wall_girder_requires_positive_finite_actual_young_for_every_section()
 #[test]
 fn elastic_wall_girders_reject_invalid_adopted_shear_modulus() {
     use crate::frame::beam::BeamElement;
-    let kind = ElementKind::Beam;
     let mut model = elastic_wall_girder_model();
-    for data in &mut model.elements[..2] {
-        data.kind = kind;
-    }
     for (shear, poisson) in [
         (Some(f64::NAN), 0.3),
         (Some(f64::INFINITY), 0.3),
@@ -809,10 +803,8 @@ fn elastic_wall_girders_reject_invalid_adopted_shear_modulus() {
 
 #[test]
 fn elastic_wall_girder_factory_rejects_common_geometry_category_and_mass_errors() {
-    let kind = ElementKind::Beam;
     for invalid in 0..3 {
         let mut model = elastic_wall_girder_model();
-        model.elements[0].kind = kind;
         match invalid {
             0 => {
                 if let Some(sepika_core::section_shape::SectionShape::RcBeamRect {
@@ -963,80 +955,11 @@ fn test_build_nonlinear_behavior_concentrated_spring_uses_spring_beam() {
     }
 }
 
-/// ブレース要素の生成モデル用（2 節点・軸方向 4000mm・断面積 2000mm2）。
 fn make_brace_model() -> (Model, ElementData) {
-    let model = Model {
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [4000.0, 0.0, 0.0],
-                restraint: Dof6Mask::FREE,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-        ],
-        sections: vec![Section {
-            frame_use: None,
-            id: SectionId(0),
-            name: "brace".into(),
-            area: 2000.0,
-            iy: 5.0e6,
-            iz: 5.0e6,
-            j: 0.0,
-            depth: 100.0,
-            width: 100.0,
-            as_y: 0.0,
-            as_z: 0.0,
-            floor: None,
-            panel_thickness: None,
-            thickness: None,
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        }],
-        materials: vec![Material {
-            approved_rebar: Default::default(),
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "steel".into(),
-            category: MaterialCategory::Steel,
-            young: 205000.0,
-            poisson: 0.3,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: Some(235.0),
-        }],
-        ..Default::default()
-    };
-    let elem = ElementData {
-        id: ElemId(0),
-        kind: ElementKind::Brace,
-        nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-        section: Some(SectionId(0)),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Pinned, EndCondition::Pinned],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    };
-    (model, elem)
+    let (mut model, member) = crate::frame::test_support::brace_model([4000.0, 0.0, 0.0]);
+    model.nodes[0].restraint = Dof6Mask::FIXED;
+    model.materials[0].density = 0.0;
+    (model, member)
 }
 
 #[test]
@@ -1575,7 +1498,7 @@ fn test_flexural_alpha_y_sugano_for_rc_beam() {
         "菅野式の値が既定 0.3 と区別できること（got={got}）"
     );
 
-    let mut column = beam.clone();
+    let mut column = beam;
     column.nodes = smallvec::smallvec![NodeId(0), NodeId(2)];
     column.section = Some(SectionId(1));
     assert!((flexural_alpha_y(&column, &model) - 0.3).abs() < 1e-12);
@@ -1735,10 +1658,9 @@ fn axial_factor_preserves_nonaxial_stiffness_and_mass() {
     let mut model = make_diaphragm_model();
     model.materials[0].density = 7.85e-9;
     let ctx = crate::behavior::Ctx { model: &model };
-    let kind = ElementKind::Beam;
     let data = ElementData {
         id: ElemId(0),
-        kind,
+        kind: ElementKind::Beam,
         nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
         section: Some(SectionId(0)),
         local_axis: LocalAxis {
@@ -1926,10 +1848,8 @@ pub(crate) fn wall_side_column_factory_model() -> Model {
 #[test]
 fn direct_side_column_factories_reject_conflicting_endpoint_and_section_ownership() {
     let model = wall_side_column_factory_model();
-    let representation = ElementKind::Beam;
     for conflict in 0..4 {
         let mut data = model.elements[3].clone();
-        data.kind = representation;
         match conflict {
             0 => data.nodes = smallvec::smallvec![NodeId(1), NodeId(3)],
             1 => data.section = Some(SectionId(0)),
@@ -2010,7 +1930,6 @@ fn side_column_construction_clones_allow_representation_reverse_ends_and_origina
     use crate::behavior::Ctx;
     let model = wall_side_column_factory_model();
     let ctx = Ctx { model: &model };
-    let representation = ElementKind::Beam;
     for reverse in [false, true] {
         for condition in [
             EndCondition::Fixed,
@@ -2019,7 +1938,6 @@ fn side_column_construction_clones_allow_representation_reverse_ends_and_origina
         ] {
             {
                 let mut data = model.elements[3].clone();
-                data.kind = representation;
                 if reverse {
                     data.nodes.reverse();
                 }
@@ -2056,9 +1974,7 @@ fn side_column_construction_clones_allow_representation_reverse_ends_and_origina
 #[test]
 fn wall_side_column_factories_preserve_initial_stiffness_release_and_axial_history() {
     use crate::behavior::{Ctx, LocalVec};
-    let kind = ElementKind::Beam;
-    let mut model = wall_side_column_factory_model();
-    model.elements[3].kind = kind;
+    let model = wall_side_column_factory_model();
     let data = &model.elements[3];
     let ctx = Ctx { model: &model };
     assert!(wall_side_column_input_issue(data, &model, Some(AnalysisKind::Incremental)).is_none());
@@ -2145,16 +2061,14 @@ fn wall_side_column_factories_preserve_initial_stiffness_release_and_axial_histo
         let elastic = k.get(8, 8) * previous;
         assert!(
             (peak - elastic).abs() > elastic.abs() * 0.01,
-            "弾性置換ではない {kind:?} {sign}: {peak} vs {elastic}"
+            "弾性置換ではない {sign}: {peak} vs {elastic}"
         );
     }
 }
 
 #[test]
 fn wall_side_column_rejections_agree_on_analysis_ids_and_reasons() {
-    let kind = ElementKind::Beam;
     let mut model = wall_side_column_factory_model();
-    model.elements[3].kind = kind;
     model.elements[3].force_regime = ForceRegime::ConcentratedSpring;
     {
         let analysis = AnalysisKind::TimeHistory;
@@ -2185,11 +2099,9 @@ fn wall_side_column_rejections_agree_on_analysis_ids_and_reasons() {
 }
 
 #[test]
-fn beam_and_fiber_side_columns_do_not_connect_out_of_scope_rc_panel() {
+fn 側柱は対象外のrcパネルに接続しない() {
     use crate::behavior::Ctx;
-    let kind = ElementKind::Beam;
     let mut model = wall_side_column_factory_model();
-    model.elements[3].kind = kind;
     let mut panel = model.elements[3].clone();
     panel.id = ElemId(5);
     panel.kind = ElementKind::PanelZone;
@@ -2299,8 +2211,6 @@ fn panel_757_valid_steel_joint_couples_each_factory_representation_once() {
         "{reason}"
     );
 
-    let representation = ElementKind::Beam;
-    model.elements[0].kind = representation;
     let mut bare = model.clone();
     bare.elements.pop();
     for nonlinear in [false, true] {
@@ -2364,12 +2274,9 @@ fn panel_757_valid_steel_joint_couples_each_factory_representation_once() {
 #[test]
 fn eccentric_beam_factory_preserves_work_stiffness_mass_and_committed_member_forces() {
     use crate::behavior::{Ctx, LocalVec, MassOption};
-    for (kind, regime) in [
-        (ElementKind::Beam, ForceRegime::ConcentratedSpring),
-        (ElementKind::Beam, ForceRegime::Fiber),
-    ] {
+    for regime in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
         for offset in [-100.0, 0.0, 100.0] {
-            let mut model = eccentric_member_model(kind, offset);
+            let mut model = eccentric_member_model(offset);
             model.elements[0].force_regime = regime;
             let data = &model.elements[0];
             let ctx = Ctx { model: &model };
@@ -2445,7 +2352,7 @@ fn eccentric_beam_factory_preserves_work_stiffness_mass_and_committed_member_for
     }
 }
 
-fn eccentric_member_model(kind: ElementKind, offset: f64) -> Model {
+fn eccentric_member_model(offset: f64) -> Model {
     let mut model = make_diaphragm_model();
     model.nodes.truncate(2);
     model.constraints.clear();
@@ -2453,7 +2360,7 @@ fn eccentric_member_model(kind: ElementKind, offset: f64) -> Model {
     model.materials[0].density = 1e-8;
     model.elements.push(ElementData {
         id: ElemId(0),
-        kind,
+        kind: ElementKind::Beam,
         nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
         section: Some(SectionId(0)),
         local_axis: LocalAxis {
@@ -2476,7 +2383,7 @@ fn eccentric_sloped_and_reversed_members_keep_axial_force_and_released_physical_
             for offset in [-100.0, 0.0, 100.0] {
                 for released in [[false, false], [true, false], [true, true]] {
                     for rigid in [0.0, 100.0] {
-                        let mut model = eccentric_member_model(ElementKind::Beam, offset);
+                        let mut model = eccentric_member_model(offset);
                         model.nodes[1].coord = direction.map(|d| d * 1000.0);
                         model.elements[0].end_cond = released.map(|v| {
                             if v {
@@ -2537,7 +2444,7 @@ fn eccentric_sloped_and_reversed_members_keep_axial_force_and_released_physical_
 
 #[test]
 fn eccentric_axis_uses_node_level_and_reports_each_unresolved_input() {
-    let mut model = eccentric_member_model(ElementKind::Beam, 100.0);
+    let mut model = eccentric_member_model(100.0);
     for node in &mut model.nodes {
         node.coord[2] = 3500.0;
     }
@@ -2602,8 +2509,7 @@ fn eccentric_axis_uses_node_level_and_reports_each_unresolved_input() {
 
 #[test]
 fn eccentric_nonlinear_member_loads_keep_section_forces_separate_from_node_transfer() {
-    let kind = ElementKind::Beam;
-    let model = eccentric_member_model(kind, 100.0);
+    let model = eccentric_member_model(100.0);
     let mut behavior = build_nonlinear_behavior(
         &model.elements[0],
         &model,
@@ -2661,13 +2567,10 @@ fn xyz_end_offsets_keep_axial_equilibrium_and_physical_end_moments_in_all_formul
             [[100.0, 0.0, 0.0]; 2],
             [[100.0, 200.0, 300.0], [-50.0, 400.0, 600.0]],
         ] {
-            for (kind, regime) in [
-                (ElementKind::Beam, ForceRegime::ConcentratedSpring),
-                (ElementKind::Beam, ForceRegime::Fiber),
-            ] {
+            for regime in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
                 for nonlinear in [false, true] {
                     for reversed in [false, true] {
-                        let mut model = eccentric_member_model(kind, 0.0);
+                        let mut model = eccentric_member_model(0.0);
                         model.sections[0].frame_use = Some(usage);
                         model.elements[0].force_regime = regime;
                         model.nodes[1].coord = if usage == FrameSectionUse::Column {

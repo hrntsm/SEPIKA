@@ -306,9 +306,7 @@ fn ovika_old_analysis_is_unavailable_until_explicit_reanalysis() {
 fn ovika_old_design_keeps_forces_until_explicit_recheck_without_display_save_or_mark_fresh_restamping(
 ) {
     let mut app = App::default();
-    app.load_model(
-        super::tests::lateral_bracing_fixture::frame_with_independent_section_bracing(false),
-    );
+    app.load_model(super::tests::frame_with_independent_section_bracing());
     app.run_linear_static(LoadCaseId(0));
     assert!(app.core.scoped.last_error.is_none());
     let checks = &mut app.core.scoped.results.as_mut().unwrap().member_checks;
@@ -1432,87 +1430,81 @@ fn sm520_gui_recheck_save_read_report_and_holding_keep_out_of_range_reasons() {
 #[test]
 fn sm520_old_335_success_expires_without_save_or_display_reauthentication() {
     use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
-    for t in [80.0] {
-        let mut app = sm520_app(t, Some(335.0));
-        let old_success = CheckOutcome::Checked(CheckResult {
-            basis: "旧SM520成功335".into(),
-            detail: String::new(),
-            components: vec![CheckComponent {
-                section: None,
-                kind: CheckKind::Axial,
-                ratio: 0.5,
-                detail: "F=335".into(),
-            }],
-        });
-        for position in app
-            .core
-            .scoped
-            .results
-            .as_mut()
-            .unwrap()
-            .member_checks
-            .iter_mut()
-            .flat_map(|m| &mut m.positions)
-        {
-            position.outcome = old_success.clone();
-        }
-        for joint in &mut app.core.scoped.results.as_mut().unwrap().joint_checks {
-            joint.outcome = old_success.clone();
-        }
-        for (analysis, design, keeps_analysis) in
-            [(14, 5, false), (ANALYSIS_CONTRACT_VERSION, 5, true)]
-        {
-            let (mut loaded, path) = restore(
-                &app,
-                Some(analysis),
-                Some(design),
-                &format!("sm520-{t}-{analysis}-{design}"),
-            );
-            assert_eq!(
-                loaded
-                    .core
-                    .scoped
-                    .results
-                    .as_ref()
-                    .unwrap()
-                    .has_analysis_results(),
-                keeps_analysis
-            );
-            assert!(!loaded
+    let thickness_mm = 80.0;
+    let mut app = sm520_app(thickness_mm, Some(335.0));
+    let old_success = CheckOutcome::Checked(CheckResult {
+        basis: "旧SM520成功335".into(),
+        detail: String::new(),
+        components: vec![CheckComponent {
+            section: None,
+            kind: CheckKind::Axial,
+            ratio: 0.5,
+            detail: "F=335".into(),
+        }],
+    });
+    let results = app.core.scoped.results.as_mut().unwrap();
+    for position in results
+        .member_checks
+        .iter_mut()
+        .flat_map(|m| &mut m.positions)
+    {
+        position.outcome = old_success.clone();
+    }
+    for joint in &mut results.joint_checks {
+        joint.outcome = old_success.clone();
+    }
+    for (analysis, design, keeps_analysis) in [(14, 5, false), (ANALYSIS_CONTRACT_VERSION, 5, true)]
+    {
+        let (mut loaded, path) = restore(
+            &app,
+            Some(analysis),
+            Some(design),
+            &format!("sm520-{thickness_mm}-{analysis}-{design}"),
+        );
+        assert_eq!(
+            loaded
                 .core
                 .scoped
                 .results
                 .as_ref()
                 .unwrap()
-                .has_design_results());
-            loaded.select_displayed_result(StaticKey::Case(StaticCaseKey::User(LoadCaseId(0))));
-            loaded.save_project_to(path.clone());
-            let mut reopened = App::default();
-            reopened.open_project_from(path.clone());
-            assert!(!reopened
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .is_some_and(|r| r.has_design_results()));
-            assert!(!crate::summary::build_report_csv(&reopened).contains("旧SM520成功335"));
-            if keeps_analysis {
-                reopened.run_design_check();
-            } else {
-                reopened.run_linear_static(LoadCaseId(0));
-            }
-            let bundle = reopened.core.scoped.results.as_ref().unwrap();
-            assert_eq!(
-                bundle.analysis_contract_version,
-                Some(ANALYSIS_CONTRACT_VERSION)
-            );
-            assert_eq!(
-                bundle.design_contract_version,
-                Some(DESIGN_CONTRACT_VERSION)
-            );
-            assert!(bundle.has_design_results());
-            std::fs::remove_file(path).unwrap();
+                .has_analysis_results(),
+            keeps_analysis
+        );
+        assert!(!loaded
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .has_design_results());
+        loaded.select_displayed_result(StaticKey::Case(StaticCaseKey::User(LoadCaseId(0))));
+        loaded.save_project_to(path.clone());
+        let mut reopened = App::default();
+        reopened.open_project_from(path.clone());
+        assert!(!reopened
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .is_some_and(|r| r.has_design_results()));
+        assert!(!crate::summary::build_report_csv(&reopened).contains("旧SM520成功335"));
+        if keeps_analysis {
+            reopened.run_design_check();
+        } else {
+            reopened.run_linear_static(LoadCaseId(0));
         }
+        let bundle = reopened.core.scoped.results.as_ref().unwrap();
+        assert_eq!(
+            bundle.analysis_contract_version,
+            Some(ANALYSIS_CONTRACT_VERSION)
+        );
+        assert_eq!(
+            bundle.design_contract_version,
+            Some(DESIGN_CONTRACT_VERSION)
+        );
+        assert!(bundle.has_design_results());
+        std::fs::remove_file(path).unwrap();
     }
 }
 

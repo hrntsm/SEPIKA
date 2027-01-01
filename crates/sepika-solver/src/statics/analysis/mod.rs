@@ -230,39 +230,26 @@ impl<'m> Analysis<'m> {
         )
     }
 
-    /// 複数の荷重ケースを一括で解く。固定剛性は採用条件が一致するケースで共有する。
-    ///
-    /// 並列度設定（[`sepika_math::parallelism`]）が並列（`Auto`/`Threads`）の
-    /// 場合は荷重ケース単位に rayon で並列実行する。各ケースの計算はケース間で
-    /// 可変状態を共有しない（`&self` のみ）ため実行順に依存せず、結果の順序は
-    /// 入力 `lcs` の順で固定される。`Deterministic`（既定）では
-    /// 逐次実行し、`linear_static` を順に呼んだ場合とビット一致する。
+    /// 入力順に荷重ケースを解き、採用条件の等しいケースで固定剛性を共有する。
+    /// 並列設定ではケース単位で並列実行する。既定の逐次実行は `linear_static` とビット一致する。
     pub fn linear_static_batch(&self, lcs: &[LoadCaseId]) -> Vec<Result<StaticOnce, SolveError>> {
-        self.run_batch(lcs, |lc| self.linear_static(*lc))
-    }
-
-    /// バッチ API の共通経路。並列設定時は項目単位に rayon で並列実行する。
-    fn run_batch<T: Sync, R: Send>(
-        &self,
-        items: &[T],
-        f: impl Fn(&T) -> R + Send + Sync,
-    ) -> Vec<R> {
+        let solve = |&lc: &LoadCaseId| self.linear_static(lc);
         #[cfg(not(target_arch = "wasm32"))]
-        if sepika_math::parallelism::is_parallel() && items.len() > 1 {
+        if sepika_math::parallelism::is_parallel() && lcs.len() > 1 {
             use rayon::prelude::*;
             let cores = sepika_math::parallelism::effective_threads();
-            let outer = items.len().min(cores);
+            let outer = lcs.len().min(cores);
             let inner = (cores / outer).max(1);
             if inner == 1 {
                 faer::set_global_parallelism(faer::Par::Seq);
             } else {
                 faer::set_global_parallelism(faer::Par::rayon(inner));
             }
-            let out = sepika_math::parallelism::run(|| items.par_iter().map(f).collect());
+            let out = sepika_math::parallelism::run(|| lcs.par_iter().map(solve).collect());
             sepika_math::parallelism::apply_to_faer();
             return out;
         }
-        items.iter().map(f).collect()
+        lcs.iter().map(solve).collect()
     }
 
     /// 時刻歴応答解析（Newmark-β、減衰込み）。

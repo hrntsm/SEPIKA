@@ -49,8 +49,7 @@ impl EditCommand for CompositeCommand {
             if let Err(reason) = model.validate_frame_connections() {
                 return Box::new(crate::RejectedEdit(reason));
             }
-            let report = model.rebuild_assignment_regions_dropping_orphan_plates();
-            if let Some(reason) = report.floor.rejection.or(report.wall.rejection) {
+            if let Err(reason) = crate::rebuild_plate_assignments(model) {
                 return Box::new(crate::RejectedEdit(reason));
             }
         }

@@ -54,7 +54,19 @@ pub(super) fn matching_region<Id>(
     })
 }
 
+pub(super) fn edge_nodes(boundary: &[NodeId], k: usize) -> Option<[NodeId; 2]> {
+    let n = boundary.len();
+    (n >= 3 && k < n).then(|| [boundary[k], boundary[(k + 1) % n]])
+}
+
 impl Model {
+    pub(super) fn region_boundary_coords(&self, boundary: &[NodeId]) -> Option<Vec<[f64; 3]>> {
+        boundary
+            .iter()
+            .map(|n| self.nodes.get(n.index()).map(|n| n.coord))
+            .collect()
+    }
+
     pub(super) fn node_at_boundary_point(&self, point_mm: [f64; 3]) -> Option<NodeId> {
         self.nodes
             .iter()

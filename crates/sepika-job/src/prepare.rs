@@ -612,8 +612,7 @@ fn prepare_work_model(
                 Err(reason) => {
                     return Err(JobError::InvalidInput(reason.to_string()));
                 }
-                Ok(Some(_)) => {}
-                Ok(None) => {}
+                Ok(_) => {}
             }
         }
     }
@@ -844,11 +843,9 @@ pub(crate) mod steel_panel_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_members::{beam, node};
     use sepika_core::ids::{ElemId, NodeId, SectionId};
-    use sepika_core::model::{
-        DistributionMethod, ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node,
-        SlabPlate,
-    };
+    use sepika_core::model::{DistributionMethod, ElementKind, ForceRegime, SlabPlate};
     use sepika_core::section_shape::SectionShape;
 
     use super::steel_panel_fixture::steel_panel_model;
@@ -1027,10 +1024,7 @@ mod tests {
             }
         }
         unknown_corner.nodes[3].coord[1] = 6e-10;
-        let error = apply_rigid_zones_and_panels(&mut unknown_corner)
-            .err()
-            .unwrap()
-            .to_string();
+        let error = apply_rigid_zones_and_panels(&mut unknown_corner).unwrap_err();
         assert!(error.contains("角Rが未知"), "{error}");
         let mut stale = model.clone();
         stale.elements[3].rigid_zone.panel_offset_i = 200.0;
@@ -1210,9 +1204,9 @@ mod tests {
             ] {
                 let mut model = Model {
                     nodes: vec![
-                        node(0, 0.0, 0.0),
-                        node(1, 6000.0, 0.0),
-                        node(2, 3000.0, 0.0),
+                        node(0, [0.0, 0.0, 0.0]),
+                        node(1, [6000.0, 0.0, 0.0]),
+                        node(2, [3000.0, 0.0, 0.0]),
                     ],
                     ..Default::default()
                 };
@@ -1243,35 +1237,6 @@ mod tests {
                 assert!(error.to_string().contains(&reason));
                 assert_eq!(format!("{model:?}"), before);
             }
-        }
-    }
-
-    fn node(id: u32, x: f64, y: f64) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [x, y, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn beam(id: u32, i: u32, j: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
         }
     }
 
@@ -1343,7 +1308,7 @@ mod tests {
     #[test]
     fn invalid_local_reference_stops_public_preparation_and_static_analysis_without_mutation() {
         let mut model = Model {
-            nodes: vec![node(0, 0.0, 0.0), node(1, 0.0, 0.0)],
+            nodes: vec![node(0, [0.0, 0.0, 0.0]), node(1, [0.0, 0.0, 0.0])],
             ..Default::default()
         };
         model.nodes[1].coord[2] = 3000.0;
@@ -1453,7 +1418,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            model.nodes.push(node(i as u32, x, y));
+            model.nodes.push(node(i as u32, [x, y, 0.0]));
         }
         model.elements.extend([
             beam(0, 0, 1),
@@ -1594,10 +1559,10 @@ mod tests {
     fn prepare_rejects_square_short_direction() {
         let mut model = Model {
             nodes: vec![
-                node(0, 0.0, 0.0),
-                node(1, 4000.0, 0.0),
-                node(2, 4000.0, 4000.0),
-                node(3, 0.0, 4000.0),
+                node(0, [0.0, 0.0, 0.0]),
+                node(1, [4000.0, 0.0, 0.0]),
+                node(2, [4000.0, 4000.0, 0.0]),
+                node(3, [0.0, 4000.0, 0.0]),
             ],
             ..Default::default()
         };
@@ -1663,17 +1628,6 @@ mod tests {
             }
         }
 
-        fn node3(id: u32, x: f64, y: f64, z: f64) -> Node {
-            Node {
-                id: NodeId(id),
-                coord: [x, y, z],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            }
-        }
-
         fn base_frame() -> Model {
             let mut model = Model::default();
             let base = [
@@ -1689,10 +1643,10 @@ mod tests {
                 (0.0, 3000.0, 3000.0),
             ];
             for (i, &(x, y, z)) in base.iter().enumerate() {
-                model.nodes.push(node3(i as u32, x, y, z));
+                model.nodes.push(node(i as u32, [x, y, z]));
             }
             for (i, &(x, y, z)) in top.iter().enumerate() {
-                model.nodes.push(node3(4 + i as u32, x, y, z));
+                model.nodes.push(node(4 + i as u32, [x, y, z]));
             }
             model.materials.push(Material {
                 approved_rebar: Default::default(),
@@ -1824,7 +1778,11 @@ mod tests {
         use sepika_core::model::{FrameSectionUse, Material, MaterialCategory, PanelZoneMode};
         for manual in [false, true] {
             let mut model = Model {
-                nodes: vec![node(0, 0.0, 0.0), node(1, 6000.0, 0.0), node(2, 0.0, 0.0)],
+                nodes: vec![
+                    node(0, [0.0, 0.0, 0.0]),
+                    node(1, [6000.0, 0.0, 0.0]),
+                    node(2, [0.0, 0.0, 0.0]),
+                ],
                 ..Model::default()
             };
             model.nodes[0].coord[2] = 3000.0;
@@ -1918,7 +1876,7 @@ mod tests {
                     root_r: Some(0.0),
                 });
                 model.sections.push(other);
-                let mut far = node(3, -6000.0, 0.0);
+                let mut far = node(3, [-6000.0, 0.0, 0.0]);
                 far.coord[2] = 3000.0;
                 model.nodes.push(far);
                 let mut other = beam(2, 3, 0);

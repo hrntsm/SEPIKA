@@ -45,6 +45,7 @@
 
 | 対象 | 現行の代表試験と実行箇所 | 関連記録（実施時点） |
 | --- | --- | --- |
+| 梁の配筋量による許容曲げの支配条件と補強筋の鋼種別せん断 | [design-jp / `test_beam_moment_governing_stress_by_reinforcement`](../../crates/sepika-design-jp/src/rc/beam.rs)<br>[design-jp / `test_beam_shear_damage_control_and_safety_by_rebar_grade`](../../crates/sepika-design-jp/src/rc/tests.rs) | — |
 | QD1 上下異配筋と両端降伏 | [design-jp / `opposite_end_moment_strengths_govern_qd1_independent_of_response_sign_and_station`](../../crates/sepika-design-jp/tests/rc_beam_qd1.rs) | [#1851](RC矩形梁のQD1両端降伏_Issue1851_検証.md#要素と検証) |
 | QD1 直接支持端の並進拘束 | [design-jp / `qd1_requires_a_transverse_reaction_at_each_direct_support_even_with_a_finite_q0`](../../crates/sepika-design-jp/tests/rc_beam_qd1.rs) | [#1966](RC矩形梁QD1の直接支持端_Issue1966_検証.md#検証経路と限界) |
 | RC梁Q0の符号付き端反力合成 | [job / `rc_q0_envelopes_after_signed_end_superposition_for_all_public_helpers`](../../crates/sepika-job/tests/signed_q0.rs) | [#600](RC梁Q0の符号付き端反力合成_Issue600_2026-10.md#接続保存受入の対応) |
@@ -71,6 +72,8 @@
 
 | 対象 | 現行の代表試験と実行箇所 | 関連記録（実施時点） |
 | --- | --- | --- |
+| 梁の引張側・圧縮側と多段配筋の重心 | [core / `test_beam_tension_face_selects_tension_and_compression_bars`](../../crates/sepika-core/src/rc_rebar_geom.rs)<br>[design-jp / `beam_tension_face_selects_area_count_and_centroid`](../../crates/sepika-design-jp/src/ultimate/rc_props.rs)<br>[design-jp / `強軸曲げがゼロなら引張鉄筋量の小さい側を同量なら下端を採る`](../../crates/sepika-design-jp/src/ultimate/rc_props.rs) | — |
+| 矩形柱の交点の主筋、帯筋比の小さい方向と円形柱の元断面 | [design-jp / `多段配筋の矩形柱は交点の主筋を一度だけ数える`](../../crates/sepika-design-jp/src/rc/section_props.rs)<br>[design-jp / `column_pw_uses_min_of_both_widths`](../../crates/sepika-design-jp/src/rc/provisions.rs)<br>[design-jp / `円形柱は全主筋本数と元の直径を保持する`](../../crates/sepika-design-jp/src/rc/section_props.rs) | — |
 | 材料グレードとプリセット（索引 27） | [core / `test_rebar_f_value`](../../crates/sepika-core/src/material_grade.rs)<br>[core / `test_parse_concrete_fc`](../../crates/sepika-core/src/material_grade.rs)<br>[core / `test_material_presets`](../../crates/sepika-core/src/material_grade.rs) | — |
 | コンクリート長期許容せん断 | [design-jp / `concrete_shear_922_matches_independent_legal_boundary_values`](../../crates/sepika-design-jp/src/material_strength/mod.rs) | [#922](コンクリート長期せん断_Issue922_是正記録.md#独立期待値と要素からの証拠索引) |
 | RC鉄筋径と未指定強度 | [design-jp / `rebar_long_term_tension_follows_article_90_diameter_boundary_mm`](../../crates/sepika-design-jp/src/material_strength/mod.rs) | [#947](RC鉄筋径と未指定強度_Issue947_照合記録.md#独立期待値と公開入口の実行)・[#961](https://github.com/hrntsm/SEPIKA/issues/961) |
@@ -89,6 +92,7 @@
 
 | 対象 | 現行の代表試験と実行箇所 | 関連記録（実施時点） |
 | --- | --- | --- |
+| 耐震壁の厚さ・開口・スリットの適用境界と剛体回転 | [design-jp / `seismic_wall_includes_thickness_and_opening_limits_and_excludes_slits`](../../crates/sepika-design-jp/src/wall_opening.rs)<br>[element / `elastic_and_fiber_walls_have_zero_force_under_rigid_rotations`](../../crates/sepika-element/src/wall/wall_element.rs) | — |
 | 接合部のせん断と帯筋の判定 | [design-jp / `rc_joint_load_state_hold_preserves_hoop_recommendation_and_withholds_shear`](../../crates/sepika-design-jp/src/joint_wiring/tests.rs) | [#948](RC接合部許容せん断_Issue948_照合記録.md#rc規準2024年版に基づく再照合) |
 | 単独壁の Ds 応力度と側柱寸法 | [app / `rc_wall_619_real_support_faces_and_side_columns_select_table_without_changing_stress`](../../crates/sepika-app/src/app/actions/design/holding.rs) | [#619](単独RC壁Ds応力度と側柱寸法_Issue619_2026-10.md#独立期待値と試験への対応)・[#882](RC耐震ルート_Issue882_原典照合.md#独立算術境界と要素証拠索引) |
 | 壁の横筋比上限 | [section / `vertical_limit_and_one_point_two_percent_intersection_match_independent_values`](../../crates/sepika-section/src/rc_wall_capacity.rs) | [#883](RC部材力学モデル_Issue883_原典照合.md#独立数値境界と要素証拠索引)・[#910](RC壁横筋寄与の縦筋比上限_Issue910_2026-10.md) |

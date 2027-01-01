@@ -31,12 +31,12 @@ pub(crate) fn add_parallel_columns(model: &mut sepika_core::model::Model) {
 pub(crate) fn wall_app(model: sepika_core::model::Model) -> App {
     let mut app = App::default();
     app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
-    app.session_mut().core.analysis_cfg.push_steps = 5;
-    app.session_mut().core.analysis_cfg.push_use_max_disp = true;
-    app.session_mut().core.analysis_cfg.push_use_drift_angle = false;
-    app.session_mut().core.analysis_cfg.push_max_disp = 0.2;
-    app.session_mut().core.analysis_cfg.th_nonlinear = true;
-    app.session_mut().core.analysis_cfg.th_duration = 0.04;
+    app.core.analysis_cfg.push_steps = 5;
+    app.core.analysis_cfg.push_use_max_disp = true;
+    app.core.analysis_cfg.push_use_drift_angle = false;
+    app.core.analysis_cfg.push_max_disp = 0.2;
+    app.core.analysis_cfg.th_nonlinear = true;
+    app.core.analysis_cfg.th_duration = 0.04;
     app
 }
 
@@ -44,7 +44,7 @@ fn reject_wall_time_history_without_mutating_recorded_runs(app: &mut App) {
     let before = bincode::serialize(&app.core.scoped.results).unwrap();
     let cases = bincode::serialize(&app.core.model.vibration_cases).unwrap();
     let view = app.core.scoped.view_vibration_case;
-    app.session_mut().run_time_history_sample();
+    app.run_time_history_sample();
     let reason = app.core.scoped.last_error.as_deref().unwrap();
     for expected in [
         "非線形時刻歴解析",

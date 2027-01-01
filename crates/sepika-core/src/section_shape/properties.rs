@@ -8,6 +8,27 @@ pub fn rectangle_inertia_mm4(width_mm: f64, depth_mm: f64) -> f64 {
     width_mm * depth_mm.powi(3) / 12.0
 }
 
+fn channel_inertia_z_mm4(
+    hw_mm: f64,
+    width_mm: f64,
+    web_thick_mm: f64,
+    flange_thick_mm: f64,
+) -> f64 {
+    let a_f_mm2 = width_mm * flange_thick_mm;
+    let a_w_mm2 = hw_mm * web_thick_mm;
+    let a_total_mm2 = 2.0 * a_f_mm2 + a_w_mm2;
+    let z_bar_mm = if a_total_mm2 > 0.0 {
+        (2.0 * a_f_mm2 * width_mm / 2.0 + a_w_mm2 * web_thick_mm / 2.0) / a_total_mm2
+    } else {
+        0.0
+    };
+    let i_f_mm4 =
+        flange_thick_mm * width_mm.powi(3) / 12.0 + a_f_mm2 * (width_mm / 2.0 - z_bar_mm).powi(2);
+    let i_w_mm4 =
+        hw_mm * web_thick_mm.powi(3) / 12.0 + a_w_mm2 * (web_thick_mm / 2.0 - z_bar_mm).powi(2);
+    2.0 * i_f_mm4 + i_w_mm4
+}
+
 impl SectionShape {
     /// 断面積 `[mm²]`。算定不能なら panic。入力値の検証には `try_calc_area` を用いる。
     pub fn calc_area(&self) -> f64 {
@@ -17,55 +38,73 @@ impl SectionShape {
 
     /// 断面積 `[mm²]`。寸法が不正、または必要な角Rが未知ならエラー。
     pub fn try_calc_area(&self) -> Result<f64, String> {
-        Ok(match self.rounded_steel_properties()? {
-            Some(p) => p.area,
-            None => self.rectangular_area(),
-        })
+        self.try_area_and_inertias()
+            .map(|(area_mm2, _, _)| area_mm2)
     }
 
-    fn rectangular_area(&self) -> f64 {
-        match *self {
-            SectionShape::SteelH {
+    /// 断面積 `[mm²]` と y・z 軸まわりの断面二次モーメント `[mm⁴]`。角Rの不足・不正はエラー。
+    pub(crate) fn try_area_and_inertias(&self) -> Result<(f64, f64, f64), String> {
+        use std::f64::consts::PI;
+
+        Ok(match *self {
+            Self::SteelH { .. } | Self::SteelBox { .. } => {
+                let p = self
+                    .rounded_steel_properties()?
+                    .ok_or("鋼材の材料領域を解決できません")?;
+                (p.area, p.iy, p.iz)
+            }
+            Self::SteelChannel {
                 height,
                 width,
                 web_thick,
                 flange_thick,
-                ..
+            } => {
+                let hw_mm = height - 2.0 * flange_thick;
+                let area_mm2 = 2.0 * width * flange_thick + hw_mm * web_thick;
+                let iy_mm4 = (width * height.powi(3) - (width - web_thick) * hw_mm.powi(3)) / 12.0;
+                let iz_mm4 = channel_inertia_z_mm4(hw_mm, width, web_thick, flange_thick);
+                (area_mm2, iy_mm4, iz_mm4)
             }
-            | SectionShape::SteelChannel {
+            Self::SteelTee {
                 height,
                 width,
                 web_thick,
                 flange_thick,
-            } => 2.0 * width * flange_thick + (height - 2.0 * flange_thick) * web_thick,
-            SectionShape::SteelBox {
-                height,
-                width,
-                thick,
-                ..
-            } => width * height - (width - 2.0 * thick) * (height - 2.0 * thick),
-            SectionShape::SteelTee {
-                height,
-                width,
-                web_thick,
-                flange_thick,
-            } => width * flange_thick + (height - flange_thick) * web_thick,
-            SectionShape::SteelPipe { outer_dia, thick } => {
-                let r = outer_dia / 2.0;
-                let ri = r - thick;
-                std::f64::consts::PI * (r * r - ri * ri)
+            } => {
+                let y_bar_mm = tee_centroid(height, width, web_thick, flange_thick);
+                let a_f_mm2 = width * flange_thick;
+                let a_w_mm2 = (height - flange_thick) * web_thick;
+                let i_f_mm4 = width * flange_thick.powi(3) / 12.0
+                    + a_f_mm2 * (height - flange_thick / 2.0 - y_bar_mm).powi(2);
+                let i_w_mm4 = web_thick * (height - flange_thick).powi(3) / 12.0
+                    + a_w_mm2 * ((height - flange_thick) / 2.0 - y_bar_mm).powi(2);
+                let iz_f_mm4 = flange_thick * width.powi(3) / 12.0;
+                let iz_w_mm4 = (height - flange_thick) * web_thick.powi(3) / 12.0;
+                (a_f_mm2 + a_w_mm2, i_f_mm4 + i_w_mm4, iz_f_mm4 + iz_w_mm4)
             }
-            SectionShape::SteelFlatBar { width, thick } => width * thick,
-            SectionShape::SteelRoundBar { dia } | SectionShape::RcColumnCircle { d: dia, .. } => {
-                std::f64::consts::PI * dia * dia / 4.0
+            Self::SteelPipe { outer_dia, thick } => {
+                let r_mm = outer_dia / 2.0;
+                let ri_mm = r_mm - thick;
+                let area_mm2 = PI * (r_mm * r_mm - ri_mm * ri_mm);
+                let i_mm4 = PI / 4.0 * (r_mm.powi(4) - ri_mm.powi(4));
+                (area_mm2, i_mm4, i_mm4)
             }
-            SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
-                b * d
+            Self::SteelRoundBar { dia } | Self::RcColumnCircle { d: dia, .. } => {
+                let i_mm4 = PI * dia.powi(4) / 64.0;
+                (PI * dia * dia / 4.0, i_mm4, i_mm4)
             }
-            SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
-                thickness * 1000.0
+            Self::SteelFlatBar { width: b, thick: d }
+            | Self::RcBeamRect { b, d, .. }
+            | Self::RcColumnRect { b, d, .. } => (
+                b * d,
+                rectangle_inertia_mm4(b, d),
+                rectangle_inertia_mm4(d, b),
+            ),
+            Self::RcWall { thickness, .. } | Self::RcSlab { thickness } => {
+                let i_mm4 = rectangle_inertia_mm4(1000.0, thickness);
+                (thickness * 1000.0, i_mm4, i_mm4)
             }
-        }
+        })
     }
 
     /// 鉄骨断面の塑性断面係数 Zp `[mm³]`。軸の向きは [`calc_iy`](Self::calc_iy) と同じ。
@@ -77,41 +116,16 @@ impl SectionShape {
 
     /// 強軸の塑性断面係数 `[mm³]`。寸法が不正、または必要な角Rが未知ならエラー。
     pub fn try_plastic_modulus_strong(&self) -> Result<Option<f64>, String> {
-        Ok(match self.rounded_steel_properties()? {
-            Some(p) if matches!(self, Self::SteelH { .. } | Self::SteelBox { .. }) => {
-                Some(p.plastic_modulus_strong)
-            }
-            _ => self.rectangular_plastic_modulus_strong(),
-        })
-    }
-
-    fn rectangular_plastic_modulus_strong(&self) -> Option<f64> {
-        match *self {
-            SectionShape::SteelH {
-                height,
-                width,
-                web_thick,
-                flange_thick,
-                ..
-            } => Some(
-                width * flange_thick * (height - flange_thick)
-                    + web_thick * (height - 2.0 * flange_thick).powi(2) / 4.0,
-            ),
-            SectionShape::SteelBox {
-                height,
-                width,
-                thick,
-                ..
-            } => Some(
-                width * height * height / 4.0
-                    - (width - 2.0 * thick) * (height - 2.0 * thick).powi(2) / 4.0,
-            ),
-            SectionShape::SteelPipe { outer_dia, thick } => {
+        Ok(match *self {
+            Self::SteelH { .. } | Self::SteelBox { .. } => self
+                .rounded_steel_properties()?
+                .map(|p| p.plastic_modulus_strong),
+            Self::SteelPipe { outer_dia, thick } => {
                 Some((outer_dia.powi(3) - (outer_dia - 2.0 * thick).powi(3)) / 6.0)
             }
-            SectionShape::SteelRoundBar { dia } => Some(dia.powi(3) / 6.0),
-            SectionShape::SteelFlatBar { width, thick } => Some(width * thick * thick / 4.0),
-            SectionShape::SteelChannel {
+            Self::SteelRoundBar { dia } => Some(dia.powi(3) / 6.0),
+            Self::SteelFlatBar { width, thick } => Some(width * thick * thick / 4.0),
+            Self::SteelChannel {
                 height,
                 width,
                 web_thick,
@@ -121,7 +135,7 @@ impl SectionShape {
                 (flange_thick, height - flange_thick, web_thick),
                 (height - flange_thick, height, width),
             ])),
-            SectionShape::SteelTee {
+            Self::SteelTee {
                 height,
                 width,
                 web_thick,
@@ -131,7 +145,7 @@ impl SectionShape {
                 (height - flange_thick, height, width),
             ])),
             _ => None,
-        }
+        })
     }
 
     /// 局所 y 軸まわりの断面二次モーメント `[mm⁴]`。
@@ -142,70 +156,7 @@ impl SectionShape {
 
     /// y 軸まわりの断面二次モーメント `[mm⁴]`。寸法が不正、または必要な角Rが未知ならエラー。
     pub fn try_calc_iy(&self) -> Result<f64, String> {
-        Ok(match self.rounded_steel_properties()? {
-            Some(p) => p.iy,
-            None => self.rectangular_iy(),
-        })
-    }
-
-    fn rectangular_iy(&self) -> f64 {
-        match *self {
-            SectionShape::SteelH {
-                height,
-                width,
-                web_thick,
-                flange_thick,
-                ..
-            }
-            | SectionShape::SteelChannel {
-                height,
-                width,
-                web_thick,
-                flange_thick,
-            } => {
-                let hw = height - 2.0 * flange_thick;
-                (width * height.powi(3) - (width - web_thick) * hw.powi(3)) / 12.0
-            }
-            SectionShape::SteelBox {
-                height,
-                width,
-                thick,
-                ..
-            } => {
-                let hi = height - 2.0 * thick;
-                (width * height.powi(3) - (width - 2.0 * thick) * hi.powi(3)) / 12.0
-            }
-            SectionShape::SteelTee {
-                height,
-                width,
-                web_thick,
-                flange_thick,
-            } => {
-                let y_bar = tee_centroid(height, width, web_thick, flange_thick);
-                let a_f = width * flange_thick;
-                let a_w = (height - flange_thick) * web_thick;
-                let i_f = width * flange_thick.powi(3) / 12.0
-                    + a_f * (height - flange_thick / 2.0 - y_bar).powi(2);
-                let i_w = web_thick * (height - flange_thick).powi(3) / 12.0
-                    + a_w * ((height - flange_thick) / 2.0 - y_bar).powi(2);
-                i_f + i_w
-            }
-            SectionShape::SteelPipe { outer_dia, thick } => {
-                let r = outer_dia / 2.0;
-                let ri = r - thick;
-                std::f64::consts::PI / 4.0 * (r.powi(4) - ri.powi(4))
-            }
-            SectionShape::SteelFlatBar { width, thick } => rectangle_inertia_mm4(width, thick),
-            SectionShape::SteelRoundBar { dia } | SectionShape::RcColumnCircle { d: dia, .. } => {
-                std::f64::consts::PI * dia.powi(4) / 64.0
-            }
-            SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
-                rectangle_inertia_mm4(b, d)
-            }
-            SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
-                rectangle_inertia_mm4(1000.0, thickness)
-            }
-        }
+        self.try_area_and_inertias().map(|(_, iy_mm4, _)| iy_mm4)
     }
 
     /// 局所 z 軸まわりの断面二次モーメント `[mm⁴]`。
@@ -216,72 +167,7 @@ impl SectionShape {
 
     /// z 軸まわりの断面二次モーメント `[mm⁴]`。寸法が不正、または必要な角Rが未知ならエラー。
     pub fn try_calc_iz(&self) -> Result<f64, String> {
-        Ok(match self.rounded_steel_properties()? {
-            Some(p) => p.iz,
-            None => self.rectangular_iz(),
-        })
-    }
-
-    fn rectangular_iz(&self) -> f64 {
-        match *self {
-            SectionShape::SteelH {
-                height,
-                width,
-                web_thick,
-                flange_thick,
-                ..
-            } => {
-                let hw = height - 2.0 * flange_thick;
-                (2.0 * flange_thick * width.powi(3) + hw * web_thick.powi(3)) / 12.0
-            }
-            SectionShape::SteelBox {
-                height,
-                width,
-                thick,
-                ..
-            } => {
-                let wi = width - 2.0 * thick;
-                (height * width.powi(3) - (height - 2.0 * thick) * wi.powi(3)) / 12.0
-            }
-            SectionShape::SteelChannel {
-                height,
-                width,
-                web_thick,
-                flange_thick,
-            } => {
-                let hw = height - 2.0 * flange_thick;
-                let a_f = width * flange_thick;
-                let a_w = hw * web_thick;
-                let a_total = 2.0 * a_f + a_w;
-                let z_bar = if a_total > 0.0 {
-                    (2.0 * a_f * width / 2.0 + a_w * web_thick / 2.0) / a_total
-                } else {
-                    0.0
-                };
-                let i_f = flange_thick * width.powi(3) / 12.0 + a_f * (width / 2.0 - z_bar).powi(2);
-                let i_w = hw * web_thick.powi(3) / 12.0 + a_w * (web_thick / 2.0 - z_bar).powi(2);
-                2.0 * i_f + i_w
-            }
-            SectionShape::SteelTee {
-                height,
-                width,
-                web_thick,
-                flange_thick,
-            } => {
-                let iz = flange_thick * width.powi(3) / 12.0;
-                let iz_w = (height - flange_thick) * web_thick.powi(3) / 12.0;
-                iz + iz_w
-            }
-            SectionShape::SteelPipe { .. }
-            | SectionShape::SteelRoundBar { .. }
-            | SectionShape::RcColumnCircle { .. }
-            | SectionShape::RcWall { .. }
-            | SectionShape::RcSlab { .. } => self.calc_iy(),
-            SectionShape::SteelFlatBar { width, thick } => rectangle_inertia_mm4(thick, width),
-            SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
-                rectangle_inertia_mm4(d, b)
-            }
-        }
+        self.try_area_and_inertias().map(|(_, _, iz_mm4)| iz_mm4)
     }
 
     /// ねじり定数 J `[mm⁴]`。算定不能なら panic。入力検証には `try_calc_j` を用いる。

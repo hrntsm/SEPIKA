@@ -1,22 +1,3 @@
-fn reopen(mut app: App) -> App {
-    let path = std::env::temp_dir().join(format!("bond-{}.ovika", uuid::Uuid::new_v4()));
-    app.save_project_to(path.clone());
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    let mut loaded = App::default();
-    loaded.open_project_from(path.clone());
-    std::fs::remove_file(path).unwrap();
-    assert!(
-        loaded.core.scoped.last_error.is_none(),
-        "{:?}",
-        loaded.core.scoped.last_error
-    );
-    loaded
-}
-
 fn beam_app() -> App {
     use sepika_core::model::{FrameSectionUse, ZoneSource};
     use sepika_core::section_shape::{RebarSize, StandardRebar};
@@ -52,8 +33,8 @@ fn beam_app() -> App {
     beam.frame_use = Some(FrameSectionUse::Girder);
     *section = beam;
     let mut app = wall_app(model);
-    app.session_mut().core.ultimate_include_bond = true;
-    app.session_mut().core.ultimate_use_pushover = false;
+    app.core.ultimate_include_bond = true;
+    app.core.ultimate_use_pushover = false;
     app
 }
 
@@ -84,7 +65,7 @@ fn slab_frame(two_layers: bool) -> App {
     use sepika_design_jp::secondary::holding_capacity::FrameType;
 
     let mut app = beam_app();
-    let m = &mut app.session_mut().core.model;
+    let m = &mut app.core.model;
     let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut m.sections[1].shape else {
         unreachable!()
     };
@@ -113,16 +94,16 @@ fn slab_frame(two_layers: bool) -> App {
     );
     m.slabs[0].reference_story = Some(m.stories[1].id);
     m.slabs[0].vertical_eccentricity_mm = Some(175.);
-    app.session_mut().core.design_frame = FrameType::RcFrame;
-    app.session_mut().core.analysis_cfg.push_apply_long_term = true;
-    app.session_mut().core.analysis_cfg.push_use_max_disp = false;
+    app.core.design_frame = FrameType::RcFrame;
+    app.core.analysis_cfg.push_apply_long_term = true;
+    app.core.analysis_cfg.push_use_max_disp = false;
     app.run_preparation();
     assert_eq!(app.core.scoped.last_error, None);
     app.run_seismic(X);
     assert_eq!(app.core.scoped.last_error, None);
     app.run_seismic(Y);
     assert_eq!(app.core.scoped.last_error, None);
-    app.session_mut().core.scoped.pushover_view_dir = X;
+    app.core.scoped.pushover_view_dir = X;
     app.run_pushover();
     assert_eq!(app.core.scoped.last_error, None);
     app

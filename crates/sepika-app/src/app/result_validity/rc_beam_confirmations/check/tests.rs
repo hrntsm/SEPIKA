@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::project_file::reopen;
 use sepika_core::section_shape::SectionShape;
 use sepika_element::behavior::RcBeamEndState::BeforeYield;
 use sepika_solver::nonlinear::pushover::{RcBeamFaceState, ShearYieldEvent};
@@ -15,25 +16,6 @@ fn check(app: &App, sign: PushoverSign) -> Result<RcUltimateBeamHingeShear, Stri
     let direction = &beam.by_axis[0][usize::from(sign == PushoverSign::Negative)];
     let evidence = app.beam_evidence(BEAM, SeismicDir::X, sign, direction.input.step)?;
     direction.checked(evidence.evaluate(&app.core.model, beam, &direction.input))
-}
-
-fn reopen(mut app: App) -> App {
-    let path = std::env::temp_dir().join(format!("beam-qd2-{}.ovika", uuid::Uuid::new_v4()));
-    app.save_project_to(path.clone());
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    let mut loaded = App::default();
-    loaded.open_project_from(path.clone());
-    std::fs::remove_file(path).unwrap();
-    assert!(
-        loaded.core.scoped.last_error.is_none(),
-        "{:?}",
-        loaded.core.scoped.last_error
-    );
-    loaded
 }
 
 #[test]

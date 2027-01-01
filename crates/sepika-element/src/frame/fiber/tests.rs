@@ -213,37 +213,13 @@ fn rounded_beam_fiber_mass_and_default_fiber_geometry_follow_independent_propert
 
 fn make_test_beam_element(as_val: f64) -> crate::frame::beam::BeamElement {
     crate::frame::beam::BeamElement {
-        id: ElemId(0),
-        e: 205000.0,
-        g: 78846.15,
         a: 20000.0,
         iy: 16666666.66666667,
         iz: 66666666.66666667,
-        j: 0.0,
         as_y: as_val,
         as_z: as_val,
-        length: 3000.0,
-        mass_properties: sepika_core::model::SectionMassProperties::default(),
-        mass_properties_error: None,
-        nodes: [NodeId(0), NodeId(1)],
-        axis: crate::transform::LocalFrame {
-            rot: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        },
-        rigid: sepika_core::model::RigidZone::default(),
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        rotations: [[None; 3]; 2],
-        column_base: None,
-        post_restraints: None,
-        torsion_release: [false, false],
-        full_span_girder_loads: false,
         eval_sections: vec![],
-        section: None,
-        material: None,
-        committed_disp: [0.0; 12],
-        trial_disp: [0.0; 12],
-        committed_member_loads: Vec::new(),
-        trial_member_loads: Vec::new(),
-        local_stiffness_cache: std::sync::OnceLock::new(),
+        ..crate::frame::test_support::make_test_beam()
     }
 }
 

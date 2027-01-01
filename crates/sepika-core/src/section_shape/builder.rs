@@ -16,17 +16,10 @@ impl SectionShape {
 
     /// 形状から断面を生成する。不正な寸法または必要な角Rが未知ならエラー。
     pub fn try_to_section(&self, id: SectionId, name: String) -> Result<Section, String> {
-        let result = (|| {
-            Ok(self.build_section(
-                id,
-                name.clone(),
-                self.try_calc_area()?,
-                self.try_calc_iy()?,
-                self.try_calc_iz()?,
-                self.try_calc_j()?,
-            ))
-        })();
-        result.map_err(|error: String| format!("断面 {}「{}」: {error}", id.0, name))
+        let error = |reason: String| format!("断面 {}「{}」: {reason}", id.0, name);
+        let (area_mm2, iy_mm4, iz_mm4) = self.try_area_and_inertias().map_err(error)?;
+        let j_mm4 = self.try_calc_j().map_err(error)?;
+        Ok(self.build_section(id, name, area_mm2, iy_mm4, iz_mm4, j_mm4))
     }
 
     /// 形状を入力し、算定不能な A・Iy・Iz・J・As は項目ごとに未算定として保持する。
@@ -39,11 +32,7 @@ impl SectionShape {
         let (area, iy, iz) = if unknown_radius {
             (0.0, 0.0, 0.0)
         } else {
-            (
-                self.try_calc_area()?,
-                self.try_calc_iy()?,
-                self.try_calc_iz()?,
-            )
+            self.try_area_and_inertias()?
         };
         let mut section = self.build_section(id, name, area, iy, iz, j.unwrap_or(0.0));
         if unknown_radius {

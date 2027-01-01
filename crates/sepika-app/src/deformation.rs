@@ -339,13 +339,9 @@ pub fn model_bbox_size(model: &Model) -> f64 {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/deformation_model.rs"]
-mod deformation_model;
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use deformation_model::{test_beam, test_node};
+    use crate::frame_members::{beam as test_beam, node as test_node};
     use sepika_core::{ids::NodeId, model::SecondaryMemberKind};
 
     #[test]
@@ -367,7 +363,14 @@ mod tests {
         assert!(physical_end_displacements(&beam, &disp[..1]).is_none());
     }
 
-    /// 補間テスト用の二次部材（小梁）を作る。両端は節点 `i`・`j` の座標。
+    fn single_beam(length_mm: f64) -> Model {
+        let mut model = Model::default();
+        model.nodes.push(test_node(0, [0.0; 3]));
+        model.nodes.push(test_node(1, [length_mm, 0.0, 0.0]));
+        model.elements.push(test_beam(0, 0, 1));
+        model
+    }
+
     fn test_secondary(model: &Model, i: u32, j: u32) -> SecondaryMember {
         SecondaryMember {
             display_local_axis: None,
@@ -388,10 +391,7 @@ mod tests {
 
     #[test]
     fn 主架構に接続する節点の変位は補間で変更されない() {
-        let mut model = Model::default();
-        model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
-        model.nodes.push(test_node(1, [6000.0, 0.0, 0.0]));
-        model.elements.push(test_beam(0, 0, 1));
+        let model = single_beam(6000.0);
 
         let disp = vec![
             [1.0, 2.0, 3.0, 0.1, 0.2, 0.3],
@@ -402,56 +402,27 @@ mod tests {
     }
 
     #[test]
-    fn 大梁スパン中間の未参照節点は梁のエルミート変位で追従する() {
-        // 梁はHermite曲線で描くため、直付き節点を線形補間すると描画曲線から離れる。
-        let mut model = Model::default();
-        model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
-        model.nodes.push(test_node(1, [8000.0, 0.0, 0.0]));
+    fn 大梁の四分点の未参照節点は内部たわみの有無で直交変位の補間を切り替える() {
+        let mut model = single_beam(8000.0);
         model.nodes.push(test_node(2, [2000.0, 0.0, 0.0]));
-        model.elements.push(test_beam(0, 0, 1));
-
-        let disp = vec![
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            [4.0, 8.0, -12.0, 0.0, 0.0, 0.0],
-            [0.0; 6],
-        ];
-        let out = interpolate_unreferenced_disp(&model, disp, true);
-        // 端部回転ゼロの梁の1/4点では、軸変位の補間係数は0.25、直交変位は0.15625。
-        assert!((out[2][0] - 1.0).abs() < 1e-12, "X={}", out[2][0]);
-        assert!((out[2][1] - 8.0 * 0.15625).abs() < 1e-12, "Y={}", out[2][1]);
-        assert!(
-            (out[2][2] + 12.0 * 0.15625).abs() < 1e-12,
-            "Z={}",
-            out[2][2]
-        );
-    }
-
-    #[test]
-    fn 大梁スパン中間の未参照節点は内部たわみオフで線形補間になる() {
-        let mut model = Model::default();
-        model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
-        model.nodes.push(test_node(1, [8000.0, 0.0, 0.0]));
-        model.nodes.push(test_node(2, [2000.0, 0.0, 0.0]));
-        model.elements.push(test_beam(0, 0, 1));
-
-        let disp = vec![
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            [4.0, 8.0, -12.0, 0.0, 0.0, 0.0],
-            [0.0; 6],
-        ];
-        let out = interpolate_unreferenced_disp(&model, disp, false);
-        assert!((out[2][0] - 1.0).abs() < 1e-12, "X={}", out[2][0]);
-        assert!((out[2][1] - 2.0).abs() < 1e-12, "Y={}", out[2][1]);
-        assert!((out[2][2] + 3.0).abs() < 1e-12, "Z={}", out[2][2]);
+        for (internal_deflection, y_mm, z_mm) in [(true, 1.25, -1.875), (false, 2.0, -3.0)] {
+            let disp = vec![[0.0; 6], [4.0, 8.0, -12.0, 0.0, 0.0, 0.0], [0.0; 6]];
+            let out = interpolate_unreferenced_disp(&model, disp, internal_deflection);
+            // 端部回転ゼロのエルミート補間では、四分点の直交変位は終端の 5/32。
+            for (axis, expected_mm) in [1.0, y_mm, z_mm].into_iter().enumerate() {
+                assert!(
+                    (out[2][axis] - expected_mm).abs() < 1e-12,
+                    "内部たわみ={internal_deflection}, 軸={axis}, 変位={:?}",
+                    out[2]
+                );
+            }
+        }
     }
 
     #[test]
     fn 梁上の未参照節点は梁の描画曲線に厳密一致する() {
-        let mut model = Model::default();
-        model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
-        model.nodes.push(test_node(1, [6000.0, 0.0, 0.0]));
+        let mut model = single_beam(6000.0);
         model.nodes.push(test_node(2, [3000.0, 0.0, 0.0]));
-        model.elements.push(test_beam(0, 0, 1));
 
         let d_i = [0.0, 0.0, 0.0, 0.0, 0.0, 0.01];
         let d_j = [0.0, 0.0, 0.0, 0.0, 0.0, -0.01];
@@ -463,7 +434,7 @@ mod tests {
         let poly = beam_display_curve(beam, ends, &out)
             .unwrap()
             .polyline(1.0, 12);
-        let curve_disp = [poly[6][0] - 3000.0, poly[6][1] - 0.0, poly[6][2] - 0.0];
+        let curve_disp = [poly[6][0] - 3000.0, poly[6][1], poly[6][2]];
         for k in 0..3 {
             assert!(
                 (out[2][k] - curve_disp[k]).abs() < 1e-9,
@@ -481,11 +452,8 @@ mod tests {
 
     #[test]
     fn 梁軸から外れた未参照節点も最寄り線分の射影位置で補間される() {
-        let mut model = Model::default();
-        model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
-        model.nodes.push(test_node(1, [4000.0, 0.0, 0.0]));
+        let mut model = single_beam(4000.0);
         model.nodes.push(test_node(2, [2000.0, 500.0, 0.0]));
-        model.elements.push(test_beam(0, 0, 1));
 
         let disp = vec![[0.0; 6], [10.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0; 6]];
         let out = interpolate_unreferenced_disp(&model, disp, true);
@@ -504,11 +472,8 @@ mod tests {
     #[test]
     fn 剛床マスター節点の変位は補間で上書きされない() {
         // 剛床マスターは要素に非接続でも解析自由度を持つため、補間で変位を上書きできない。
-        let mut model = Model::default();
-        model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
-        model.nodes.push(test_node(1, [8000.0, 0.0, 0.0]));
+        let mut model = single_beam(8000.0);
         model.nodes.push(test_node(2, [4000.0, 0.0, 0.0]));
-        model.elements.push(test_beam(0, 0, 1));
         model
             .constraints
             .push(sepika_core::model::Constraint::rigid_diaphragm(
@@ -529,25 +494,16 @@ mod tests {
     #[test]
     fn 大梁に直付きしない二次部材の先端は接続先を辿って追従する() {
         // 最寄り線分だけなら先端が別梁G2へ追従してしまう配置を使う。
-        let mut model = Model::default();
-        model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
-        model.nodes.push(test_node(1, [8000.0, 0.0, 0.0]));
+        let mut model = single_beam(8000.0);
         model.nodes.push(test_node(2, [2000.0, 0.0, 0.0]));
         model.nodes.push(test_node(3, [2000.0, 4000.0, 0.0]));
         model.nodes.push(test_node(4, [0.0, 5000.0, 0.0]));
         model.nodes.push(test_node(5, [8000.0, 5000.0, 0.0]));
-        model.elements.push(test_beam(0, 0, 1));
         model.elements.push(test_beam(1, 4, 5));
         model.unassigned_beams.push(test_secondary(&model, 2, 3));
 
-        let disp = vec![
-            [0.0; 6],
-            [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            [0.0; 6],
-            [0.0; 6],
-            [0.0; 6],
-            [0.0; 6],
-        ];
+        let mut disp = vec![[0.0; 6]; model.nodes.len()];
+        disp[1][0] = 100.0;
         let out = interpolate_unreferenced_disp(&model, disp, true);
         assert!((out[2][0] - 25.0).abs() < 1e-9, "node2={:?}", out[2]);
         assert!((out[3][0] - 25.0).abs() < 1e-9, "node3={:?}", out[3]);
@@ -556,26 +512,18 @@ mod tests {
     #[test]
     fn 二次部材の連鎖でも主架構に近い側から順に追従する() {
         // 単純射影なら終端が別梁G2へ追従してしまうため、連鎖の必要な配置を使う。
-        let mut model = Model::default();
-        model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
-        model.nodes.push(test_node(1, [4000.0, 0.0, 0.0]));
+        let mut model = single_beam(4000.0);
         model.nodes.push(test_node(2, [4000.0, 2000.0, 0.0]));
         model.nodes.push(test_node(3, [4000.0, 4000.0, 0.0]));
         model.nodes.push(test_node(4, [0.0, 5000.0, 0.0]));
         model.nodes.push(test_node(5, [8000.0, 5000.0, 0.0]));
-        model.elements.push(test_beam(0, 0, 1));
         model.elements.push(test_beam(1, 4, 5));
         model.unassigned_beams.push(test_secondary(&model, 1, 2));
         model.unassigned_beams.push(test_secondary(&model, 2, 3));
 
-        let disp = vec![
-            [8.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            [8.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            [0.0; 6],
-            [0.0; 6],
-            [0.0; 6],
-            [0.0; 6],
-        ];
+        let mut disp = vec![[0.0; 6]; model.nodes.len()];
+        disp[0][0] = 8.0;
+        disp[1][0] = 8.0;
         let out = interpolate_unreferenced_disp(&model, disp, true);
         assert!((out[2][0] - 8.0).abs() < 1e-9, "node2={:?}", out[2]);
         assert!((out[3][0] - 8.0).abs() < 1e-9, "node3={:?}", out[3]);
@@ -608,10 +556,7 @@ mod tests {
     #[test]
     fn 梁の内部たわみで変形スケール上限が算定される() {
         // 等大逆向きの端部回転で、9分割の最大たわみは中央に最も近い2点で6000×0.01×20/81 mm。
-        let mut model = Model::default();
-        model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
-        model.nodes.push(test_node(1, [6000.0, 0.0, 0.0]));
-        model.elements.push(test_beam(0, 0, 1));
+        let model = single_beam(6000.0);
         let disp = vec![
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.01],
             [0.0, 0.0, 0.0, 0.0, 0.0, -0.01],
@@ -622,10 +567,7 @@ mod tests {
 
     #[test]
     fn 変位ゼロなら梁スケール上限は無し() {
-        let mut model = Model::default();
-        model.nodes.push(test_node(0, [0.0, 0.0, 0.0]));
-        model.nodes.push(test_node(1, [6000.0, 0.0, 0.0]));
-        model.elements.push(test_beam(0, 0, 1));
+        let model = single_beam(6000.0);
         let disp = vec![[0.0; 6], [0.0; 6]];
         assert!(beam_deflection_scale_limit(&model, &disp, 0.1).is_none());
     }

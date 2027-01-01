@@ -100,6 +100,49 @@ pub fn with_explicit_pushover_gravity(
     with_explicit_frame_gravity(without_panel_zones(model))
 }
 
+pub fn select_holding_points(app: &mut App) {
+    use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+    let dir = app.core.scoped.pushover_view_dir;
+    let Some(bundle) = &mut app.core.scoped.results else {
+        return;
+    };
+    for po in [&mut bundle.pushover_x, &mut bundle.pushover_y]
+        .into_iter()
+        .flatten()
+    {
+        let Some(step) = po.capacity_curve.last().map(|p| p.step) else {
+            continue;
+        };
+        if let Ok(mut ds) = po.evaluation_point(
+            EvaluationPurpose::Ds,
+            dir,
+            step,
+            "テストの明示採用点".into(),
+        ) {
+            let mut ids: std::collections::BTreeSet<_> =
+                po.member_response.iter().map(|r| r.elem).collect();
+            if let Some(walls) = &po.wall_history {
+                ids.extend(walls.iter().map(|r| r.elem));
+            }
+            ds.member_capacities_n = ids.into_iter().map(|id| (id, 1_000_000.0)).collect();
+            po.ds_evaluation = Some(ds);
+            if po.termination
+                == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached
+            {
+                continue;
+            }
+            po.capacity_evaluation = po
+                .evaluation_point(
+                    EvaluationPurpose::HoldingCapacity,
+                    dir,
+                    step,
+                    "テストの明示採用点".into(),
+                )
+                .ok();
+        }
+    }
+}
+
 pub fn without_panel_zones(mut model: sepika_core::model::Model) -> sepika_core::model::Model {
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     model

@@ -1,10 +1,8 @@
+use crate::frame_members::{beam, node};
 use sepika_core::dof::Dof6Mask;
-use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, StoryId};
-use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Material, MaterialCategory,
-    Model, Node, Section, Story,
-};
-use sepika_core::section_shape::SectionShape;
+use sepika_core::ids::{MaterialId, NodeId, SectionId, StoryId};
+use sepika_core::model::{ElementData, Material, MaterialCategory, Model, Node, Section, Story};
+use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
 
 /// 基部の床（階の列の先頭）。階は床であり、その先頭が基部であることは
 /// `Model::layers` が依拠する不変条件のため、テストのモデルにも必ず置く。
@@ -27,47 +25,35 @@ pub(super) fn base_story(node_ids: Vec<NodeId>) -> Story {
     }
 }
 
-/// 1層・鉛直ファイバ柱の片持ちプッシュオーバー（最小統合テスト）。
-/// 配線済み非線形要素（FiberBeam）＋座標変換＋NR 反復＋降伏追跡が
-/// エンドツーエンドで動作することを検証する。
-pub(crate) fn single_column_model(fy: f64, seismic_weight: f64) -> Model {
+pub(crate) fn frame_member(id: u32, i: u32, j: u32) -> ElementData {
+    let mut member = beam(id, i, j);
+    member.section = Some(SectionId(0));
+    member.local_axis.ref_vector = [1.0, 0.0, 0.0];
+    member
+}
+
+pub(crate) fn cantilever() -> Model {
     Model {
-        load_cases: sepika_core::model::default_load_cases(),
-        combinations: sepika_core::model::default_combinations(),
-        ultimate_gravity_combination: Some(0),
         nodes: vec![
             Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
                 restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
+                ..node(0, [0.0; 3])
             },
             Node {
-                id: NodeId(1),
-                coord: [0.0, 0.0, 3000.0],
-                restraint: Dof6Mask(0b100000),
-                mass: None,
                 story: Some(StoryId(1)),
-                support_spring: None,
+                ..node(1, [0.0, 0.0, 3000.0])
             },
         ],
-        elements: vec![ElementData {
-            id: ElemId(0),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [1.0, 0.0, 0.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }],
+        elements: vec![frame_member(0, 0, 1)],
+        ..Default::default()
+    }
+}
+
+/// 高さ 3 m、柱脚固定の鋼柱。降伏強度 [N/mm²]、上階の地震用重量 [N]。
+pub(crate) fn steel_column_model(fy_mpa: Option<f64>, seismic_weight_n: f64) -> Model {
+    let mut model = cantilever();
+    model.nodes[1].restraint = Dof6Mask(0b100000);
+    Model {
         sections: vec![Section {
             frame_use: Some(sepika_core::model::FrameSectionUse::Column),
             id: SectionId(0),
@@ -101,39 +87,33 @@ pub(crate) fn single_column_model(fy: f64, seismic_weight: f64) -> Model {
             density: 0.0,
             shear: None,
             fc: None,
-            fy: Some(fy),
+            fy: fy_mpa,
         }],
         stories: vec![
             base_story(vec![]),
             Story {
-                wall_weights: Vec::new(),
-                level_kind: Default::default(),
-                structure: Default::default(),
                 id: StoryId(1),
                 name: "2F".to_string(),
                 elevation: Some(3000.0),
-                sl_offset_mm: Some(0.0),
-                node_ids: vec![NodeId(1)],
-                seismic_weight: Some(seismic_weight),
-                weight_override: None,
-                dynamic_mass: None,
-                standard_floor_load: None,
-                column_finish_area_weight: 0.0,
-                fireproof: Default::default(),
+                seismic_weight: Some(seismic_weight_n),
+                ..base_story(vec![NodeId(1)])
             },
         ],
-        ..Default::default()
+        ..model
     }
 }
 
-/// RC 矩形断面と SD345 の主筋を持つ片持ち柱モデル。
-pub(super) fn rc_hinge_model() -> (
-    Model,
-    sepika_core::section_shape::RcRectColumnRebar,
-    f64,
-    f64,
-) {
-    use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
+/// 増分解析用に既定の荷重ケースと組合せを設定する。
+pub(crate) fn single_column_model(fy: f64, seismic_weight: f64) -> Model {
+    Model {
+        load_cases: sepika_core::model::default_load_cases(),
+        combinations: sepika_core::model::default_combinations(),
+        ultimate_gravity_combination: Some(0),
+        ..steel_column_model(Some(fy), seismic_weight)
+    }
+}
+
+pub(crate) fn with_rc_column_section(mut model: Model) -> (Model, RcRectColumnRebar, f64, f64) {
     let rebar = RcRectColumnRebar {
         main_dia: sepika_core::section_shape::RebarSize::DiameterMm(25.0),
         x: vec![5],
@@ -153,7 +133,6 @@ pub(super) fn rc_hinge_model() -> (
         rebar: rebar.clone(),
     };
     let mut sec = shape.to_section(SectionId(0), "RC-400x600".into());
-    sec.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
     sec.material = Some(MaterialId(0));
     sec.rebar_material = Some(MaterialId(1));
     sec.shear_rebar_material = Some(MaterialId(2));
@@ -179,51 +158,24 @@ pub(super) fn rc_hinge_model() -> (
         poisson: 0.3,
         fc: None,
         fy: Some(345.0),
-        ..mat.clone()
+        ..mat
     };
     let shear_mat = Material {
         id: MaterialId(2),
         name: "SD295A".to_string(),
         fy: Some(295.0),
-        ..rebar_mat.clone()
+        ..rebar_mat
     };
-    let model = Model {
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [0.0, 0.0, 3000.0],
-                restraint: Dof6Mask::FREE,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-        ],
-        elements: vec![ElementData {
-            id: ElemId(0),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [1.0, 0.0, 0.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }],
-        sections: vec![sec],
-        materials: vec![mat, rebar_mat, shear_mat],
-        ..single_column_model(235.0, 1_000_000.0)
-    };
+    model.sections = vec![sec];
+    model.materials = vec![mat, rebar_mat, shear_mat];
+    (model, rebar, b, d)
+}
+
+/// SD345 の主筋と SD295A の帯筋を持つ RC 矩形柱。
+pub(super) fn rc_hinge_model() -> (Model, RcRectColumnRebar, f64, f64) {
+    let (mut model, rebar, b, d) = with_rc_column_section(single_column_model(235.0, 1_000_000.0));
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+    model.nodes[1].story = None;
+    model.nodes[1].restraint = Dof6Mask::FREE;
     (model, rebar, b, d)
 }

@@ -527,7 +527,7 @@ fn inclined_column_missing_or_nonfinite_boundary_forces_remain_unchecked() {
     missing.steel_panel_column_face_forces.clear();
     let reason = strong_check(&missing, &model).unwrap_err();
     assert!(reason.contains("未取得"), "{reason}");
-    let mut nonfinite = response.clone();
+    let mut nonfinite = response;
     for row in &mut nonfinite.steel_panel_column_face_forces {
         if row.element == ElemId(1) {
             row.forces[0] = Ok([f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0]);

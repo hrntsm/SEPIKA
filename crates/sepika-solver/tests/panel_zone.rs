@@ -12,11 +12,19 @@
 //! さらに、パネルを入れると接合部がせん断変形する分だけ架構が柔らかくなる
 //! （変位が増える）という定性的な整合も確認する。
 
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
+#[expect(dead_code, reason = "仕口パネルの解析解との照合は鋼材だけを使う")]
+#[path = "../../sepika-core/tests/support/panel_joint_model.rs"]
+mod panel_joint_model;
+
+use frame_members::node;
+use panel_joint_model::{h_beam, h_col, l_frame_geometry, member};
 use sepika_core::dof::{Dof6Mask, DofMap};
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LoadCase, LocalAxis,
-    Material, MaterialCategory, Model, NodalLoad, Node, RigidZone, Section,
+    ElementKind, FrameSectionUse, LoadCase, Material, MaterialCategory, Model, NodalLoad, Node,
+    RigidZone, Section,
 };
 use sepika_core::section_shape::SectionShape;
 
@@ -30,17 +38,6 @@ const BEAM_TF: f64 = 17.0;
 const FACE_BEAM: f64 = COL_H / 2.0;
 /// 梁フェース距離（＝梁せい/2）。柱端のパネル分オフセット。
 const FACE_COL: f64 = BEAM_H / 2.0;
-
-fn node(id: u32, coord: [f64; 3], restraint: Dof6Mask) -> Node {
-    Node {
-        id: NodeId(id),
-        coord,
-        restraint,
-        mass: None,
-        story: None,
-        support_spring: None,
-    }
-}
 
 fn steel_section(id: u32, shape: SectionShape, depth: f64, width: f64, area: f64) -> Section {
     Section {
@@ -70,28 +67,6 @@ fn steel_section(id: u32, shape: SectionShape, depth: f64, width: f64, area: f64
     }
 }
 
-fn member(id: u32, n0: u32, n1: u32, sec: u32, rigid: RigidZone) -> ElementData {
-    ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes: smallvec::smallvec![NodeId(n0), NodeId(n1)],
-        section: Some(SectionId(sec)),
-        local_axis: LocalAxis {
-            ref_vector: if sec == 1 {
-                [1.0, 0.0, 0.0]
-            } else {
-                [0.0, 0.0, 1.0]
-            },
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: rigid,
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    }
-}
-
 /// 面外自由度（Uy・Rx・Rz）の拘束マスク。
 ///
 /// 部材 2 本だけの最小モデルは面外方向に機構を持つ（柱の材軸まわり回転＝Rz は
@@ -117,12 +92,11 @@ fn l_frame(with_panel: bool) -> Model {
 }
 
 fn add_upper_panel_column(model: &mut Model) {
-    model
-        .nodes
-        .push(node(3, [0.0, 0.0, 6000.0], Dof6Mask::FIXED));
-    model
-        .elements
-        .push(member(2, 0, 3, 1, RigidZone::default()));
+    model.nodes.push(Node {
+        restraint: Dof6Mask::FIXED,
+        ..node(3, [0.0, 0.0, 6000.0])
+    });
+    model.elements.push(member(2, 0, 3, 1));
     let panels = sepika_element::springs::panel_gen::apply_auto_panel_zones(model).unwrap();
     assert_eq!(panels.len(), 1);
 }
@@ -356,41 +330,10 @@ fn l_frame_with(with_panel: bool, rigid_joint: bool) -> Model {
         ..Default::default()
     };
 
-    let elements = vec![member(0, 0, 1, 0, rigid), member(1, 2, 0, 1, col_rigid)];
-
     let mut model = Model {
-        nodes: vec![
-            node(0, [0.0, 0.0, 3000.0], out_of_plane_fixed()),
-            node(1, [6000.0, 0.0, 3000.0], out_of_plane_fixed()),
-            node(2, [0.0, 0.0, 0.0], Dof6Mask::FIXED),
-        ],
         sections: vec![
-            steel_section(
-                0,
-                SectionShape::SteelH {
-                    root_r: Some(0.0),
-                    height: BEAM_H,
-                    width: 200.0,
-                    web_thick: 11.0,
-                    flange_thick: BEAM_TF,
-                },
-                BEAM_H,
-                200.0,
-                1.34e4,
-            ),
-            steel_section(
-                1,
-                SectionShape::SteelH {
-                    root_r: Some(0.0),
-                    height: COL_H,
-                    width: COL_B,
-                    web_thick: COL_TW,
-                    flange_thick: COL_TF,
-                },
-                COL_H,
-                COL_B,
-                2.187e4,
-            ),
+            steel_section(0, h_beam(), BEAM_H, 200.0, 1.34e4),
+            steel_section(1, h_col(), COL_H, COL_B, 2.187e4),
         ],
         materials: vec![Material {
             approved_rebar: Default::default(),
@@ -406,7 +349,6 @@ fn l_frame_with(with_panel: bool, rigid_joint: bool) -> Model {
             fc: None,
             fy: None,
         }],
-        elements,
         load_cases: vec![LoadCase {
             origin: Default::default(),
             kind: Default::default(),
@@ -418,8 +360,13 @@ fn l_frame_with(with_panel: bool, rigid_joint: bool) -> Model {
             )],
             member: Vec::new(),
         }],
-        ..Default::default()
+        ..l_frame_geometry()
     };
+    model.nodes[0].restraint = out_of_plane_fixed();
+    model.nodes[1].restraint = out_of_plane_fixed();
+    model.nodes[2].restraint = Dof6Mask::FIXED;
+    model.elements[0].rigid_zone = rigid;
+    model.elements[1].rigid_zone = col_rigid;
     if with_panel {
         let panels =
             sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut model).unwrap();
@@ -442,9 +389,7 @@ fn panel_757_space_frame(column_rotation: f64, building_rotation: f64) -> Model 
     model.materials[0].shear = Some(80_000.0);
     model.nodes[0].restraint = Dof6Mask::FREE;
     model.nodes[1].restraint = Dof6Mask::FREE;
-    model
-        .nodes
-        .push(node(3, [0.0, 4500.0, 3000.0], Dof6Mask::FREE));
+    model.nodes.push(node(3, [0.0, 4500.0, 3000.0]));
     let mut other_beam = model.elements[0].clone();
     other_beam.id = ElemId(2);
     other_beam.nodes = smallvec::smallvec![NodeId(0), NodeId(3)];
@@ -1414,10 +1359,8 @@ fn beam_736_public_dynamic_entries() {
         linear_time_history_analysis, GroundMotion, NewmarkCfg,
     };
     for with_panel in [false, true] {
-        let kind = ElementKind::Beam;
         for g in [80_000.0, f64::MAX] {
             let mut model = l_frame(with_panel);
-            model.elements[0].kind = kind;
             model.materials[0].density = 7.85e-9;
             model.materials[0].shear = Some(80_000.0);
             let dof = DofMap::build(&model);
@@ -1470,7 +1413,7 @@ fn beam_736_public_dynamic_entries() {
                 .into_iter()
                 .zip(results)
             {
-                println!("panel={with_panel}, kind={kind:?}, G={g:e}, {entry}: {result:?}");
+                println!("panel={with_panel}, G={g:e}, {entry}: {result:?}");
                 if g == 80_000.0 {
                     result.unwrap();
                 } else {
@@ -1495,10 +1438,8 @@ fn beam_736_public_dynamic_entries() {
 
 #[test]
 fn beam_736_preparation_and_nonlinear_entries_return_stiffness_diagnostics() {
-    let kind = ElementKind::Beam;
     for g in [80_000.0, f64::MAX] {
         let mut model = l_frame(false);
-        model.elements[0].kind = kind;
         model.materials[0].fy = Some(235.0);
         model.materials[0].shear = Some(g);
         model.stories = [(0.0, vec![NodeId(2)]), (3000.0, vec![NodeId(0), NodeId(1)])]
@@ -1541,14 +1482,14 @@ fn beam_736_preparation_and_nonlinear_entries_return_stiffness_diagnostics() {
         .map(|_| ());
         for (entry, result) in [("prepare", prepared), ("pushover", nonlinear)] {
             if g == 80_000.0 {
-                result.unwrap_or_else(|e| panic!("{kind:?} {entry}: {e}"));
+                result.unwrap_or_else(|e| panic!("{entry}: {e}"));
             } else {
                 let error = result.unwrap_err();
                 assert!(
                     error.contains("部材 ID 0")
                         && error.contains("GJ/L")
                         && error.contains("非有限"),
-                    "{kind:?} {entry}: {error}"
+                    "{entry}: {error}"
                 );
             }
         }
@@ -1607,15 +1548,13 @@ fn public_nonlinear_time_history_accepts_two_sided_panels_and_rejects_one_sided_
 #[test]
 fn eccentric_panel_flange_applicability_uses_actual_end_heights_without_extending_staggered_scope()
 {
-    let kind = ElementKind::Beam;
     for reverse in [[false, false], [true, false], [false, true], [true, true]] {
         let mut baseline = l_frame(false);
-        baseline
-            .nodes
-            .push(node(3, [-6000.0, 0.0, 3000.0], out_of_plane_fixed()));
-        baseline
-            .elements
-            .push(member(2, 3, 0, 0, Default::default()));
+        baseline.nodes.push(Node {
+            restraint: out_of_plane_fixed(),
+            ..node(3, [-6000.0, 0.0, 3000.0])
+        });
+        baseline.elements.push(member(2, 3, 0, 0));
         for (index, reversed) in [(0, reverse[0]), (2, reverse[1])] {
             if reversed {
                 baseline.elements[index].nodes.reverse();
@@ -1626,11 +1565,9 @@ fn eccentric_panel_flange_applicability_uses_actual_end_heights_without_extendin
         assert_eq!(
             generated.len(),
             1,
-            "{kind:?} {reverse:?}: {:?}",
+            "{reverse:?}: {:?}",
             sepika_core::panel_zone::resolve_panel_joint(&baseline, NodeId(0), &baseline.elements)
         );
-        baseline.elements[0].kind = kind;
-        baseline.elements[2].kind = kind;
         let original =
             sepika_core::panel_zone::resolve_panel_joint(&baseline, NodeId(0), &baseline.elements)
                 .unwrap()
@@ -1654,13 +1591,10 @@ fn eccentric_panel_flange_applicability_uses_actual_end_heights_without_extendin
                 assert_eq!(flange.upper, offset + (BEAM_H - BEAM_TF) / 2.0);
                 assert_eq!(flange.lower, offset - (BEAM_H - BEAM_TF) / 2.0);
             }
-            if kind == ElementKind::Beam {
-                let mut automatic = model.clone();
-                let generated =
-                    sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut automatic)
-                        .unwrap();
-                assert_eq!(generated.len(), usize::from(offsets[0] == offsets[1]));
-            }
+            let mut automatic = model.clone();
+            let generated =
+                sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut automatic).unwrap();
+            assert_eq!(generated.len(), usize::from(offsets[0] == offsets[1]));
             let joint =
                 sepika_core::panel_zone::resolve_panel_joint(&model, NodeId(0), &model.elements);
             let solve = sepika_solver::statics::linear::linear_static_once(&model, LoadCaseId(1));

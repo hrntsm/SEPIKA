@@ -2297,7 +2297,7 @@ mod tests {
     #[test]
     fn slender_column_csv_keeps_invalid_component_reason_and_known_ng() {
         let mut app = incomplete_check_app(&[1.25, f64::NAN]);
-        let result = app.session_mut().core.scoped.results.as_mut().unwrap();
+        let result = app.core.scoped.results.as_mut().unwrap();
         let positions = &mut result.member_checks[0].positions;
         positions[0].xi = 0.0;
         positions.push(sepika_design_jp::steel_route_two::PositionCheck {
@@ -2796,7 +2796,6 @@ mod tests {
     #[test]
     fn drift_stops_at_an_interior_branch_without_excluding_other_columns() {
         use sepika_core::ids::{ElemId, NodeId, StoryId};
-        use sepika_core::model::ElementKind;
 
         let (mut model, mut response) = drift_fixture();
         for (id, original, coord) in [
@@ -2838,8 +2837,6 @@ mod tests {
             ..Default::default()
         };
         let metric = |model: &Model| compute_story_metrics(model, SeismicDir::X, &ctx).remove(0);
-        let kind = ElementKind::Beam;
-        model.elements[3].kind = kind;
         let evaluated = metric(&model);
         let drift = evaluated.drift.unwrap().unwrap();
         assert_eq!(drift.member.target, DriftTarget::Column(ElemId(0)));
@@ -2848,8 +2845,6 @@ mod tests {
         model.elements[4].nodes = [NodeId(4), NodeId(0)].into_iter().collect();
         for branch_height_mm in [1000.0, -1000.0, 3500.0] {
             model.nodes[5].coord[2] = branch_height_mm;
-            let kind = ElementKind::Beam;
-            model.elements[3].kind = kind;
             let evaluated = metric(&model);
             let drift = evaluated.drift.unwrap().unwrap();
             assert_ne!(drift.member.target, DriftTarget::Column(ElemId(0)));

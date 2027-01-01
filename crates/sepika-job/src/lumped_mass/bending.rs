@@ -773,7 +773,7 @@ mod tests {
                     let lm = build(input(&model, &res, dir)).unwrap();
                     near(lm.stories[0].skeleton.k1, 10000.0);
                     near(lm.stories[1].skeleton.k1, 10000.0);
-                    let mut opposite = res.clone();
+                    let mut opposite = res;
                     for q in opposite.story_shears.as_mut().unwrap().iter_mut().flatten() {
                         *q = -*q;
                     }
@@ -849,7 +849,7 @@ mod tests {
                     floor_disp[2][axis] - floor_disp[1][axis],
                 ]
             } else {
-                drift.clone()
+                drift
             };
             let q: Vec<_> = (0..2).map(|i| [100.0, 200.0][i] + y * qel[i]).collect();
             po.capacity_curve.push(CapacityPoint {

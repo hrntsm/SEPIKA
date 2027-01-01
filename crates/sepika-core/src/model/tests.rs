@@ -1734,78 +1734,12 @@ fn local_frame_guard_distinguishes_zero_length_members_from_nodal_spring() {
     }
 }
 
-mod rc_section_reference_resolution {
-    use super::*;
-    use crate::section_shape::*;
+#[path = "../../tests/support/rc_section_reference.rs"]
+mod rc_section_reference;
 
-    fn purpose_shapes() -> Vec<(
-        SectionShape,
-        FrameSectionUse,
-        SecondaryMemberKind,
-        &'static str,
-    )> {
-        vec![
-            (
-                SectionShape::RcBeamRect {
-                    b: 300.0,
-                    d: 500.0,
-                    rebar: RcBeamRebar {
-                        main_dia: crate::section_shape::RebarSize::DiameterMm(22.0),
-                        top: vec![3],
-                        bottom: vec![4],
-                        cover: 40.0,
-                        stirrup: BeamStirrup {
-                            dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-                            pitch: 150.0,
-                            legs: 2,
-                        },
-                    },
-                },
-                FrameSectionUse::Girder,
-                SecondaryMemberKind::Post,
-                "RC 梁用断面は大梁・小梁専用",
-            ),
-            (
-                SectionShape::RcColumnRect {
-                    b: 600.0,
-                    d: 600.0,
-                    rebar: RcRectColumnRebar {
-                        main_dia: crate::section_shape::RebarSize::DiameterMm(19.0),
-                        x: vec![4],
-                        y: vec![4],
-                        cover: 40.0,
-                        hoop: RectColumnHoop {
-                            dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-                            pitch: 150.0,
-                            legs_x: 2,
-                            legs_y: 2,
-                        },
-                    },
-                },
-                FrameSectionUse::Column,
-                SecondaryMemberKind::Beam,
-                "RC 柱用断面は柱・間柱専用",
-            ),
-            (
-                SectionShape::RcColumnCircle {
-                    d: 600.0,
-                    rebar: RcCircleColumnRebar {
-                        main_dia: crate::section_shape::RebarSize::DiameterMm(19.0),
-                        count: 12,
-                        cover: 40.0,
-                        hoop: CircleColumnHoop {
-                            kind: crate::section_shape::CircleColumnHoopKind::Other,
-                            dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-                            pitch: 150.0,
-                        },
-                    },
-                },
-                FrameSectionUse::Column,
-                SecondaryMemberKind::Beam,
-                "RC 柱用断面は柱・間柱専用",
-            ),
-        ]
-    }
+mod rc_section_reference_resolution {
+    use super::rc_section_reference::purpose_shapes;
+    use super::*;
 
     fn secondary_model(section: Section, kind: SecondaryMemberKind, assigned: bool) -> Model {
         let mut sm = test_secondary(kind, 674, "用途参照検証");
@@ -1912,7 +1846,7 @@ mod rc_section_reference_resolution {
 
     #[test]
     fn duplicate_section_ids_use_canonical_then_first_fallback_like_section_lookup() {
-        let (shape, _, _, _) = purpose_shapes().remove(0);
+        let [(shape, ..), ..] = purpose_shapes();
         for (id, rc_first, reject) in [
             (1, true, false),
             (1, false, true),

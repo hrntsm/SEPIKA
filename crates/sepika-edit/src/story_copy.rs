@@ -2472,14 +2472,11 @@ fn copy_case_loads(
 ) {
     let dst_members = members_by_plan(model, ctx, to);
     let src_members = members_by_plan(model, ctx, cmd.from);
-    let src_nodes: Vec<NodeId> = model
+    let node_map: HashMap<NodeId, NodeId> = model
         .nodes
         .iter()
         .filter(|n| ctx.stories.get(n.id.index()) == Some(&Some(cmd.from)))
         .map(|n| n.id)
-        .collect();
-    let node_map: HashMap<NodeId, NodeId> = src_nodes
-        .into_iter()
         .filter_map(|n| {
             let target = ctx.mapped_node(model, n, dz)?;
             (ctx.stories.get(target.index()) == Some(&Some(to))

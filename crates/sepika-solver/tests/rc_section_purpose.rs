@@ -1,4 +1,4 @@
-use sepika_core::{dof::Dof6Mask, ids::*, model::*, section_shape::*};
+use sepika_core::{dof::Dof6Mask, ids::*, model::*};
 use sepika_solver::statics::{
     analysis::{
         precheck::{model_issues, IssueSeverity},
@@ -7,78 +7,13 @@ use sepika_solver::statics::{
     linear::linear_static_once,
 };
 
-fn shapes() -> Vec<(
-    SectionShape,
-    FrameSectionUse,
-    SecondaryMemberKind,
-    &'static str,
-)> {
-    vec![
-        (
-            SectionShape::RcBeamRect {
-                b: 300.0,
-                d: 500.0,
-                rebar: RcBeamRebar {
-                    main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                    top: vec![3],
-                    bottom: vec![4],
-                    cover: 40.0,
-                    stirrup: BeamStirrup {
-                        dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                        pitch: 150.0,
-                        legs: 2,
-                    },
-                },
-            },
-            FrameSectionUse::Girder,
-            SecondaryMemberKind::Post,
-            "RC 梁用断面は大梁・小梁専用",
-        ),
-        (
-            SectionShape::RcColumnRect {
-                b: 600.0,
-                d: 600.0,
-                rebar: RcRectColumnRebar {
-                    main_dia: sepika_core::section_shape::RebarSize::DiameterMm(19.0),
-                    x: vec![4],
-                    y: vec![4],
-                    cover: 40.0,
-                    hoop: RectColumnHoop {
-                        dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                        pitch: 150.0,
-                        legs_x: 2,
-                        legs_y: 2,
-                    },
-                },
-            },
-            FrameSectionUse::Column,
-            SecondaryMemberKind::Beam,
-            "RC 柱用断面は柱・間柱専用",
-        ),
-        (
-            SectionShape::RcColumnCircle {
-                d: 600.0,
-                rebar: RcCircleColumnRebar {
-                    main_dia: sepika_core::section_shape::RebarSize::DiameterMm(19.0),
-                    count: 12,
-                    cover: 40.0,
-                    hoop: CircleColumnHoop {
-                        kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
-                        dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                        pitch: 150.0,
-                    },
-                },
-            },
-            FrameSectionUse::Column,
-            SecondaryMemberKind::Beam,
-            "RC 柱用断面は柱・間柱専用",
-        ),
-    ]
-}
+#[path = "../../sepika-core/tests/support/rc_section_reference.rs"]
+mod rc_section_reference;
+use rc_section_reference::purpose_shapes;
 
 #[test]
 fn rc_purpose_rejects_inverse_primary_and_secondary_uses_before_public_analysis() {
-    for (shape, correct, wrong_kind, reason) in shapes() {
+    for (shape, correct, wrong_kind, reason) in purpose_shapes() {
         shape.validate_rebar().unwrap();
         for secondary_use in [None, Some(None), Some(Some(correct))] {
             let mut model = Model::default();

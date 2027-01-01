@@ -3,12 +3,15 @@
 
 use std::time::Instant;
 
+#[path = "support/frame_members.rs"]
+mod frame_members;
+
+use frame_members::{beam, node};
 use sepika_core::frame_gen::{frame_model, FrameSpec};
-use sepika_core::ids::{ElemId, NodeId, SecondaryMemberId, SectionId, WallPlateId};
+use sepika_core::ids::{ElemId, SecondaryMemberId, SectionId, WallPlateId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis, Model, Node,
-    PlateAssignment, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds, SlabDatum,
-    SupportMemberId, WallPlate,
+    FrameSectionUse, Model, PlateAssignment, SecondaryMember, SecondaryMemberAnchor,
+    SecondaryMemberEnds, SlabDatum, SupportMemberId, WallPlate,
 };
 use sepika_core::region_gen::generate_wall_region_boundaries;
 use sepika_core::section_shape::SectionShape;
@@ -141,35 +144,6 @@ fn perf_probe_secondary_supports() {
     }
 }
 
-fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
-    Node {
-        id: NodeId(id),
-        coord: [x, y, z],
-        restraint: Default::default(),
-        mass: None,
-        story: None,
-        support_spring: None,
-    }
-}
-
-fn beam(id: u32, i: u32, j: u32) -> ElementData {
-    ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-        section: None,
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    }
-}
-
 /// 上下に梁のある 1 層の直交格子。領域の検出に断面と材料は使わない。
 fn build_grid_model(nx: usize, ny: usize) -> Model {
     let bay_mm = 6000.0;
@@ -182,9 +156,11 @@ fn build_grid_model(nx: usize, ny: usize) -> Model {
             for i in 0..nx {
                 model.nodes.push(node(
                     node_id(level, i, j),
-                    i as f64 * bay_mm,
-                    j as f64 * bay_mm,
-                    level as f64 * story_height_mm,
+                    [
+                        i as f64 * bay_mm,
+                        j as f64 * bay_mm,
+                        level as f64 * story_height_mm,
+                    ],
                 ));
             }
         }
