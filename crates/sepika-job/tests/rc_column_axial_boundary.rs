@@ -38,9 +38,7 @@ fn prepared_column_with_self_weight_reaches_axial_limit_at_loaded_end() {
             &model,
             &solved.member_forces,
             &solved.panel_moments,
-            &MemberDesignCheckOptions {
-                ..Default::default()
-            },
+            &MemberDesignCheckOptions::default(),
         )
         .unwrap();
         assert_eq!(report.member_checks.len(), 4);

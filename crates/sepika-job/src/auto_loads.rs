@@ -582,14 +582,12 @@ pub fn apply_auto_load_cases(model: &mut Model, cases: &[AutoLoadCaseContent]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_members::{beam, node};
     use sepika_core::ids::{FloorRegionId, NodeId, SectionId};
-    use sepika_core::model::Section;
-    use sepika_core::model::SlabPlate;
     use sepika_core::model::{
-        AreaLoad, DistributionMethod, ElementData, ElementKind, EndCondition, FloorRegion,
-        ForceRegime, FrameSectionUse, LocalAxis, Node,
+        AreaLoad, DistributionMethod, EdgeContinuity, EdgePlan, EdgeSlab, EdgeTip, ElementData,
+        FloorRegion, FrameSectionUse, Section, SlabPlate,
     };
-    use sepika_core::model::{EdgeContinuity, EdgePlan, EdgeSlab, EdgeTip};
 
     #[test]
     fn only_the_first_standard_gravity_cases_receive_member_loads() {
@@ -893,41 +891,13 @@ mod tests {
     }
 
     fn make_square_slab_model() -> Model {
-        let mk_node = |id: u32, x: f64, y: f64| Node {
-            id: NodeId(id),
-            coord: [x, y, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        };
         let nodes = vec![
-            mk_node(0, 0.0, 0.0),
-            mk_node(1, 4000.0, 0.0),
-            mk_node(2, 4000.0, 4000.0),
-            mk_node(3, 0.0, 4000.0),
+            node(0, [0.0, 0.0, 0.0]),
+            node(1, [4000.0, 0.0, 0.0]),
+            node(2, [4000.0, 4000.0, 0.0]),
+            node(3, [0.0, 4000.0, 0.0]),
         ];
-        let mk_beam = |id: u32, i: u32, j: u32| ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        };
-        let elements = vec![
-            mk_beam(0, 0, 1),
-            mk_beam(1, 1, 2),
-            mk_beam(2, 2, 3),
-            mk_beam(3, 3, 0),
-        ];
+        let elements = vec![beam(0, 0, 1), beam(1, 1, 2), beam(2, 2, 3), beam(3, 3, 0)];
         let mut model = Model {
             nodes,
             elements,
@@ -1049,30 +1019,11 @@ mod tests {
         }
         .to_section(SectionId(0), "取付き大梁".into());
         section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-        let node = |id, x| Node {
-            id: NodeId(id),
-            coord: [x, 0.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        };
         let mut model = Model {
-            nodes: vec![node(0, 0.0), node(1, 8000.0)],
+            nodes: vec![node(0, [0.0, 0.0, 0.0]), node(1, [8000.0, 0.0, 0.0])],
             elements: vec![ElementData {
-                id: ElemId(0),
-                kind: ElementKind::Beam,
-                nodes: [NodeId(0), NodeId(1)].into_iter().collect(),
                 section: Some(section.id),
-                local_axis: LocalAxis {
-                    ref_vector: [0.0, 0.0, 1.0],
-                },
-                end_cond: [EndCondition::Fixed; 2],
-                force_regime: ForceRegime::default(),
-                rigid_zone: Default::default(),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                plastic_zone: None,
-                spring: None,
+                ..beam(0, 0, 1)
             }],
             sections: vec![section],
             load_cases: sepika_core::model::default_load_cases(),
@@ -1182,37 +1133,14 @@ mod tests {
         const DESIGN_UNIT_WEIGHT_N_PER_MM3: f64 = 78.5e-6;
         const AREA: f64 = 10_000.0;
 
-        let mk_node = |id: u32, x: f64, y: f64| Node {
-            id: NodeId(id),
-            coord: [x, y, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        };
-        let mk_beam = |id: u32, i: u32, j: u32| ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        };
         let mut model = Model {
             nodes: vec![
-                mk_node(0, 0.0, 0.0),
-                mk_node(1, 6000.0, 0.0),
-                mk_node(2, 0.0, 4000.0),
-                mk_node(3, 6000.0, 4000.0),
+                node(0, [0.0, 0.0, 0.0]),
+                node(1, [6000.0, 0.0, 0.0]),
+                node(2, [0.0, 4000.0, 0.0]),
+                node(3, [6000.0, 4000.0, 0.0]),
             ],
-            elements: vec![mk_beam(0, 0, 1), mk_beam(1, 2, 3)],
+            elements: vec![beam(0, 0, 1), beam(1, 2, 3)],
             ..Default::default()
         };
         model.materials.push(Material {
@@ -1395,46 +1323,25 @@ mod nodal_reaction_tests {
     use sepika_load::floor::LoadTarget;
 
     use super::*;
+    use crate::frame_members::{beam, node};
     use sepika_core::ids::SectionId;
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node,
-    };
-
-    fn node(id: u32, x: f64) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [x, 0.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn beam(id: u32, i: u32, j: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
+    use sepika_core::model::ElementData;
 
     #[test]
     fn test_point_load_on_coverage_boundary_is_placed_once() {
         const L: f64 = 4000.0;
         let model = Model {
-            nodes: vec![node(0, 0.0), node(1, L / 2.0), node(2, L)],
-            elements: vec![beam(0, 0, 1), beam(1, 1, 2)],
+            nodes: vec![
+                node(0, [0.0, 0.0, 0.0]),
+                node(1, [L / 2.0, 0.0, 0.0]),
+                node(2, [L, 0.0, 0.0]),
+            ],
+            elements: (0..2)
+                .map(|i| ElementData {
+                    section: Some(SectionId(0)),
+                    ..beam(i, i, i + 1)
+                })
+                .collect(),
             ..Default::default()
         };
         let bl = sepika_load::floor::BeamLoad {
@@ -1464,11 +1371,11 @@ mod nodal_reaction_tests {
 #[cfg(test)]
 mod cascade_tests {
     use super::*;
+    use crate::frame_members::{beam, node};
     use sepika_core::ids::{FloorRegionId, MaterialId, NodeId, SectionId};
     use sepika_core::model::{
-        AreaLoad, DistributionMethod, ElementData, ElementKind, EndCondition, FloorRegion,
-        ForceRegime, FrameSectionUse, LocalAxis, Material, MaterialCategory, Node, SecondaryMember,
-        SecondaryMemberKind, Section, SlabPlate,
+        AreaLoad, DistributionMethod, ElementData, FloorRegion, FrameSectionUse, Material,
+        MaterialCategory, SecondaryMember, SecondaryMemberKind, Section, SlabPlate,
     };
 
     /// 6000×6000 の床領域を、小梁 A（中央を Y 方向に通す）で 2 枚の床板に分け、
@@ -1477,44 +1384,25 @@ mod cascade_tests {
     /// B の端点（A の中央）はどの大梁の材軸上にもないため、逐次伝達がないと B の
     /// 反力は非構造節点で捨てられる。
     fn beam_on_beam_model() -> Model {
-        let mk_node = |id: u32, x: f64, y: f64| Node {
-            id: NodeId(id),
-            coord: [x, y, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        };
         let nodes = vec![
-            mk_node(0, 0.0, 0.0),
-            mk_node(1, 6000.0, 0.0),
-            mk_node(2, 6000.0, 6000.0),
-            mk_node(3, 0.0, 6000.0),
-            mk_node(4, 3000.0, 0.0),
-            mk_node(5, 3000.0, 6000.0),
-            mk_node(6, 3000.0, 3000.0),
-            mk_node(7, 6000.0, 3000.0),
+            node(0, [0.0, 0.0, 0.0]),
+            node(1, [6000.0, 0.0, 0.0]),
+            node(2, [6000.0, 6000.0, 0.0]),
+            node(3, [0.0, 6000.0, 0.0]),
+            node(4, [3000.0, 0.0, 0.0]),
+            node(5, [3000.0, 6000.0, 0.0]),
+            node(6, [3000.0, 3000.0, 0.0]),
+            node(7, [6000.0, 3000.0, 0.0]),
         ];
-        let mk_beam = |id: u32, i: u32, j: u32| ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
+        let girder = |id, i, j| ElementData {
             section: Some(SectionId(1)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
+            ..beam(id, i, j)
         };
         let elements = vec![
-            mk_beam(0, 0, 1),
-            mk_beam(1, 1, 2),
-            mk_beam(2, 2, 3),
-            mk_beam(3, 3, 0),
+            girder(0, 0, 1),
+            girder(1, 1, 2),
+            girder(2, 2, 3),
+            girder(3, 3, 0),
         ];
         let plate = SlabPlate {
             datum: Default::default(),

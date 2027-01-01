@@ -270,7 +270,7 @@ mod load_contract_tests {
             ],
             vec![
                 (ElemId(1), MemberForces { at: end.clone() }),
-                (ElemId(1), MemberForces { at: end.clone() }),
+                (ElemId(1), MemberForces { at: end }),
                 (
                     ElemId(2),
                     MemberForces {

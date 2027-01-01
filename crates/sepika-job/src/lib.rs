@@ -68,3 +68,7 @@ pub fn record_time() -> std::time::SystemTime {
                 .unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
