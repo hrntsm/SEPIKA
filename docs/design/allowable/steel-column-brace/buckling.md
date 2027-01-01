@@ -12,7 +12,11 @@
 
 上下対称H形鋼柱の強軸許容曲げ応力度 \\( f\_b \\) は、[鋼梁と同じ横座屈式](../03_02_鋼梁の曲げ_横座屈検定.md)で算定します。横座屈長さ \\( l\_b \\) は圧縮フランジの有効な支持点の間隔です。両実材端が有効支点で、中間横補剛がない柱では、[端部偏心を反映した実材軸長](../03_06_鋼部材の座屈長さ_有効細長比.md#通常s主架構部材の座屈長さ)を使います。
 
-全断面が引張となる柱では圧縮フランジがないため、横座屈を考慮しません。
+全断面による横座屈の照査では、強軸の断面係数に断面せいと強軸断面二次モーメントを、曲げねじり定数に実フランジ厚と断面せい、弱軸断面二次モーメントを使います。両軸の断面二次モーメントは[軸圧縮と同様](compression.md#全断面の断面性能と軸圧縮)に算定元を区別します。ねじり定数は供給値を優先し、形状算定の場合は現在の形状から求めます。
+
+横座屈長さが確定していても、これらの値を確認できないときは理由付きで横座屈を未算定とします。強軸許容曲げ応力度の上限を使っても許容値を超える場合は、その超過を示します。
+
+全断面が引張となる柱では圧縮フランジがないため、横座屈を考慮しません。弱軸曲げがなければ、この照査に弱軸断面二次モーメントは不要です。
 
 引張軸力と曲げを受け、最小応力度が0以上となる場合は、横座屈長さや \\( f\_b \\) を用いず、[対称H形鋼柱の引張と曲げ](tension.md)の引張側の式で照査します。この場合、横座屈長さを確定できなくても \\( R\_t \\) の検定比と適否は確定できます。
 
@@ -112,6 +116,6 @@ i端集中荷重で断面力が跳ぶ場合は、区間全体で強軸曲げが�
 
 <div class="impl-ref">
 
-**実装参照**　`sepika_design_jp::member_design_check::steel_column_span`（`crates/sepika-design-jp/src/member_design_check/steel_column_span.rs`）と `sepika_element::frame::member_load::frame_static_strong_bending`（`crates/sepika-element/src/frame/member_load/strong_bending.rs`）。
+**実装参照**　`crates/sepika-design-jp/src/steel/column.rs` の `ColumnLateralBuckling` と `column_allowables`、`crates/sepika-design-jp/src/member_design_check/steel_column_span.rs`、`crates/sepika-element/src/frame/member_load/strong_bending.rs` の `frame_static_strong_bending`。
 
 </div>
