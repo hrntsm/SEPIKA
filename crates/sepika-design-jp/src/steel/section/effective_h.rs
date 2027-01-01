@@ -249,8 +249,7 @@ pub(in crate::steel) fn resolve_effective_h_section(
         return Ok(None);
     }
     let shape = sec.shape.as_ref().expect("H形断面の寸法を確認済み");
-    let gross_area_mm2 = shape.try_calc_area()?;
-    let gross_inertia_mm4 = shape.try_calc_iy()?;
+    let properties = shape.rounded_steel_properties()?.ok_or(INVALID_SECTION)?;
     let unresolved = "局部座屈を考慮した有効断面の照査に必要な全断面性能を確定できません";
     let section_area_mm2 = super::super::column::full_section_area(sec, true)
         .map_err(|reason| format!("{unresolved}。{reason}"))?;
@@ -261,7 +260,7 @@ pub(in crate::steel) fn resolve_effective_h_section(
         sec.property_basis.iy,
         sec.iy,
         "強軸",
-        || Ok(gross_inertia_mm4),
+        || Ok(properties.iy),
         unresolved,
         true,
     )?;
@@ -269,24 +268,21 @@ pub(in crate::steel) fn resolve_effective_h_section(
         sec.property_basis.iz,
         sec.iz,
         "弱軸",
-        || shape.try_calc_iz(),
+        || Ok(properties.iz),
         unresolved,
         true,
     )?;
     let half_depth_mm = plate.depth_mm / 2.0;
-    if [gross_area_mm2, gross_inertia_mm4]
-        .into_iter()
-        .any(|v| !v.is_finite() || v <= 0.0)
-        || plate.width_mm - ineffective_flange_width_mm
-            < plate.web_thick_mm + 2.0 * plate.root_radius_mm
+    if plate.width_mm - ineffective_flange_width_mm
+        < plate.web_thick_mm + 2.0 * plate.root_radius_mm
     {
         return Err(INVALID_SECTION.into());
     }
     let flange_center_mm = half_depth_mm - plate.flange_thick_mm / 2.0;
     let gross = EffectiveHSection {
-        area_mm2: gross_area_mm2,
+        area_mm2: properties.area,
         centroid_mm: 0.0,
-        inertia_mm4: gross_inertia_mm4,
+        inertia_mm4: properties.iy,
         half_depth_mm,
     };
     let compressed_flanges = |section: &EffectiveHSection| {
