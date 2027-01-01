@@ -2,7 +2,7 @@ use super::GroundMotion;
 use sepika_math::solver::SolveError;
 use std::borrow::Cow;
 
-/// 入力加速度 [mm/s²] を積分時刻へ線形補間する。入力間隔 [s] を整数等分し、両端を含める。
+/// 入力加速度 [mm/s²] を積分時刻へ線形補間する。入力間隔 \[s\] を整数等分し、両端を含める。
 /// 空列・非有限値・不正な刻みを拒否する。等分しない場合は元の列を借用する。
 pub fn integration_accel(
     accel: &[f64],

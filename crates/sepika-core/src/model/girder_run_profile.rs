@@ -2,7 +2,7 @@ use super::*;
 use crate::section_shape::SectionShape;
 use std::collections::BTreeMap;
 
-/// 検証済みの大梁の外端条件と実材軸上の位置 [mm]。単独の大梁は開始位置 0。
+/// 検証済みの大梁の外端条件と実材軸上の位置 \[mm\]。単独の大梁は開始位置 0。
 pub struct GirderProfileSpan {
     pub outer: [ElemId; 2],
     pub ends: [Option<ResolvedGirderEnd>; 2],

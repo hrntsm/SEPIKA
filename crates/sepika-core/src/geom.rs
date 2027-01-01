@@ -13,7 +13,7 @@ pub fn rigid_floor_arm(origin: [f64; 2], point: [f64; 2]) -> [f64; 2] {
     [-(point[1] - origin[1]), point[0] - origin[0]]
 }
 
-/// 基準点の [ux, uy, rz] (mm, mm, rad) から剛床上の指定位置 [mm] の水平変位 [mm] を返す。
+/// 基準点の [ux, uy, rz] (mm, mm, rad) から剛床上の指定位置 \[mm\] の水平変位 \[mm\] を返す。
 pub fn rigid_floor_translation(
     origin: [f64; 2],
     point: [f64; 2],
@@ -34,7 +34,7 @@ pub const VERTICAL_TOL_MM: f64 = 1.0;
 /// ためで、片方だけ厳しいと「荷重は載るのに診断には出ない」状態が生じる。
 pub const MEMBER_AXIS_TOL_MM: f64 = 10.0;
 
-/// 部材の端点と接続先の座標 [mm] が材軸の許容距離以内か。
+/// 部材の端点と接続先の座標 \[mm\] が材軸の許容距離以内か。
 pub fn same_member_endpoint(a: [f64; 3], b: [f64; 3]) -> bool {
     let delta = vec3::sub(a, b);
     vec3::dot(delta, delta) <= MEMBER_AXIS_TOL_MM * MEMBER_AXIS_TOL_MM
@@ -227,7 +227,7 @@ pub struct AxisProjection {
     pub distance_mm: f64,
 }
 
-/// 点と軸端の座標 [mm] から正射影を返します。軸長がゼロまたは非有限なら None。
+/// 点と軸端の座標 \[mm\] から正射影を返します。軸長がゼロまたは非有限なら None。
 pub fn project_to_axis(point: [f64; 3], a: [f64; 3], b: [f64; 3]) -> Option<AxisProjection> {
     let axis = vec3::sub(b, a);
     let len2 = vec3::dot(axis, axis);
@@ -243,7 +243,7 @@ pub fn project_to_axis(point: [f64; 3], a: [f64; 3], b: [f64; 3]) -> Option<Axis
     })
 }
 
-/// 水平投影長 [mm] が正で勾配が 5% 以下の部材かを判定します。
+/// 水平投影長 \[mm\] が正で勾配が 5% 以下の部材かを判定します。
 pub fn is_horizontal_member([a, b]: [[f64; 3]; 2]) -> bool {
     let [dx, dy, dz] = vec3::sub(b, a);
     let plan_mm = dx.hypot(dy);

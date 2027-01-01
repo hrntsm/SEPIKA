@@ -18,7 +18,7 @@ use compression::column_balance;
 mod resistance;
 use resistance::column_resistance;
 
-/// 一次地震時の梁面応力。軸力は圧縮正 [N]、地震分は加力符号を反映する。
+/// 一次地震時の梁面応力。軸力は圧縮正 \[N\]、地震分は加力符号を反映する。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PrimaryColumnFace {
     pub gravity_axial_n: f64,
@@ -57,9 +57,9 @@ pub struct RcColumnDsInput<'a> {
     pub fc_mpa: f64,
     /// 設計用のせん断補強筋降伏強度 [N/mm²]。材種・強度未確認の場合は `None`。
     pub hoop_yield_mpa: Option<f64>,
-    /// 採用したステップの両節点端から求めた最大圧縮軸力 [N]。圧縮なしは0、確認不能は `None`。
+    /// 採用したステップの両節点端から求めた最大圧縮軸力 \[N\]。圧縮なしは0、確認不能は `None`。
     pub max_compression_n: Option<f64>,
-    /// 内法までせん断力一定と確認した方向の節点端最大絶対値 [N]。
+    /// 内法までせん断力一定と確認した方向の節点端最大絶対値 \[N\]。
     pub table_shear_n: Option<f64>,
     pub shear_actions: Option<RcColumnDsShearActions<'a>>,
     pub bond_confirmed: bool,
@@ -83,7 +83,7 @@ pub struct RcColumnDsShearActions<'a> {
     pub circular_spiral_applicable: bool,
 }
 
-/// 同一断面の内力 [N]。両せん断力は同じ局所方向・切断面の符号、軸力は圧縮正。
+/// 同一断面の内力 \[N\]。両せん断力は同じ局所方向・切断面の符号、軸力は圧縮正。
 #[derive(Clone, Copy, Debug)]
 pub struct RcColumnDsShearSection {
     pub axial_n: f64,
@@ -91,7 +91,7 @@ pub struct RcColumnDsShearSection {
     pub total_shear_n: f64,
 }
 
-/// 荷重区間内の断面力 [N]。軸力は圧縮正で、せん断力は両状態で同じ切断規約を用いる。
+/// 荷重区間内の断面力 \[N\]。軸力は圧縮正で、せん断力は両状態で同じ切断規約を用いる。
 /// 係数は区間内位置 `t`（0〜1）の定数、一次、二次の順。
 #[derive(Clone, Copy, Debug)]
 pub struct RcColumnDsShearInterval {
@@ -108,9 +108,9 @@ pub struct RcColumnDsShearCheck {
     pub capacity_n: f64,
     pub factor: f64,
     pub shear_span_ratio: f64,
-    /// 一次応力を使用した場合の支配側のi・j面降伏時軸力 [N]。
+    /// 一次応力を使用した場合の支配側のi・j面降伏時軸力 \[N\]。
     pub yield_axial_n: Option<[f64; 2]>,
-    /// 袖壁の圧縮側（局所負・正の順）を変えたときの支配断面の耐力 [N]。
+    /// 袖壁の圧縮側（局所負・正の順）を変えたときの支配断面の耐力 \[N\]。
     pub wing_capacities_n: Option<[f64; 2]>,
     pub section_index: usize,
     /// 区間で支配する場合の区間番号と区間内位置（0〜1）。
@@ -126,7 +126,7 @@ impl RcColumnDsShearCheck {
     }
 }
 
-/// 一つの断面でのせん断需要と耐力 [N]。
+/// 一つの断面でのせん断需要と耐力 \[N\]。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcColumnSectionShearCheck {
     pub demand_n: f64,

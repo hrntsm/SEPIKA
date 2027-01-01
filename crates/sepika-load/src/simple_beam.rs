@@ -69,7 +69,7 @@ fn rc_beam_geometry(model: &Model, elem: &ElementData) -> Result<Option<(f64, [f
     Ok(Some((length_mm, frame[1])))
 }
 
-/// 指定したモデル内の RC 梁について、符号付き端反力を組合せた Q0 [N] を返す。
+/// 指定したモデル内の RC 梁について、符号付き端反力を組合せた Q0 \[N\] を返す。
 /// 端反力を確定できない梁は除き、局所基底を解決できない場合はエラーとする。
 pub fn rc_beam_q0_by_terms(
     model: &Model,

@@ -106,12 +106,12 @@ pub fn steel_f_value_issue(name: &str, thickness: f64) -> Option<String> {
     steel_design_f_by_name(name, thickness).err()
 }
 
-/// 鋼材名と製品板厚 [mm] から基準強度 [N/mm²] を求め、認定範囲外を含む未算定理由を返す。
+/// 鋼材名と製品板厚 \[mm\] から基準強度 [N/mm²] を求め、認定範囲外を含む未算定理由を返す。
 pub fn steel_design_f_by_name(name: &str, thickness_mm: f64) -> Result<f64, String> {
     listed_steel_f(name, Some(thickness_mm), true)
 }
 
-/// 割当鋼材と製品板厚 [mm] から基準強度 F [N/mm²] を求める。材種または板厚が適用外の場合は理由を返す。
+/// 割当鋼材と製品板厚 \[mm\] から基準強度 F [N/mm²] を求める。材種または板厚が適用外の場合は理由を返す。
 pub fn resolve_steel_f(mat: Option<&Material>, thickness_mm: Option<f64>) -> Result<f64, String> {
     let mat = assigned_steel_material(mat)?;
     listed_steel_f(&mat.name, thickness_mm, true)
@@ -238,7 +238,7 @@ pub fn steel_product_shape_issue(name: &str, shape: Option<&SectionShape>) -> Op
     }
 }
 
-/// 断面形状の製品板厚 [mm]。形状から確認できない場合は断面に明示された板厚を使う。
+/// 断面形状の製品板厚 \[mm\]。形状から確認できない場合は断面に明示された板厚を使う。
 pub fn steel_product_thicknesses(sec: &Section) -> [Option<f64>; 2] {
     match sec.shape.as_ref() {
         Some(SectionShape::SteelBox {
@@ -337,7 +337,7 @@ pub fn material_strength_factor_steel(mat: &crate::model::Material) -> f64 {
     steel_material_strength_factor(&mat.name)
 }
 
-/// 製品板厚 [mm] に対応する保有水平耐力計算用の鋼材強度 [N/mm²]。
+/// 製品板厚 \[mm\] に対応する保有水平耐力計算用の鋼材強度 [N/mm²]。
 pub fn resolve_steel_material_strength(mat: &Material, thickness_mm: f64) -> Result<f64, String> {
     resolve_steel_f(Some(mat), Some(thickness_mm)).map(|f| f * material_strength_factor_steel(mat))
 }

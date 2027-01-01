@@ -18,7 +18,7 @@ use sepika_element::transform::LocalFrame;
 pub enum ConfirmedLoadState<'a> {
     /// 荷重ケース ID と係数。時点は線形静的解析の最終結果。
     LinearStatic(&'a [(LoadCaseId, f64)]),
-    /// 実行内の確定ステップ、時刻 [s]、長期初期載荷の設定。
+    /// 実行内の確定ステップ、時刻 \[s\]、長期初期載荷の設定。
     TimeHistory {
         step: u64,
         time_s: f64,
@@ -76,7 +76,7 @@ impl ConfirmedMemberResponse<'_> {
     }
 
     /// 両実材端を補剛端とする強軸曲げ分布と、照査範囲の最大曲げ位置の断面力を返す。
-    /// 座標はi端起点 [mm]。時刻歴では解析応答の全長と厳密に一致する区間のみ指定できる。
+    /// 座標はi端起点 \[mm\]。時刻歴では解析応答の全長と厳密に一致する区間のみ指定できる。
     /// 分布の不足は `unverified_distribution` またはエラーで返す。
     pub fn strong_bending_span(
         &self,
@@ -104,7 +104,7 @@ impl ConfirmedMemberResponse<'_> {
     }
 
     /// 両実材端を含む境界で区切った各補剛区間の曲げ分布を、境界順に返す。
-    /// 座標はi端起点 [mm]。線形静的応答のみ。
+    /// 座標はi端起点 \[mm\]。線形静的応答のみ。
     pub fn strong_bending_intervals(
         &self,
         boundaries_mm: &[f64],
@@ -443,7 +443,7 @@ impl<'a> StaticMemberLoads<'a> {
     }
 
     /// 両実材端間の強軸曲げを、指定した断面力と荷重の釣合いから回復する低水準操作。
-    /// 断面力の解析実行・荷重状態の由来は認定しない。座標・長さは [mm]。
+    /// 断面力の解析実行・荷重状態の由来は認定しない。座標・長さは \[mm\]。
     pub fn recover_strong_bending_span(
         &self,
         elem: &ElementData,
@@ -474,7 +474,7 @@ impl<'a> StaticMemberLoads<'a> {
         )
     }
 
-    /// 断面力の由来を認定せず、両実材端を含む境界 [mm] 順に強軸曲げを回復する。
+    /// 断面力の由来を認定せず、両実材端を含む境界 \[mm\] 順に強軸曲げを回復する。
     pub fn recover_strong_bending_intervals(
         &self,
         elem: &ElementData,
@@ -602,7 +602,7 @@ impl ConfirmedTimeHistoryStep<'_> {
         self.step
     }
 
-    /// 初期状態からの解析時刻 [s]。
+    /// 初期状態からの解析時刻 \[s\]。
     pub fn time_s(&self) -> f64 {
         self.time_s
     }

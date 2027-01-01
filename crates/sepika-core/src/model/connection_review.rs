@@ -30,7 +30,7 @@ struct Line {
 }
 
 impl Model {
-    /// 入力基準線上の未指定交点と、指定距離 [mm] 内の材内への取付候補。位置・接続条件は変更しない。
+    /// 入力基準線上の未指定交点と、指定距離 \[mm\] 内の材内への取付候補。位置・接続条件は変更しない。
     pub fn review_connections(
         &self,
         topology: &FrameTopology,

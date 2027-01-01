@@ -99,9 +99,9 @@ pub struct Eccentricity {
     pub ey: f64,
     /// 剛心まわりのねじり剛性 [N·mm/rad]。
     pub kr: f64,
-    /// X 加力方向の弾力半径 [mm]。
+    /// X 加力方向の弾力半径 \[mm\]。
     pub rex: f64,
-    /// Y 加力方向の弾力半径 [mm]。
+    /// Y 加力方向の弾力半径 \[mm\]。
     pub rey: f64,
     /// X 加力時の偏心率 Rex。半径・距離が不正又は演算不能なら Err。
     pub re_x: Result<f64, String>,
@@ -131,7 +131,7 @@ pub struct ColumnRigidity {
     pub torsional_stiffness_nmm: f64,
 }
 
-/// 柱剛性と重心 [mm] による質点系の層剛性。偏心距離・剛性・弾力半径の演算が非有限なら失敗する。
+/// 柱剛性と重心 \[mm\] による質点系の層剛性。偏心距離・剛性・弾力半径の演算が非有限なら失敗する。
 pub fn column_rigidity(
     cols: &[ColumnStiffness],
     center_of_mass: [f64; 2],

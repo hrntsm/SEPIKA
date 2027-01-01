@@ -350,7 +350,7 @@ impl<'a> PreparedNonlinearElements<'a> {
         self.basis
     }
 
-    /// モデルと同じ部材順で生成する。RC耐震壁の Qu は ID ごとに局所正負順 [N] で渡す。
+    /// モデルと同じ部材順で生成する。RC耐震壁の Qu は ID ごとに局所正負順 \[N\] で渡す。
     pub fn build(&self, wall_capacities: &[(ElemId, [f64; 2])]) -> Vec<Box<dyn ElementBehavior>> {
         self.build_with_frame_reference(wall_capacities, &HashSet::new(), &[])
     }

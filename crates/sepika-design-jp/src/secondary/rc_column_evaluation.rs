@@ -101,7 +101,7 @@ fn column_through_bars<'a>(
     })
 }
 
-/// 両端降伏を仮定し、Ds・Qu両点で確認できる短い方の内法 [mm] を使う。
+/// 両端降伏を仮定し、Ds・Qu両点で確認できる短い方の内法 \[mm\] を使う。
 pub fn through_bar_checks(
     model: &Model,
     layers: &[sepika_core::model::Layer],
@@ -1249,7 +1249,7 @@ fn rectangular_detailed_bond(
     Some(controlling)
 }
 
-/// 両梁面の一次応力を増分解析の向きに揃える。長期軸力は圧縮正 [N]、位置はi端から [mm]。
+/// 両梁面の一次応力を増分解析の向きに揃える。長期軸力は圧縮正 \[N\]、位置はi端から \[mm\]。
 pub fn primary_column_faces(
     faces: &sepika_solver::statics::linear::RcColumnFaceEnds,
     positions_mm: [f64; 2],

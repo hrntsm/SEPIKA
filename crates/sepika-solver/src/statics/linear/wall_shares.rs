@@ -15,7 +15,7 @@ pub struct StoryWallShare {
     pub result: Result<WallShare, String>,
 }
 
-/// 標準地震ケースの加力方向での層せん断・壁側せん断 [N] と割合。
+/// 標準地震ケースの加力方向での層せん断・壁側せん断 \[N\] と割合。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WallShare {
     pub total_n: f64,
@@ -25,7 +25,7 @@ pub struct WallShare {
     pub members: Vec<MemberShearShare>,
 }
 
-/// 層切断面上側の符号付き水平力 [N] と Ai 層せん断力に対する比。
+/// 層切断面上側の符号付き水平力 \[N\] と Ai 層せん断力に対する比。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MemberShearShare {
     pub element: sepika_core::ids::ElemId,

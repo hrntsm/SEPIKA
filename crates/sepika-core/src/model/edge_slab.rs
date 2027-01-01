@@ -23,13 +23,13 @@ pub enum EdgeTip {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum EdgePlan {
-    /// 各点は i 端からの距離と出 [mm]。自由辺の段差は同じ距離に2点を置く。
+    /// 各点は i 端からの距離と出 \[mm\]。自由辺の段差は同じ距離に2点を置く。
     Strip {
         left: bool,
         balcony: bool,
         profile_mm: Vec<[f64; 2]>,
     },
-    /// 支持大梁の共有節点から各支持辺の終点までの長さ [mm]。
+    /// 支持大梁の共有節点から各支持辺の終点までの長さ \[mm\]。
     Corner { other: ElemId, sides_mm: [f64; 2] },
 }
 
@@ -69,7 +69,7 @@ impl EdgeSlab {
 #[derive(Debug, Clone)]
 pub struct EdgeSupport {
     pub beam: ElemId,
-    /// 支持辺の始終点 [mm]。出隅は共有節点が始点。
+    /// 支持辺の始終点 \[mm\]。出隅は共有節点が始点。
     pub range_mm: [f64; 2],
     pub left: bool,
     pub gaps_mm: Vec<[f64; 2]>,

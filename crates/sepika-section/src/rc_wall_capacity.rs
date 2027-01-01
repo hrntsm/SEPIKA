@@ -22,7 +22,7 @@ pub fn wall_shear_crack(fc: f64, thickness_mm: f64, wall_length_mm: f64) -> Resu
     Ok(crack_n)
 }
 
-/// 両側柱付き壁の全長 D と等価壁厚 te [mm]。面積は断面の重複控除後の物理面積 [mm²]。
+/// 両側柱付き壁の全長 D と等価壁厚 te \[mm\]。面積は断面の重複控除後の物理面積 \[mm²\]。
 pub fn wall_shear_dimensions_mm(
     length_mm: f64,
     column_depths_mm: [f64; 2],
@@ -46,7 +46,7 @@ pub fn wall_compression_range_mpa(fc_mpa: f64) -> std::ops::RangeInclusive<f64> 
     0.0..=0.4 * fc_mpa
 }
 
-/// 終局割線剛性比の適用範囲にある壁高さ・壁長 [mm] かを返す。
+/// 終局割線剛性比の適用範囲にある壁高さ・壁長 \[mm\] かを返す。
 pub fn wall_shear_beta_s_geometry_supported(height_mm: f64, length_mm: f64) -> bool {
     height_mm > 0.0 && length_mm > 0.0 && (0.33..=1.63).contains(&(height_mm / length_mm))
 }
@@ -147,7 +147,7 @@ pub fn wall_shear_ultimate(inp: &RcWallShearInput) -> Result<f64, String> {
     wall_shear_ultimate_at_stress(inp, inp.sigma_0.max(0.0), effective_horizontal_ratio(inp))
 }
 
-/// 増分解析の壁脚用終局せん断耐力 [N]。引張は負のまま用い、圧縮上限超過の試行は上限値で評価する。
+/// 増分解析の壁脚用終局せん断耐力 \[N\]。引張は負のまま用い、圧縮上限超過の試行は上限値で評価する。
 pub fn wall_shear_ultimate_pushover(inp: &RcWallShearInput) -> Result<f64, String> {
     wall_shear_ultimate_at_stress(inp, inp.sigma_0, effective_horizontal_ratio(inp))
 }
@@ -158,7 +158,7 @@ fn effective_horizontal_ratio(inp: &RcWallShearInput) -> f64 {
         .min(2.0 * inp.pwv_ratio.max(0.0))
 }
 
-/// 無開口の両側柱付き耐力壁の保証設計用せん断耐力 [N]。平均軸応力度は圧縮正、横筋比は等価壁厚に換算する。
+/// 無開口の両側柱付き耐力壁の保証設計用せん断耐力 \[N\]。平均軸応力度は圧縮正、横筋比は等価壁厚に換算する。
 pub fn wall_shear_guarantee(inp: &RcWallShearInput) -> Result<f64, String> {
     let pwh = inp.pwh_ratio * inp.t / inp.te;
     if inp.opening.is_some()

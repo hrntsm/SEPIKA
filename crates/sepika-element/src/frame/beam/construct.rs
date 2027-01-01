@@ -91,7 +91,7 @@ fn attached_strip(
     })
 }
 
-/// 断面せい・幅 [mm] に対する雑壁の取付き。開口が部材面に達する場合は張出し0。材軸不正時はエラー。
+/// 断面せい・幅 \[mm\] に対する雑壁の取付き。開口が部材面に達する場合は張出し0。材軸不正時はエラー。
 pub fn attached_strips(
     model: &Model,
     data: &sepika_core::model::ElementData,
@@ -176,7 +176,7 @@ impl From<BeamPropertyError> for String {
     }
 }
 
-/// 材軸長 [mm] から実材端・材端フェース・材中央の断面位置 ξ を昇順で返す。
+/// 材軸長 \[mm\] から実材端・材端フェース・材中央の断面位置 ξ を昇順で返す。
 /// 材軸上で位置を確認できないフェースは含まず、同じ位置は一つにまとめる。
 pub fn eval_sections_of(data: &sepika_core::model::ElementData, length: f64) -> Vec<f64> {
     let mut xs = vec![0.0, 0.5, 1.0];
@@ -211,7 +211,7 @@ pub(crate) fn member_eval_sections(
     positions
 }
 
-/// 元材の弾性断面性能。配列は局所 Iz, Iy [mm⁴]、Asy, Asz, A [mm²]、J [mm⁴] の順。
+/// 元材の弾性断面性能。配列は局所 Iz, Iy \[mm⁴\]、Asy, Asz, A \[mm²\]、J \[mm⁴\] の順。
 #[derive(Clone, Copy, Debug)]
 pub struct BeamStiffnessBasis {
     pub section: [f64; 6],

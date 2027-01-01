@@ -37,7 +37,7 @@ pub struct StoryEccentricityEvaluation {
     pub reference: Option<ReferenceEccentricity>,
 }
 
-/// EX・EYの順の通常応答と、Ai荷重の合力座標 `[EYのX, EXのY]` [mm] を用いる。
+/// EX・EYの順の通常応答と、Ai荷重の合力座標 `[EYのX, EXのY]` \[mm\] を用いる。
 /// 設計用Reの算定を保留した方向間連成層のうち、剛床応答を同定できた場合に参考値を返す。
 pub fn evaluate_story_eccentricity(
     response: super::story_rigidity::FloorResponse,

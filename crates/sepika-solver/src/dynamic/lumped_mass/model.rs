@@ -227,7 +227,7 @@ pub struct StoryBending {
 }
 
 impl LumpedMassModel {
-    /// 全質点の質量の合計 [t]。
+    /// 全質点の質量の合計 \[t\]。
     pub fn total_mass_t(&self) -> f64 {
         self.stories.iter().map(|s| s.mass).sum()
     }

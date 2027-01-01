@@ -29,7 +29,7 @@ impl fmt::Display for RcClearSpanError {
 
 impl std::error::Error for RcClearSpanError {}
 
-/// 両端フェースが算定済みで、内法長さ [mm] が有限な正値の場合に返す。
+/// 両端フェースが算定済みで、内法長さ \[mm\] が有限な正値の場合に返す。
 pub fn rc_member_clear_span(elem: &ElementData, model: &Model) -> Result<f64, RcClearSpanError> {
     let faces = (elem.rigid_zone.face_i, elem.rigid_zone.face_j);
     let (Some(face_i_mm), Some(face_j_mm)) = faces else {

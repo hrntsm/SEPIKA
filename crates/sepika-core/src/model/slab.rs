@@ -133,7 +133,7 @@ pub struct SlabTopReinforcement {
 /// 両端が直線定着された、継手のない異形鉄筋。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SlabStraightBar {
-    /// 両端の鉄筋中心の全体座標 [mm]。
+    /// 両端の鉄筋中心の全体座標 \[mm\]。
     pub ends_mm: [[f64; 3]; 2],
     pub size: crate::section_shape::StandardRebar,
     /// 鉄筋の材種名。
@@ -227,13 +227,13 @@ impl Slab {
         model.floor_assignment_region_nodes(region.id)
     }
 
-    /// 荷重伝達用の支持境界座標 [mm]。支持参照を解決できなければ None。
+    /// 荷重伝達用の支持境界座標 \[mm\]。支持参照を解決できなければ None。
     pub fn boundary_coords(&self, model: &Model) -> Option<Vec<[f64; 3]>> {
         let region = model.slab_assignment_region(self.id)?;
         model.assignment_region_boundary_coords(&region.boundary)
     }
 
-    /// 支持節点座標を差し替えた支持境界 [mm]。節点を解決できなければ None。
+    /// 支持節点座標を差し替えた支持境界 \[mm\]。節点を解決できなければ None。
     pub fn boundary_coords_with(
         &self,
         model: &Model,

@@ -22,7 +22,7 @@ pub fn clamp_plastic_zone(lp: f64, l: f64) -> f64 {
     lp.clamp(1.0e-6 * l, 0.45 * l)
 }
 
-/// 方向別可撓長 [mm] に対する塑性化域長 [局所 y・z][i・j 端] [mm]。明示値を優先する。
+/// 方向別可撓長 \[mm\] に対する塑性化域長 [局所 y・z][i・j 端] \[mm\]。明示値を優先する。
 pub fn plastic_zone_lengths_mm(
     data: &sepika_core::model::ElementData,
     model: &sepika_core::model::Model,
@@ -477,7 +477,7 @@ struct FiberBeamCheckpoint {
 /// 塑性増分ヒンジの定義と状態。
 #[derive(Clone)]
 pub struct HingeState {
-    /// 塑性化域長 Lp [局所 y・z][i・j 端] [mm]。
+    /// 塑性化域長 Lp [局所 y・z][i・j 端] \[mm\]。
     pub lp_mm: [[f64; 2]; 2],
     pub k_el: LocalMat,
     /// 初期断面剛性 [端][行][列]。成分順は ε, κy, κz。
@@ -668,7 +668,7 @@ pub struct FiberBeam {
     element_id: Option<sepika_core::ids::ElemId>,
     /// 節点間長 L `[mm]`。
     pub length: f64,
-    /// 局所 z 方向の剛域長 [mm]。未指定なら局所 y と同じ。
+    /// 局所 z 方向の剛域長 \[mm\]。未指定なら局所 y と同じ。
     pub local_z_mm: Option<[f64; 2]>,
     /// 局所 y 方向の剛域長 λi, λj `[mm]`。
     pub rigid_i: f64,
@@ -805,7 +805,7 @@ impl FiberBeam {
             .unwrap_or_else(|error| panic!("ファイバー梁要素を生成できません: {error}"))
     }
 
-    /// 塑性化域長 `lp` [mm] を指定して生成する。
+    /// 塑性化域長 `lp` \[mm\] を指定して生成する。
     /// 要素形状・断面・材料の生成に失敗した場合は理由を返す。
     pub fn try_with_plastic_zone(
         data: &sepika_core::model::ElementData,

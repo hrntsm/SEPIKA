@@ -40,7 +40,7 @@ pub enum LayoutRule {
 }
 
 impl LayoutRule {
-    /// 節点の現在位置から、指定した通りごとの離れ [mm] を記録する。
+    /// 節点の現在位置から、指定した通りごとの離れ \[mm\] を記録する。
     pub fn hold_axes(m: &Model, node: NodeId, names: &[&str]) -> Result<Self, String> {
         let q = m.node(node).ok_or("節点番号を確認してください")?.coord;
         let offsets_mm = names
@@ -173,7 +173,7 @@ impl Model {
         }
         Ok((g, i))
     }
-    /// 指定座標 [mm] を通る位置の確定した通りをモデルの順に返す。
+    /// 指定座標 \[mm\] を通る位置の確定した通りをモデルの順に返す。
     pub fn layout_axes_at(&self, q: Point) -> Vec<&str> {
         self.axes
             .iter()
@@ -373,7 +373,7 @@ impl Model {
         }
         Ok(())
     }
-    /// 作図拘束と取付位置を依存順に更新し、変更前の節点座標 [mm] を返す。破棄可能な編集候補用。
+    /// 作図拘束と取付位置を依存順に更新し、変更前の節点座標 \[mm\] を返す。破棄可能な編集候補用。
     pub fn follow_attachments(&mut self) -> Result<Vec<(NodeId, Point)>, String> {
         let mut changed = vec![];
         for (n, src) in self.layout_order()? {

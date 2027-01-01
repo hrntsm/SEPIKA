@@ -18,9 +18,9 @@ pub enum RcBeamBondLayout {
     Mixed {
         cutoff: Vec<u32>,
         toward_j: bool,
-        /// 検定断面から i・j 側の不要断面までの距離 [mm]。省略した側は面積比式。
+        /// 検定断面から i・j 側の不要断面までの距離 \[mm\]。省略した側は面積比式。
         unnecessary_mm: [Option<f64>; 2],
-        /// 検定断面からの実長 [mm]。省略時は部材指定、次いで一般RC大梁の標準図。
+        /// 検定断面からの実長 \[mm\]。省略時は部材指定、次いで一般RC大梁の標準図。
         development_mm: Option<f64>,
         common_plane: bool,
         lengths_confirmed: bool,

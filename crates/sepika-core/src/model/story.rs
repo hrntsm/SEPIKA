@@ -123,7 +123,7 @@ pub struct StoryDynamicMass {
 }
 
 impl StoryDynamicMass {
-    /// 物理質量相当重量から換算した質量 [t]。非有限または非正なら None。
+    /// 物理質量相当重量から換算した質量 \[t\]。非有限または非正なら None。
     pub fn positive_mass_t(&self) -> Option<f64> {
         let mass = crate::units::to_internal::weight_n_to_mass(self.mass_equiv_weight_n);
         (mass.is_finite() && mass > 0.0).then_some(mass)
@@ -322,12 +322,12 @@ impl Story {
         self.elevation.filter(|v| v.is_finite())
     }
 
-    /// FL と ΔSL から SL [mm] を求める。入力途中の非有限値もそのまま返す。
+    /// FL と ΔSL から SL \[mm\] を求める。入力途中の非有限値もそのまま返す。
     pub fn structural_level_mm(fl_mm: f64, offset_mm: f64) -> f64 {
         fl_mm + offset_mm
     }
 
-    /// 下階からの FL 間高さと SL 間高さ [mm]。未設定の高さだけを None とする。
+    /// 下階からの FL 間高さと SL 間高さ \[mm\]。未設定の高さだけを None とする。
     pub fn heights_from_mm(&self, lower: &Self) -> [Option<f64>; 2] {
         [
             self.fl_mm()

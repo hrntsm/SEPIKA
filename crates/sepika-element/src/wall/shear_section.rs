@@ -322,7 +322,7 @@ fn area_method(model: &Model, seismic: bool) -> WallShearAreaMethod {
     }
 }
 
-/// 仮想壁柱の開口低減後の有効せん断断面積 [mm²] を面内、面外の順で返す。
+/// 仮想壁柱の開口低減後の有効せん断断面積 \[mm²\] を面内、面外の順で返す。
 /// `seismic` は当該壁の耐震壁成立判定。
 pub fn wall_shear_areas_mm2(
     data: &ElementData,

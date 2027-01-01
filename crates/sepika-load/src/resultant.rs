@@ -1,6 +1,6 @@
 use sepika_core::model::{LoadCase, MemberLoad, MemberLoadKind};
 
-/// 節点荷重・部材荷重の全体座標系の合力 [N]。モーメント成分と方向ゼロの部材荷重を除く。
+/// 節点荷重・部材荷重の全体座標系の合力 \[N\]。モーメント成分と方向ゼロの部材荷重を除く。
 pub fn total_force_n(case: &LoadCase) -> [f64; 3] {
     let mut sum_n = [0.0; 3];
     for load in &case.nodal {
@@ -29,7 +29,7 @@ pub(crate) fn member_force_n(load: &MemberLoad) -> [f64; 3] {
     load.dir.map(|component| magnitude_n * component / norm)
 }
 
-/// 節点・部材荷重を生成元別に集計した全体 −Z 方向の合力 [N]。
+/// 節点・部材荷重を生成元別に集計した全体 −Z 方向の合力 \[N\]。
 #[derive(Default, Debug)]
 pub struct VerticalLoads {
     pub automatic_n: f64,

@@ -28,7 +28,7 @@ pub struct FrameStrongBendingSpan {
 /// 強軸曲げの需要を照査する全長比と、その位置の局所断面力 [N, N·mm]。
 pub struct FrameStrongBendingPeak {
     pub xi: f64,
-    /// 実材軸i端からの距離 [mm]。
+    /// 実材軸i端からの距離 \[mm\]。
     pub x_mm: f64,
     /// 集中荷重位置では左極限。
     pub left: [f64; 6],
@@ -49,12 +49,12 @@ pub struct FrameStaticStrongBending {
     pub monotonic: bool,
     /// 絶対値最大が内部にも存在するならtrue。
     pub interior_maximum: bool,
-    /// 内部最大の根拠となる位置と、せん断零点の場合はその所属荷重区間 [mm]。
+    /// 内部最大の根拠となる位置と、せん断零点の場合はその所属荷重区間 \[mm\]。
     /// 座標の丸めにかかわらず零点は区間の厳密な内側にある。
     pub interior_witness: Option<(f64, Option<[f64; 2]>)>,
     /// 区間で非零の強軸曲げを確認した場合にtrue。
     pub has_strong_bending: bool,
-    /// 回復または照合済み保存値を起点とする分布で、区間内の曲げゼロ位置に対応する圧縮軸力 [N]。
+    /// 回復または照合済み保存値を起点とする分布で、区間内の曲げゼロ位置に対応する圧縮軸力 \[N\]。
     /// 軸力・弱軸曲げの区間一定性を確認できない場合には使用しない。
     pub compression_at_zero_crossing_n: Option<f64>,
     /// 照合した断面を実材軸i端から昇順に返す。集中荷重位置では切断側を区別する。
@@ -85,7 +85,7 @@ pub enum FrameStaticBendingError {
 }
 
 /// 線形静的応答と同じ部材荷重・係数および両端を含む保存断面力から実材軸全長の強軸曲げを確認する。
-/// 区間座標は実材軸i端を起点とする [mm]。断面力の不整合、荷重の投影・曲げ分布を確認できない場合はエラー。
+/// 区間座標は実材軸i端を起点とする \[mm\]。断面力の不整合、荷重の投影・曲げ分布を確認できない場合はエラー。
 /// 非有限な保存成分で全体の組合せが未確認でも、独立に照合できた成分の回復値を返すことがある。
 pub fn frame_static_strong_bending(
     [i, j]: [[f64; 3]; 2],
@@ -214,7 +214,7 @@ pub fn frame_static_strong_bending(
 }
 
 /// 同じ線形静的応答に使った全長の部材荷重・係数と両端を含む断面力から、強軸曲げを回復する。
-/// 最大値を求める区間はi端からの距離 [mm] で指定する。入力断面力と釣合いが一致しない場合は理由付きエラー。
+/// 最大値を求める区間はi端からの距離 \[mm\] で指定する。入力断面力と釣合いが一致しない場合は理由付きエラー。
 pub fn frame_strong_bending_span(
     frame: &LocalFrame,
     length_mm: f64,
@@ -249,7 +249,7 @@ fn bending_stations_mm(
         .collect())
 }
 
-/// 同じ実材軸 [mm] の係数付き荷重と全6成分の記録 [N, N·mm] を照合し、断面力分布を復元する。
+/// 同じ実材軸 \[mm\] の係数付き荷重と全6成分の記録 [N, N·mm] を照合し、断面力分布を復元する。
 pub fn verified_frame_section_response(
     frame: &LocalFrame,
     length_mm: f64,
@@ -292,7 +292,7 @@ fn verified_girder_response_mm(
 }
 
 /// 実材軸の荷重と保存したQy・Mz [N, N·mm] の釣合いを照合し、その2成分を使うための部材内応答を返す。
-/// 材軸長は [mm]。両実材端の断面力を要し、集中荷重点の保存断面力は左極限。
+/// 材軸長は \[mm\]。両実材端の断面力を要し、集中荷重点の保存断面力は左極限。
 pub fn verified_frame_strong_section_response(
     frame: &LocalFrame,
     length_mm: f64,
@@ -308,7 +308,7 @@ pub fn verified_frame_strong_section_response(
     Ok(response)
 }
 
-/// 実材軸i端起点の境界 [mm] で区切った各区間の符号付き強軸曲げ分布を確認する。
+/// 実材軸i端起点の境界 \[mm\] で区切った各区間の符号付き強軸曲げ分布を確認する。
 /// 境界には両実材端を含める。全長の荷重と断面力を照合し、指定需要範囲で各区間の両端・最大を評価する。
 pub fn frame_strong_bending_intervals(
     frame: &LocalFrame,
@@ -329,7 +329,7 @@ pub fn frame_strong_bending_intervals(
     )
 }
 
-/// 元材の補剛区間ごとに、集中モーメント前後と区間内の曲げ分布を確認する。距離は i 端起点 [mm]。
+/// 元材の補剛区間ごとに、集中モーメント前後と区間内の曲げ分布を確認する。距離は i 端起点 \[mm\]。
 pub fn girder_bending_intervals(
     frame: &LocalFrame,
     length_mm: f64,
@@ -360,7 +360,7 @@ pub fn girder_bending_intervals(
         .collect()
 }
 
-/// i端からの実距離 [mm] で両端と保存断面力を照合する。集中部材荷重と同じ位置の断面力は左極限とする。
+/// i端からの実距離 \[mm\] で両端と保存断面力を照合する。集中部材荷重と同じ位置の断面力は左極限とする。
 /// 照合位置は昇順かつ重複なしとし、入力断面力と釣合いが一致しない場合は理由付きエラーを返す。
 pub fn frame_strong_bending_span_mm(
     frame: &LocalFrame,
@@ -660,7 +660,7 @@ impl<'a> StrongBendingResponse<'a> {
     }
 }
 
-/// 線形静的応答から、i端起点の実距離 [mm] と局所断面力 [N, N·mm] を照合する。
+/// 線形静的応答から、i端起点の実距離 \[mm\] と局所断面力 [N, N·mm] を照合する。
 /// 両端必須。位置は昇順かつ重複なしとし、集中荷重と同位置では左極限の断面力を照合する。
 pub fn verify_frame_bending_stations_mm(
     frame: &LocalFrame,
@@ -756,7 +756,7 @@ fn verify_bending_components(
 }
 
 impl LoadedFrameSection {
-    /// i端からの実距離 [mm] と同じ荷重通過後の断面力 [N, N·mm] を全6成分で照合する。
+    /// i端からの実距離 \[mm\] と同じ荷重通過後の断面力 [N, N·mm] を全6成分で照合する。
     pub fn verify_right_cuts_mm(&self, stations_mm: &[(f64, [f64; 6])]) -> Result<(), String> {
         verify_bending_stations_with(stations_mm, |x_mm| {
             self.at_girder_check_end_mm(x_mm, self.length_mm(), true)
@@ -764,7 +764,7 @@ impl LoadedFrameSection {
     }
 
     /// 同じ解析応答の全長で符号付き強軸曲げの分布と最大需要を返す。
-    /// 指定した実材軸長 [mm] や記録断面力と対応しない場合は理由付きエラー。
+    /// 指定した実材軸長 \[mm\] や記録断面力と対応しない場合は理由付きエラー。
     pub fn full_span_strong_bending(
         &self,
         length_mm: f64,

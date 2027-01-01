@@ -5,14 +5,14 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AuxiliaryLevel {
     pub name: String,
-    /// 基準階の SL からの高さ [mm]。上向き正。
+    /// 基準階の SL からの高さ \[mm\]。上向き正。
     pub offset_mm: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FloorGroup {
     pub nodes: Vec<NodeId>,
-    /// 地震用重量の手入力 [N]。未指定なら所属節点から集計する。
+    /// 地震用重量の手入力 \[N\]。未指定なら所属節点から集計する。
     pub weight_n: Option<f64>,
 }
 
@@ -28,9 +28,9 @@ pub struct StoryPlan {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReleasedNodeWeight {
     pub node: NodeId,
-    /// 静的地震力の配分用 [N]。
+    /// 静的地震力の配分用 \[N\]。
     pub weight_n: f64,
-    /// 部分解除した節点に残す水平質量 [t]。要素質量との重複分を除く。
+    /// 部分解除した節点に残す水平質量 \[t\]。要素質量との重複分を除く。
     pub lumped_mass_t: f64,
 }
 
@@ -49,7 +49,7 @@ impl Story {
         Self::check_weight_sum(name, weight_n, total_n, "剛床重量合計")
     }
 
-    /// 解除節点と残る剛床の合計 [N]。手入力の階重量との差は再配分しない。
+    /// 解除節点と残る剛床の合計 \[N\]。手入力の階重量との差は再配分しない。
     pub fn check_released_weights(
         name: &str,
         weight_n: f64,

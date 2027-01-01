@@ -147,7 +147,7 @@ pub enum CopyNotice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CopyDetail {
     pub notice: CopyNotice,
-    /// 複製先の新設候補の頂点列 [mm]。面は末尾に始点を含む。
+    /// 複製先の新設候補の頂点列 \[mm\]。面は末尾に始点を含む。
     pub points_mm: Vec<[f64; 3]>,
     pub story: StoryId,
     pub elem: Option<ElemId>,

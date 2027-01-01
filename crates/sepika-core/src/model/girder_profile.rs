@@ -58,7 +58,7 @@ pub struct GirderEndProfile {
     pub alignment: ProfileAlignment,
 }
 
-/// 元材の各端から内側への距離 [mm]。rule は同じモデルの girder_profiles の添字。
+/// 元材の各端から内側への距離 \[mm\]。rule は同じモデルの girder_profiles の添字。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ResolvedGirderEnd {
     pub rule: usize,

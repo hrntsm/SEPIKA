@@ -8,9 +8,9 @@ use sepika_section::rc_wall_capacity::{wall_shear_ultimate, RcWallShearInput};
 /// RC 造耐震壁のせん断トリリニア算定の入力。
 #[derive(Clone, Copy, Debug)]
 pub struct WallShearTrilinearInput {
-    /// 壁高さ（上下梁中心間）[mm]。
+    /// 壁高さ（上下梁中心間）\[mm\]。
     pub wall_height_mm: f64,
-    /// 壁長さ（側柱中心間）[mm]。
+    /// 壁長さ（側柱中心間）\[mm\]。
     pub wall_length_mm: f64,
     /// 断面耐力の入力。参考骨格には無開口かつ有限な非負のせん断スパン比が必要。
     /// 比0は耐力式で1として扱う。負値・非有限値は拒否する。

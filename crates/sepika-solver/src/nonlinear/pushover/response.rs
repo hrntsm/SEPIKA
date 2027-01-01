@@ -47,7 +47,7 @@ pub(crate) fn compute_story_drift(
     })
 }
 
-/// 各層の上下階の代表節点の変位差 [mm]。指定方向の節点変位 [mm] を取得できない場合は 0 とする。
+/// 各層の上下階の代表節点の変位差 \[mm\]。指定方向の節点変位 \[mm\] を取得できない場合は 0 とする。
 pub fn story_drifts_by(
     model: &Model,
     dir: SeismicDir,
@@ -81,7 +81,7 @@ fn drift_angle_rad(drift_mm: f64, height_mm: f64) -> f64 {
 }
 
 impl super::CapacityPoint {
-    /// 代表節点の符号付き層間変形角 [rad]。層番号は下から0始まり。欠測・無効階高は None。
+    /// 代表節点の符号付き層間変形角 \[rad\]。層番号は下から0始まり。欠測・無効階高は None。
     pub fn story_angle_rad(&self, layer: &sepika_core::model::Layer) -> Option<f64> {
         let drift_mm = *self.story_drift.get(layer.index)?;
         if !layer.height.is_finite() || layer.height <= 0. {

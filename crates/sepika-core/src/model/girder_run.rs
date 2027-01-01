@@ -2,7 +2,7 @@ use super::*;
 use crate::geom::vec3::{dist, dot, norm, sub};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// i端からj端の順に並べた大梁。軸圧縮座屈長さ [mm] は強軸・弱軸の順、None は全長。
+/// i端からj端の順に並べた大梁。軸圧縮座屈長さ \[mm\] は強軸・弱軸の順、None は全長。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GirderRun {

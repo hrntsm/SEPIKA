@@ -20,7 +20,7 @@ use sepika_solver::statics::linear::{StaticOnce, StoryElementForces};
 pub struct SteelRouteTwoDemand {
     pub member_forces: Vec<(ElemId, MemberForces)>,
     pub column_transfer: Vec<(ElemId, MemberForces)>,
-    /// 一次地震の層せん断力、筋かいの水平力の符号付き総和 [N] と割増率。
+    /// 一次地震の層せん断力、筋かいの水平力の符号付き総和 \[N\] と割増率。
     pub stories: Vec<SteelRouteTwoStory>,
     pub factor_by_member: HashMap<ElemId, f64>,
     pub unconfirmed: HashMap<ElemId, String>,

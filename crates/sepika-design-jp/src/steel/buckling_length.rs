@@ -67,7 +67,7 @@ pub fn ideal_buckling_conditions(model: &Model, elem: &ElementData) -> Option<(f
     None
 }
 
-/// 強軸・弱軸の順の柱座屈長さ [mm]。直接指定を優先し、拘束が不明な軸は None。
+/// 強軸・弱軸の順の柱座屈長さ \[mm\]。直接指定を優先し、拘束が不明な軸は None。
 pub fn column_buckling_lengths_mm(
     model: &Model,
     elem: &ElementData,

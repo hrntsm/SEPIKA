@@ -29,8 +29,8 @@ pub(super) fn column_balance(
     Ok((g1, 0.22 * (1. + g1) * b * d * fc_mpa))
 }
 
-/// 普通コンクリートの矩形通し筋柱。経路最大圧縮力 [N] が本体のNb以下かつ袖壁圧縮時の釣合軸力未満かを調べる。
-/// 設計用FDとする理由をエラーで返す。構造規定には柱の支点間距離 [mm] を用いる。
+/// 普通コンクリートの矩形通し筋柱。経路最大圧縮力 \[N\] が本体のNb以下かつ袖壁圧縮時の釣合軸力未満かを調べる。
+/// 設計用FDとする理由をエラーで返す。構造規定には柱の支点間距離 \[mm\] を用いる。
 pub fn check_column_compression(
     shape: &SectionShape,
     concrete: &Material,

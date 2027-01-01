@@ -91,7 +91,7 @@ impl UltimateColumn {
         None
     }
 
-    /// 一様圧縮時のコンクリート圧縮強度時の軸力 [N]。主筋位置はコンクリートを置換する。
+    /// 一様圧縮時のコンクリート圧縮強度時の軸力 \[N\]。主筋位置はコンクリートを置換する。
     pub fn compression_limit_n(&self) -> f64 {
         self.fibers
             .iter()
@@ -99,7 +99,7 @@ impl UltimateColumn {
             .sum()
     }
 
-    /// 圧縮正の軸力 [N] と局所 Mz・My [N·mm]。軸力と曲げ方向が釣り合わなければ未判定。
+    /// 圧縮正の軸力 \[N\] と局所 Mz・My [N·mm]。軸力と曲げ方向が釣り合わなければ未判定。
     pub fn utilization(&self, axial_n: f64, [mz, my]: [f64; 2]) -> Option<f64> {
         let demand = mz.hypot(my);
         if !axial_n.is_finite() || !demand.is_finite() || demand == 0. {

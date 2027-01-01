@@ -14,7 +14,7 @@ pub struct ResolvedSlabPlacement {
 }
 
 impl Model {
-    /// 指定基準と偏心から床板上面の Z 座標 [mm] を解決する。
+    /// 指定基準と偏心から床板上面の Z 座標 \[mm\] を解決する。
     pub fn slab_top_z_mm(&self, id: SlabId) -> Result<f64, String> {
         let slab = self.slab(id).ok_or("床板がありません")?;
         self.slab_top_and_story(slab, None)

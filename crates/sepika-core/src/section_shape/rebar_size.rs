@@ -50,7 +50,7 @@ impl StandardRebar {
         }
     }
 
-    /// 配筋標準の最外径・最小中心間隔 [mm]（粗骨材最大寸法25 mm）。
+    /// 配筋標準の最外径・最小中心間隔 \[mm\]（粗骨材最大寸法25 mm）。
     pub const fn standard_layout_mm(self) -> (f64, f64) {
         match self {
             Self::D10 => (11., 43.),
@@ -114,7 +114,7 @@ pub enum RebarSize {
 }
 
 impl RebarSize {
-    /// 配筋標準の最外径 [mm]。数値径は入力値を用いる。
+    /// 配筋標準の最外径 \[mm\]。数値径は入力値を用いる。
     pub const fn outer_diameter_mm(self) -> f64 {
         match self {
             Self::Standard(size) => size.standard_layout_mm().0,

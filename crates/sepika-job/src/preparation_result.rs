@@ -95,7 +95,7 @@ impl PreparationResult {
         (weight_n > 0.0).then_some(seismic.base_shear / weight_n)
     }
 
-    /// 大梁ごとの躯体・スラブ重複・立上り・重複控除後の合計 [N]。
+    /// 大梁ごとの躯体・スラブ重複・立上り・重複控除後の合計 \[N\]。
     pub fn girder_weights_n(
         &self,
         w: &sepika_load::self_weight::GirderSelfWeightBreakdown,
@@ -380,7 +380,7 @@ pub struct PrepMemberStiffnessRow {
     pub effective_inertia: Option<f64>,
     /// 同じく軸剛性用の断面積 `[mm²]`。
     pub effective_area: Option<f64>,
-    /// 局所 y・z の変位に対応する曲げ用 I [mm⁴]、せん断有効断面積 [mm²]。
+    /// 局所 y・z の変位に対応する曲げ用 I \[mm⁴\]、せん断有効断面積 \[mm²\]。
     #[serde(default)]
     pub flexural_inertia_mm4: Option<[f64; 2]>,
     #[serde(default)]
@@ -456,7 +456,7 @@ pub struct PrepLoadCaseRow {
     pub sum_force: [f64; 3],
 }
 
-/// 同期済みモデルを集計する。周期 [s] を取得できない場合も地震力以外の結果を返す。
+/// 同期済みモデルを集計する。周期 \[s\] を取得できない場合も地震力以外の結果を返す。
 pub fn build_preparation_result(
     model: &Model,
     settings: &AnalysisSettings,

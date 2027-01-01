@@ -9,7 +9,7 @@ use sepika_core::model::{ElementData, ElementKind, EndCondition, ForceRegime, Lo
 /// 格子点は手入力の重複確認より広い範囲で既存節点にまとめる。
 const NODE_MERGE_TOL_MM: f64 = 1.0;
 
-/// 梁の端点。格子点の座標は全体座標系 [mm]。
+/// 梁の端点。格子点の座標は全体座標系 \[mm\]。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SnapPoint {
     /// 既存の節点。

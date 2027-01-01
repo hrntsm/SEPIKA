@@ -1,7 +1,7 @@
 use super::{distributed_intensity, resolve, Comp, LoadedFrameSection, MemberLoadKind};
 use crate::transform::LocalFrame;
 
-/// 実材軸の区間 [mm] と、区間内の N・Qy・Qz [N] の2次係数（区間座標 0〜1 の昇べき順）。
+/// 実材軸の区間 \[mm\] と、区間内の N・Qy・Qz \[N\] の2次係数（区間座標 0〜1 の昇べき順）。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameForceInterval {
     pub range_mm: [f64; 2],
@@ -17,7 +17,7 @@ pub struct FrameForceProfile {
     pub intervals: Vec<FrameForceInterval>,
 }
 
-/// 各断面力の最小・最大と、それを生じる実材軸i端からの距離 [mm]。
+/// 各断面力の最小・最大と、それを生じる実材軸i端からの距離 \[mm\]。
 pub struct FrameForceExtrema {
     pub values: [[f64; 2]; 6],
     pub positions_mm: [[f64; 2]; 6],
@@ -31,7 +31,7 @@ pub enum InnerSectionForceError {
 }
 
 impl LoadedFrameSection {
-    /// 部材荷重の境界と各成分の極値位置を含む断面力 [N, N·mm] を i 端からの距離 [mm] 順に返す。
+    /// 部材荷重の境界と各成分の極値位置を含む断面力 [N, N·mm] を i 端からの距離 \[mm\] 順に返す。
     /// 区間の内側を採り、集中荷重点では同一位置に i 端側・j 端側の順で記録する。
     pub fn section_force_samples_mm(
         &self,
@@ -67,7 +67,7 @@ impl LoadedFrameSection {
         Ok(samples)
     }
 
-    /// 実材軸i端からの指定区間 [mm] の内側に、相殺前の非零横方向部材荷重が作用するかを返す。
+    /// 実材軸i端からの指定区間 \[mm\] の内側に、相殺前の非零横方向部材荷重が作用するかを返す。
     pub fn has_transverse_member_load_on_interval(&self, interval_mm: [f64; 2]) -> bool {
         let [_, y, z] = self.interior_load_components(interval_mm);
         y || z
@@ -90,7 +90,7 @@ impl LoadedFrameSection {
         active
     }
 
-    /// 実材軸の全長で一定と確認した局所 y・z のせん断力 [N]。i 端側の切断規約を用いる。
+    /// 実材軸の全長で一定と確認した局所 y・z のせん断力 \[N\]。i 端側の切断規約を用いる。
     pub fn constant_section_shear_n(&self) -> [Option<f64>; 2] {
         if self.verify_load_projections().is_err() {
             return [None; 2];
@@ -151,7 +151,7 @@ impl LoadedFrameSection {
         Ok(())
     }
 
-    /// 実材軸i端からの距離と実材軸長 [mm] を使い、区間のN・Qy・Qz [N] と各区間始端の内側断面力 [N, N·mm] を返す。
+    /// 実材軸i端からの距離と実材軸長 \[mm\] を使い、区間のN・Qy・Qz \[N\] と各区間始端の内側断面力 [N, N·mm] を返す。
     /// 集中荷重点の左右の値はそれぞれの区間の端点に対応する。
     pub fn section_force_profile_mm(
         &self,
@@ -271,8 +271,8 @@ impl LoadedFrameSection {
         self.section_force_extrema(&profile, &starts, true, Some(&prefer_mz_position))
     }
 
-    /// 実材軸上の指定区間 [mm] の断面力を返す。境界は内側のみ、内部集中荷重点は両側を含む。
-    /// 梁面の丸め幅には幾何の座標スケール [mm] を使う。確定した実材軸端には丸め幅を適用しない。
+    /// 実材軸上の指定区間 \[mm\] の断面力を返す。境界は内側のみ、内部集中荷重点は両側を含む。
+    /// 梁面の丸め幅には幾何の座標スケール \[mm\] を使う。確定した実材軸端には丸め幅を適用しない。
     pub fn inner_section_force_profile_and_ranges_mm(
         &self,
         positions_mm: [f64; 2],

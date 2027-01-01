@@ -62,7 +62,7 @@ pub enum SectionShape {
     },
     /// RC 円形柱（実配筋）。
     RcColumnCircle { d: f64, rebar: RcCircleColumnRebar },
-    /// RC壁。壁厚 [mm] と縦・横の配筋。
+    /// RC壁。壁厚 \[mm\] と縦・横の配筋。
     RcWall { thickness: f64, bars: WallBars },
     /// RC スラブ（床）。
     ///

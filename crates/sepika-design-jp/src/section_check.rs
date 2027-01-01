@@ -19,7 +19,7 @@ impl CutSide {
     }
 }
 
-/// 指定断面の存在応力。成分は N, Qy, Qz [N], Mx, My, Mz [N·mm] の順。
+/// 指定断面の存在応力。成分は N, Qy, Qz \[N\], Mx, My, Mz [N·mm] の順。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SectionCheck {
     pub forces: [Option<f64>; 6],

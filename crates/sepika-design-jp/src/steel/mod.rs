@@ -199,7 +199,7 @@ fn strong_axis_tension_edge_ratio(sigma_t_mpa: f64, sigma_b_mpa: f64, ft_mpa: f6
 pub(crate) const INVALID_NODE_SPAN_FOR_LATERAL_BUCKLING: &str =
     "横座屈長さの既定値には有限な正の節点間距離が必要です";
 
-/// 一般H形鋼柱の横座屈長さ [mm]。支点確認が未入力の場合は節点間距離を用いる。
+/// 一般H形鋼柱の横座屈長さ \[mm\]。支点確認が未入力の場合は節点間距離を用いる。
 pub fn column_lateral_buckling_length(
     model: &sepika_core::model::Model,
     elem: &sepika_core::model::ElementData,
@@ -521,7 +521,7 @@ pub(crate) fn buckling_lengths_with_defaults(
     }
 }
 
-/// S部材の座屈長さ（強軸、弱軸）[mm]。柱の未指定軸は接続架構から算定し、算定不能なら0。
+/// S部材の座屈長さ（強軸、弱軸）\[mm\]。柱の未指定軸は接続架構から算定し、算定不能なら0。
 pub fn frame_buckling_lengths(
     model: &sepika_core::model::Model,
     elem: &sepika_core::model::ElementData,
@@ -549,7 +549,7 @@ pub fn frame_buckling_lengths(
     buckling_lengths_with_defaults(kind, frame_node_span_mm(model, elem), strong_mm, weak_mm)
 }
 
-/// 部材両端の節点座標間の距離 [mm]。両端の参照を解決できない場合は0。
+/// 部材両端の節点座標間の距離 \[mm\]。両端の参照を解決できない場合は0。
 pub fn frame_node_span_mm(
     model: &sepika_core::model::Model,
     elem: &sepika_core::model::ElementData,

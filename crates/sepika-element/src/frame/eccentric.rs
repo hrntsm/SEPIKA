@@ -10,7 +10,7 @@ fn offsets(data: &ElementData, model: &Model) -> Option<[[f64; 3]; 2]> {
         .map(|ends| resolved_offsets(data, model, ends))
 }
 
-/// 解決済みの実材軸端から節点に対する偏心 [mm] を i, j 順で返す。両節点が存在すること。
+/// 解決済みの実材軸端から節点に対する偏心 \[mm\] を i, j 順で返す。両節点が存在すること。
 pub fn resolved_offsets(data: &ElementData, model: &Model, ends: [[f64; 3]; 2]) -> [[f64; 3]; 2] {
     std::array::from_fn(|side| {
         sepika_core::geom::vec3::sub(
@@ -63,14 +63,14 @@ fn apply_offset_displacement(result: &mut [f64], u: &[f64], offsets: [[f64; 3]; 
     }
 }
 
-/// 節点変位 [mm, rad] から剛体偏心先の材端変位を i, j の順に求める。偏心は全体座標 [mm]。
+/// 節点変位 [mm, rad] から剛体偏心先の材端変位を i, j の順に求める。偏心は全体座標 \[mm\]。
 pub fn end_displacements(u: [[f64; 6]; 2], offsets: [[f64; 3]; 2]) -> [[f64; 6]; 2] {
     let mut result = u;
     apply_offset_displacement(result.as_flattened_mut(), u.as_flattened(), offsets);
     result
 }
 
-/// 節点に移した力・モーメント [N, N·mm] を、剛体偏心先の材端に戻す。偏心は全体座標 [mm]。
+/// 節点に移した力・モーメント [N, N·mm] を、剛体偏心先の材端に戻す。偏心は全体座標 \[mm\]。
 pub fn end_forces(force: &[f64; 12], offsets: [[f64; 3]; 2]) -> [f64; 12] {
     force_to_node(force, offsets.map(|r| r.map(|v| -v)))
 }

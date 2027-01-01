@@ -92,7 +92,7 @@ fn validate_uniform_span(model: &Model, e: &ElementData) -> Result<(), String> {
     Ok(())
 }
 
-/// 柱間大梁の実材軸長 [mm]、必要箇所数、弱軸細長比を返す。
+/// 柱間大梁の実材軸長 \[mm\]、必要箇所数、弱軸細長比を返す。
 pub fn uniform_requirement(model: &Model, e: &ElementData) -> Result<(f64, u32, f64), String> {
     validate_uniform_span(model, e)?;
     let elem_id = e.id;
@@ -119,7 +119,7 @@ fn class_coefficient(name: &str) -> Result<f64, String> {
     }
 }
 
-/// 400・490級H形鋼大梁の全長 [mm] から必要均等補剛数と弱軸細長比を返す。
+/// 400・490級H形鋼大梁の全長 \[mm\] から必要均等補剛数と弱軸細長比を返す。
 pub fn required_uniform_braces(
     length: f64,
     sec: &Section,
@@ -203,7 +203,7 @@ impl UniformBracing {
     }
 }
 
-/// 実材軸端を含む取付位置 [mm] を対象とする。補剛材の強度・剛性は別途確認する。
+/// 実材軸端を含む取付位置 \[mm\] を対象とする。補剛材の強度・剛性は別途確認する。
 pub fn check_uniform_bracing(
     model: &Model,
     elem: &ElementData,

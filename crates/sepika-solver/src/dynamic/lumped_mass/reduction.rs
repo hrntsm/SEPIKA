@@ -10,7 +10,7 @@ use sepika_core::model::{Layer, Model};
 use sepika_element::transform::LocalFrame;
 use sepika_math::solver::SolveError;
 
-/// 全層間変形角 [rad] と階高 [mm] に対応する全層間変位 [mm]。
+/// 全層間変形角 \[rad\] と階高 \[mm\] に対応する全層間変位 \[mm\]。
 pub fn target_drift_mm(angle_rad: f64, height_mm: f64) -> f64 {
     angle_rad * height_mm
 }
@@ -24,14 +24,14 @@ pub fn story_stiffness_n_per_mm(q_n: f64, drift_mm: f64) -> Option<f64> {
     stiffness.is_finite().then_some(stiffness)
 }
 
-/// 代表節点の層間変位 [mm] を下層から返す。
+/// 代表節点の層間変位 \[mm\] を下層から返す。
 pub fn story_drifts(model: &Model, res: &StaticOnce, dir: SeismicDir) -> Vec<f64> {
     crate::nonlinear::pushover::story_drifts_by(model, dir, |nid, axis| {
         res.disp.get(nid.index()).map(|d| d[axis])
     })
 }
 
-/// 剛床の代表節点変位を平面点 `xy` [mm] へ写した層間変位 [mm]。
+/// 剛床の代表節点変位を平面点 `xy` \[mm\] へ写した層間変位 \[mm\]。
 pub fn story_drift_at(
     model: &Model,
     res: &StaticOnce,
@@ -83,7 +83,7 @@ fn static_drifts_mm(
         .collect())
 }
 
-/// 柱の最上段又は最下段の部材端軸力の鉛直成分 [N]。引張を正とする。
+/// 柱の最上段又は最下段の部材端軸力の鉛直成分 \[N\]。引張を正とする。
 pub fn column_vertical_force_n(
     model: &Model,
     res: &StaticOnce,
@@ -175,7 +175,7 @@ pub fn story_bending_rigidity_n_mm2(
     Ok(ei_n_mm2)
 }
 
-/// 曲げ変位を控除した線形せん断骨格を下層から返す。階高 [mm]、曲げ剛性 [N·mm²]、層せん断力 [N]。
+/// 曲げ変位を控除した線形せん断骨格を下層から返す。階高 \[mm\]、曲げ剛性 [N·mm²]、層せん断力 \[N\]。
 pub fn linear_bending_skeletons(
     model: &Model,
     elastic: &StaticOnce,

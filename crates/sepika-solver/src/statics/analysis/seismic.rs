@@ -35,7 +35,7 @@ pub fn is_empty_lateral_case(case: &LoadCase) -> bool {
         || missing_seismic_horizontal_load(case)
 }
 
-/// 建物高さと鋼造高さ比から求める地震力用の略算周期 [s]。
+/// 建物高さと鋼造高さ比から求める地震力用の略算周期 \[s\]。
 pub fn approximate_period_s(model: &Model) -> f64 {
     sepika_load::ai::approx_t(
         building_height_mm(model) / 1000.0,
@@ -664,7 +664,7 @@ pub fn seismic_distribution_for_model(
     Ok(seismic_distribution_and_layers(model, cfg, t)?.distribution)
 }
 
-/// 標準地震力の層別分布と算定に用いた層（下層から上層）、地盤の特性周期 [s]、振動特性係数。
+/// 標準地震力の層別分布と算定に用いた層（下層から上層）、地盤の特性周期 \[s\]、振動特性係数。
 pub struct SeismicDistribution {
     pub distribution: sepika_load::ai::AiDistribution,
     pub layers: Vec<Layer>,
@@ -672,7 +672,7 @@ pub struct SeismicDistribution {
     pub rt: f64,
 }
 
-/// 周期 T [s] に対して地震荷重生成と同じ検証を行い、採用した係数と層別分布を返す。
+/// 周期 T \[s\] に対して地震荷重生成と同じ検証を行い、採用した係数と層別分布を返す。
 pub fn seismic_distribution_and_layers(
     model: &Model,
     cfg: SeismicCfg,

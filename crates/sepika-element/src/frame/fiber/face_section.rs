@@ -16,7 +16,7 @@ impl RcBeamFaceSection {
         }
     }
 
-    /// 確定した総断面力（引張正のN [N]、局所My・Mz [N·mm]）と幅・せい [mm] から応答を確定する。
+    /// 確定した総断面力（引張正のN \[N\]、局所My・Mz [N·mm]）と幅・せい \[mm\] から応答を確定する。
     /// 釣合いまたは材料状態を確認できないステップ以降は `None`。
     pub fn advance(
         &mut self,

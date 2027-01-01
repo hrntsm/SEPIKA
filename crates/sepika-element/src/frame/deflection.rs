@@ -19,7 +19,7 @@ pub struct BeamDeflection {
 }
 
 impl BeamDeflection {
-    /// 端点座標 [mm] と全体座標系の端部変位 [mm, rad] から構成する。局所軸が定まらない場合は `None`。
+    /// 端点座標 \[mm\] と全体座標系の端部変位 [mm, rad] から構成する。局所軸が定まらない場合は `None`。
     pub fn new(
         p_i: [f64; 3],
         p_j: [f64; 3],
@@ -44,7 +44,7 @@ impl BeamDeflection {
         })
     }
 
-    /// 材軸比 ξ∈[0,1] での全体座標系の並進変位 [mm] を無倍率で返す。
+    /// 材軸比 ξ∈\[0,1\] での全体座標系の並進変位 \[mm\] を無倍率で返す。
     pub fn disp_at(&self, xi: f64) -> [f64; 3] {
         let l = self.l;
         let n1 = 1.0 - 3.0 * xi * xi + 2.0 * xi * xi * xi;
@@ -64,7 +64,7 @@ impl BeamDeflection {
         ]
     }
 
-    /// 材軸比 ξ∈[0,1] での座標に表示倍率を掛けた変位を加えて返す [mm]。
+    /// 材軸比 ξ∈\[0,1\] での座標に表示倍率を掛けた変位を加えて返す \[mm\]。
     pub fn point_at(&self, xi: f64, scale: f64) -> [f64; 3] {
         let dg = self.disp_at(xi);
         [
@@ -74,7 +74,7 @@ impl BeamDeflection {
         ]
     }
 
-    /// 変形後の座標 [mm] を両端を含め等分して返す。分割数が 0 なら両端のみ。
+    /// 変形後の座標 \[mm\] を両端を含め等分して返す。分割数が 0 なら両端のみ。
     pub fn polyline(&self, scale: f64, segments: usize) -> Vec<[f64; 3]> {
         let seg = segments.max(1);
         (0..=seg)

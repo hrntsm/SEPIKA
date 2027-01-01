@@ -147,7 +147,7 @@ pub struct BeamExtremes {
 }
 
 /// 指定した支持条件で、小梁の指定断面の曲げ・せん断力と最大たわみを返す。
-/// E [N/mm²]・Iy [mm⁴]・EI は正の有限値が必要。
+/// E [N/mm²]・Iy \[mm⁴\]・EI は正の有限値が必要。
 pub fn joist_extremes(
     loads: &[MemberLoadKind],
     span: f64,
@@ -187,7 +187,7 @@ pub fn joist_extremes(
 }
 
 /// 両端支持の小梁の指定断面の曲げ・せん断力と最大たわみを返す。
-/// E [N/mm²]・Iy [mm⁴]・EI は正の有限値が必要。
+/// E [N/mm²]・Iy \[mm⁴\]・EI は正の有限値が必要。
 pub fn simple_beam_extremes(
     loads: &[MemberLoadKind],
     span: f64,
@@ -198,7 +198,7 @@ pub fn simple_beam_extremes(
 }
 
 /// 始端固定・終端自由の小梁の指定断面の曲げ・せん断力と最大たわみを返す。
-/// E [N/mm²]・Iy [mm⁴]・EI は正の有限値が必要。
+/// E [N/mm²]・Iy \[mm⁴\]・EI は正の有限値が必要。
 pub fn cantilever_extremes(
     loads: &[MemberLoadKind],
     span: f64,

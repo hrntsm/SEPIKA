@@ -278,7 +278,7 @@ pub struct Model {
     pub edge_slabs: Vec<EdgeSlab>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beam_layouts: Vec<BeamLayout>,
-    /// RC柱・大梁の主筋打切り長さの明示指定 [mm]。
+    /// RC柱・大梁の主筋打切り長さの明示指定 \[mm\]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_member_cutoffs: Vec<RcMemberCutoff>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -149,12 +149,12 @@ impl SteelYieldSurface {
         Ok((interaction, capacities))
     }
 
-    /// 純軸降伏力 [N]、強軸、弱軸の純曲げ全塑性モーメント [N·mm] の順に返す。
+    /// 純軸降伏力 \[N\]、強軸、弱軸の純曲げ全塑性モーメント [N·mm] の順に返す。
     pub fn capacities(&self) -> [f64; 3] {
         self.capacities
     }
 
-    /// 有限の軸力 [N] に対する一軸全塑性モーメント [N·mm] を強軸、弱軸の順に返す。
+    /// 有限の軸力 \[N\] に対する一軸全塑性モーメント [N·mm] を強軸、弱軸の順に返す。
     /// 軸力の絶対値が純軸降伏力以上なら両軸ともゼロ。
     pub fn moment_limits(&self, axial_force_n: f64) -> [f64; 2] {
         let n = (axial_force_n / self.capacities[0]).abs();
@@ -171,7 +171,7 @@ impl SteelYieldSurface {
         std::array::from_fn(|i| ratios[i] * self.capacities[i + 1])
     }
 
-    /// 力の順序は軸力 [N]、強軸曲げ、弱軸曲げ [N·mm]。境界では 1 を返す。
+    /// 力の順序は軸力 \[N\]、強軸曲げ、弱軸曲げ [N·mm]。境界では 1 を返す。
     /// 曲げ低減率は強軸、弱軸の順に 0 以上 1 以下。範囲外の入力は無限大を返す。
     pub fn utilization(&self, force: [f64; 3], bending_factors: [f64; 2]) -> f64 {
         if force.iter().any(|value| !value.is_finite())

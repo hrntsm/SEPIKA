@@ -93,7 +93,7 @@ fn panel_yield_stress_mpa(
     }
 }
 
-/// 柱の強軸・弱軸に対応する抵抗板の実板厚 [mm]。円形鋼管では両方向とも管厚。
+/// 柱の強軸・弱軸に対応する抵抗板の実板厚 \[mm\]。円形鋼管では両方向とも管厚。
 pub fn panel_plate_thicknesses_mm(section: &Section) -> Result<[f64; 2], String> {
     match section.shape.as_ref() {
         Some(
@@ -208,7 +208,7 @@ pub fn uniform_vertical_panel_strength_mpa(
 }
 
 /// 上下柱それぞれの実材軸と梁フランジ中心面との交点を下・上の順に返す。
-/// 距離 [mm] は i 端起点。偏心や実材軸区間外の交点はエラー。
+/// 距離 \[mm\] は i 端起点。偏心や実材軸区間外の交点はエラー。
 pub fn steel_panel_column_sections<'a>(
     model: &Model,
     node: NodeId,
@@ -459,7 +459,7 @@ pub fn panel_beam_half_extent(model: &Model, node: NodeId) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// 梁の材軸方向ごとに単位ベクトルと柱接合面までの距離 [mm] を返す。
+/// 梁の材軸方向ごとに単位ベクトルと柱接合面までの距離 \[mm\] を返す。
 /// 逆向きの平行材は同一方向とし、柱または接合面が決まらなければエラー。
 pub fn panel_face_distances_at(
     model: &Model,
@@ -873,7 +873,7 @@ impl PanelGeometry {
     }
 
     /// 丸みを持つ正方形等厚鋼管の45度一方向における全塑性耐力 [N·mm] と軸力比勾配。
-    /// 表C5.1の実験範囲内に限る。角半径は外側 [mm]、板厚は実板厚 [mm]。
+    /// 表C5.1の実験範囲内に限る。角半径は外側 \[mm\]、板厚は実板厚 \[mm\]。
     pub fn steel_diagonal_plastic_moment(
         &self,
         db_mm: f64,

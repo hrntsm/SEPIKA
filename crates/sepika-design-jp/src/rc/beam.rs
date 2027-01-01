@@ -163,7 +163,7 @@ pub struct BeamQd1Geometry {
 }
 
 impl BeamQd1Geometry {
-    /// QD1に使用する内法長さ [mm]。強軸曲げ伝達や直接支持端の局所Qy反力を確認できない場合は理由を返す。
+    /// QD1に使用する内法長さ \[mm\]。強軸曲げ伝達や直接支持端の局所Qy反力を確認できない場合は理由を返す。
     pub fn demand_clear_span_mm(&self) -> Result<f64, String> {
         let ends = match self.missing_direct_qy_support {
             [false, false] => return Ok(self.clear_span_mm),
@@ -215,7 +215,7 @@ pub fn beam_qd1_geometry(
     })
 }
 
-/// 単一のRC矩形梁でQD1需要に使用する内法長さ [mm] を返す。曲げ伝達・内法・直接支持端の並進支持に不備があれば理由を返す。
+/// 単一のRC矩形梁でQD1需要に使用する内法長さ \[mm\] を返す。曲げ伝達・内法・直接支持端の並進支持に不備があれば理由を返す。
 pub fn beam_qd1_clear_span(
     model: &Model,
     adjacency: &NodeAdjacency,

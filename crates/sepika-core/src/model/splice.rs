@@ -19,7 +19,7 @@ pub enum SpliceOrigin {
     FaceJ,
 }
 
-/// 端部・柱フェースは材内向き、中央は j 端向きが正 [mm]。
+/// 端部・柱フェースは材内向き、中央は j 端向きが正 \[mm\]。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SplicePosition {
@@ -102,7 +102,7 @@ impl Model {
         Ok(())
     }
 
-    /// 指定順の i 端からの距離 [mm]。未解決の実柱面・材外・重複は部材ごとに返す。
+    /// 指定順の i 端からの距離 \[mm\]。未解決の実柱面・材外・重複は部材ごとに返す。
     pub fn splice_distances_mm(
         &self,
         rows: &[MemberSplices],

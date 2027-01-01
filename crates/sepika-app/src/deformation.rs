@@ -4,7 +4,7 @@ use sepika_core::geom::vec3;
 use sepika_core::model::{ElementData, Model, SecondaryMember};
 use sepika_element::frame::{deflection::BeamDeflection, eccentric::end_displacements};
 
-/// 節点変位 [mm, rad] の並進成分の最大絶対値 [mm]。空なら 0。
+/// 節点変位 [mm, rad] の並進成分の最大絶対値 \[mm\]。空なら 0。
 pub fn max_translation_mm(disp: &[[f64; 6]]) -> f64 {
     disp.iter()
         .flat_map(|d| &d[..3])
@@ -20,7 +20,7 @@ fn physical_end_displacements(elem: &ElementData, disp: &[[f64; 6]]) -> Option<[
     Some(end_displacements(nodal, elem.end_offsets_mm))
 }
 
-/// 変形前の実材軸両端 [mm] と節点変位 [mm, rad] から表示用の梁たわみ曲線を作る。
+/// 変形前の実材軸両端 \[mm\] と節点変位 [mm, rad] から表示用の梁たわみ曲線を作る。
 /// 節点変位の欠落や局所軸の不成立で `None`。
 pub fn beam_display_curve(
     elem: &ElementData,
@@ -31,7 +31,7 @@ pub fn beam_display_curve(
     BeamDeflection::new(p_i, p_j, d_i, d_j, elem.local_axis.ref_vector)
 }
 
-/// 実材軸の両端座標 [mm]。変位があれば指定倍率を掛けて加える。
+/// 実材軸の両端座標 \[mm\]。変位があれば指定倍率を掛けて加える。
 pub fn primary_display_ends(
     model: &Model,
     elem: &ElementData,
@@ -329,7 +329,7 @@ pub fn model_bbox(model: &Model) -> ([f64; 3], [f64; 3]) {
     (min, max)
 }
 
-/// モデルのバウンディングボックス対角線長 [mm]。空なら 1。
+/// モデルのバウンディングボックス対角線長 \[mm\]。空なら 1。
 pub fn model_bbox_size(model: &Model) -> f64 {
     if model.nodes.is_empty() {
         return 1.0;

@@ -29,16 +29,16 @@ pub enum EditFrameMembers {
         marks: [String; 2],
         keep_existing: bool,
     },
-    /// 格子上の独立した柱・大梁を一括配置する。座標は全体座標系 [mm]。
+    /// 格子上の独立した柱・大梁を一括配置する。座標は全体座標系 \[mm\]。
     Place {
         corners_mm: [Point; 2],
         direction: PlacementDirection,
         section: Option<sepika_core::ids::SectionId>,
     },
     Layout(crate::LayoutEdit),
-    /// 指定した節点の移動先 [mm]。取付節点は元材の変更に追従する場合だけ指定できる。
+    /// 指定した節点の移動先 \[mm\]。取付節点は元材の変更に追従する場合だけ指定できる。
     Move(BTreeMap<NodeId, Point>),
-    /// 同じ選択範囲から各変位 [mm] へ平行移動して複写する。
+    /// 同じ選択範囲から各変位 \[mm\] へ平行移動して複写する。
     Copy {
         members: BTreeSet<ElemId>,
         offsets_mm: Vec<Point>,

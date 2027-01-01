@@ -7,12 +7,12 @@ use crate::frame::prismatic::bending_shear_factor;
 use smallvec::SmallVec;
 
 impl BeamElement {
-    /// 局所 Iz, Iy [mm⁴]、Asy, Asz, A [mm²]、J [mm⁴] の順。
+    /// 局所 Iz, Iy \[mm⁴\]、Asy, Asz, A \[mm²\]、J \[mm⁴\] の順。
     pub fn section_properties(&self) -> [f64; 6] {
         [self.iz, self.iy, self.as_y, self.as_z, self.a, self.j]
     }
 
-    /// 可撓部に用いる EIz, EIy [N·mm²]、GAy, GAz, EA [N]、GJ [N·mm²] の順。
+    /// 可撓部に用いる EIz, EIy [N·mm²]、GAy, GAz, EA \[N\]、GJ [N·mm²] の順。
     pub fn rigidities(&self) -> [f64; 6] {
         [
             self.e * self.iz,
@@ -239,7 +239,7 @@ impl BeamElement {
         self.condense_end_springs(&k_raw)
     }
 
-    /// 局所 y, z 変位ごとの剛体アーム長 [mm]。各組は i, j 端順。
+    /// 局所 y, z 変位ごとの剛体アーム長 \[mm\]。各組は i, j 端順。
     pub fn bending_arms_mm(&self) -> [[f64; 2]; 2] {
         crate::frame::rigid_arm::resolved_arms_mm(&self.rigid, self.length)
     }
@@ -248,7 +248,7 @@ impl BeamElement {
         crate::frame::rigid_arm::transform_by_axis(k, self.bending_arms_mm())
     }
 
-    /// 局所 y, z 変位ごとの可撓長 [mm]。
+    /// 局所 y, z 変位ごとの可撓長 \[mm\]。
     pub fn flex_lengths_mm(&self) -> [f64; 2] {
         crate::frame::rigid_arm::flexible_lengths_mm(&self.rigid, self.length)
     }

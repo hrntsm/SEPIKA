@@ -71,7 +71,7 @@ pub fn simple_reactions(load: &MemberLoadKind, l: f64) -> Result<(f64, f64), &'s
     }
 }
 
-/// 単純梁の位置 x [mm] の曲げ [N·mm]。荷重位置・評価位置は支間内。
+/// 単純梁の位置 x \[mm\] の曲げ [N·mm]。荷重位置・評価位置は支間内。
 /// 梁応答を構成できない荷重・支間では NaN を返す。
 pub fn simple_beam_moment_at(loads: &[MemberLoadKind], l: f64, x: f64) -> f64 {
     super::response::beam_response(loads, l, 1.0, sepika_core::model::BeamSupport::Pinned)

@@ -30,7 +30,7 @@ pub use stiffness::{PreparedAxial, StiffnessSteps};
 pub struct SegmentResponse {
     pub segment: FrameSegment,
     pub element: ElemId,
-    /// 元材 i 端からの距離 [mm] と局所断面力 [N, N·mm]。境界は隣接区間と別に保持。
+    /// 元材 i 端からの距離 \[mm\] と局所断面力 [N, N·mm]。境界は隣接区間と別に保持。
     pub forces: Vec<(f64, [f64; 6])>,
     /// 区間内の材軸比と断面力 [N, N·mm]。集中荷重の前後は同じ材軸比になる。
     pub samples: Vec<(f64, [f64; 6])>,
@@ -38,7 +38,7 @@ pub struct SegmentResponse {
 }
 
 impl SegmentResponse {
-    /// 描画点の元材 i 端からの距離 [mm] と局所断面力 [N, N·mm]。分割点は両区間で同じ距離を使う。
+    /// 描画点の元材 i 端からの距離 \[mm\] と局所断面力 [N, N·mm]。分割点は両区間で同じ距離を使う。
     pub fn samples_mm(&self) -> impl Iterator<Item = (f64, [f64; 6])> + '_ {
         let [lo, hi] = self.segment.range_mm;
         self.samples
@@ -73,7 +73,7 @@ pub struct SegmentAnalysis {
 }
 
 impl SegmentAnalysis {
-    /// 元材 i 端からの距離 [mm] で N・Qy・Qz・Mx・My・Mz を返す。材外・未記録はエラー。
+    /// 元材 i 端からの距離 \[mm\] で N・Qy・Qz・Mx・My・Mz を返す。材外・未記録はエラー。
     pub fn member_cut_mm(&self, member: ElemId, x_mm: f64) -> Result<MemberCut, String> {
         let rows = self
             .members
@@ -137,7 +137,7 @@ pub struct PreparedBeam {
     pub shear_n_mm2: f64,
     /// 個別倍率を適用した断面性能。順序は StiffnessSteps と共通。
     pub effective: [f64; 6],
-    /// EIz, EIy [N·mm²]、GAy, GAz, EA [N]、GJ [N·mm²]。長期軸力無効化の適用前。
+    /// EIz, EIy [N·mm²]、GAy, GAz, EA \[N\]、GJ [N·mm²]。長期軸力無効化の適用前。
     pub rigidities: [f64; 6],
     /// 建物共通の剛域考慮を適用する前の算定値と出所。
     pub zone: sepika_core::model::RigidZone,

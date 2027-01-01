@@ -76,7 +76,7 @@ impl Model {
         }
     }
 
-    /// 端部上・端部下は柱内法面から、中央下は内法中央からの実長 [mm]。各組は i 側・j 側の順。
+    /// 端部上・端部下は柱内法面から、中央下は内法中央からの実長 \[mm\]。各組は i 側・j 側の順。
     pub fn rc_girder_cutoff_lengths(&self, id: ElemId) -> [[Option<f64>; 2]; 3] {
         match self.rc_member_cutoff(id) {
             Some(RcCutoffLengths::Girder(values)) => values,
@@ -88,7 +88,7 @@ impl Model {
         self.set_rc_member_cutoff(id, Some(RcCutoffLengths::Girder(lengths_mm)));
     }
 
-    /// 各端で柱中央に最も近い大梁面から中央向きに測った追加筋の実長 [mm]。i 端・j 端の順。
+    /// 各端で柱中央に最も近い大梁面から中央向きに測った追加筋の実長 \[mm\]。i 端・j 端の順。
     pub fn rc_column_cutoff_lengths(&self, id: ElemId) -> [Option<f64>; 2] {
         match self.rc_member_cutoff(id) {
             Some(RcCutoffLengths::Column(values)) => values,

@@ -36,7 +36,7 @@ pub enum TransferTarget {
     Member(SupportMemberId, f64),
 }
 
-/// 二次部材端から受け側への荷重 [N、下向き正]。位置は受け側の始端から [mm]。
+/// 二次部材端から受け側への荷重 [N、下向き正]。位置は受け側の始端から \[mm\]。
 #[derive(Debug)]
 pub struct TransferEnd {
     pub sender: SecondaryMemberId,

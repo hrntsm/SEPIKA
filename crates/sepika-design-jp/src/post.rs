@@ -42,7 +42,7 @@ pub struct PostDisplacement {
 }
 
 impl PostDisplacement {
-    /// スパン [mm] に対する合成最大変位の比。非有限値は返さない。
+    /// スパン \[mm\] に対する合成最大変位の比。非有限値は返さない。
     pub fn relative(&self, span_mm: f64) -> Option<f64> {
         let ratio = crate::floor::deflection_span_ratio(self.resultant_mm?, span_mm);
         ratio.is_finite().then_some(ratio)

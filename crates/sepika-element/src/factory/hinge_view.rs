@@ -196,7 +196,7 @@ pub fn build_hinge_view(
     )
 }
 
-/// i 端 (0) または j 端 (1) の骨格・曲面。軸力 [N] と曲面分割数 [経線, 周方向] を指定する。
+/// i 端 (0) または j 端 (1) の骨格・曲面。軸力 \[N\] と曲面分割数 [経線, 周方向] を指定する。
 pub fn build_hinge_view_at_end(
     data: &ElementData,
     model: &Model,

@@ -4,7 +4,7 @@ use sepika_core::geom::vec3::dist as member_len3;
 use sepika_element::frame::beam::MemberForces;
 use sepika_element::transform::LocalFrame;
 
-/// 記録節点と未変形時の材軸両端の座標 [mm]。
+/// 記録節点と未変形時の材軸両端の座標 \[mm\]。
 pub struct MemberAxisEndpoints {
     elem_idx: usize,
     pub p_i: [f64; 3],
@@ -73,7 +73,7 @@ impl MemberAxisEndpoints {
         member_len3(self.p_i, self.p_j) < 1e-9
     }
 
-    /// 引張正の変位 [mm] と軸力 [N]。零長では全体座標系の X/Y/Z (0/1/2) を指定する。
+    /// 引張正の変位 \[mm\] と軸力 \[N\]。零長では全体座標系の X/Y/Z (0/1/2) を指定する。
     /// 内力または変位の記録が欠けるときは返さない。
     pub fn axial_point(&self, rec: &ThRecording, component: usize, f: usize) -> Option<[f64; 2]> {
         let mf = rec.member_forces.get(f)?.get(self.elem_idx)?.as_ref()?;

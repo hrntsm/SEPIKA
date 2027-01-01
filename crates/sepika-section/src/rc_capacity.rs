@@ -1,13 +1,13 @@
 //! RC 矩形断面の簡易終局耐力算定（部材ランク判定・プッシュオーバーせん断降伏判定用）。
 
-/// 圧縮縁が強度時、最遠の引張主筋が降伏時の平面保持断面。距離 [mm] は圧縮縁から。
+/// 圧縮縁が強度時、最遠の引張主筋が降伏時の平面保持断面。距離 \[mm\] は圧縮縁から。
 pub struct BalancedSection {
     envelope: sepika_material::newrc::NewRcEnvelope,
     gradient: f64,
 }
 
 impl BalancedSection {
-    /// コンクリート強度・初期剛性 [N/mm²]、有効せい [mm] と引張降伏ひずみ（正値）。
+    /// コンクリート強度・初期剛性 [N/mm²]、有効せい \[mm\] と引張降伏ひずみ（正値）。
     pub fn new(fc_mpa: f64, ec_mpa: f64, depth_mm: f64, yield_strain: f64) -> Option<Self> {
         if [fc_mpa, ec_mpa, depth_mm, yield_strain]
             .iter()
@@ -29,7 +29,7 @@ impl BalancedSection {
         (young_mpa * strain).clamp(-fy_mpa, fy_mpa) - self.envelope.compression(strain).0
     }
 
-    /// 等厚区間の軸力 [N]。縦筋は鉄筋比、ヤング係数・降伏強度 [N/mm²] の順。
+    /// 等厚区間の軸力 \[N\]。縦筋は鉄筋比、ヤング係数・降伏強度 [N/mm²] の順。
     pub fn strip_n(
         &self,
         start_mm: f64,
@@ -364,7 +364,7 @@ impl ArakawaDemand {
         })
     }
 
-    /// せん断力 [N] に対する耐力 [N] と、耐力を掛けた検定比の絶対せん断力による微分値を返す。
+    /// せん断力 \[N\] に対する耐力 \[N\] と、耐力を掛けた検定比の絶対せん断力による微分値を返す。
     pub fn resistance(&self, shear_n: f64) -> (f64, f64) {
         let span_ratio = if self.moment_over_depth_n == 0.0 {
             0.0
@@ -384,7 +384,7 @@ impl ArakawaDemand {
         (strength_n, ratio_gradient)
     }
 
-    /// 作用せん断力と耐力が一致する正の値 [N]。算定不能時は None。
+    /// 作用せん断力と耐力が一致する正の値 \[N\]。算定不能時は None。
     pub fn limit_n(&self) -> Option<f64> {
         let Self {
             concrete_n: concrete,
@@ -514,7 +514,7 @@ pub fn rc_crack_moment(fc: f64, ze: f64) -> f64 {
     RC_CRACK_COEF * fc.sqrt() * ze
 }
 
-/// 引張鉄筋の降伏力 [N] と有効せい [mm] から梁の降伏曲げモーメント [N·mm] を返します。
+/// 引張鉄筋の降伏力 \[N\] と有効せい \[mm\] から梁の降伏曲げモーメント [N·mm] を返します。
 pub fn rc_beam_yield_moment_nmm(tension_n: f64, effective_depth_mm: f64) -> f64 {
     0.9 * tension_n * effective_depth_mm
 }

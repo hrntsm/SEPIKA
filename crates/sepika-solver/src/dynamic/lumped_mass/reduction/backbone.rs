@@ -122,7 +122,7 @@ impl<'a> IdentificationSource<'a> {
         (self.last, self.fraction)
     }
 
-    /// 指定方向の層別骨格を下層から返す。曲げせん断型では曲げ剛性 [N·mm²] と階高 [mm] を指定する。
+    /// 指定方向の層別骨格を下層から返す。曲げせん断型では曲げ剛性 [N·mm²] と階高 \[mm\] を指定する。
     pub fn identify(
         &self,
         elastic: &StaticOnce,

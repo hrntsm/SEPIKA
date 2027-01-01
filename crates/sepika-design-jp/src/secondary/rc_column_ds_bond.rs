@@ -7,7 +7,7 @@ use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_core::section_shape::RcRectColumnRebar;
 use sepika_core::units::ConcreteClass;
 
-/// 同じDs評価点・曲げ方向で付着割裂を照査する矩形RC柱。寸法は [mm]、Fcは [N/mm²]。
+/// 同じDs評価点・曲げ方向で付着割裂を照査する矩形RC柱。寸法は \[mm\]、Fcは [N/mm²]。
 #[derive(Clone, Copy, Debug)]
 pub struct RcColumnDsBondSection<'a> {
     pub clear_span_mm: f64,

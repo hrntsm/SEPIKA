@@ -33,7 +33,7 @@ impl App {
         }
     }
 
-    /// 採用した非線形解析の壁の初期 Qu [N]。線形静解析は None を指定する。
+    /// 採用した非線形解析の壁の初期 Qu \[N\]。線形静解析は None を指定する。
     pub fn adopted_wall_capacity_for(
         &self,
         elem: &sepika_core::model::ElementData,

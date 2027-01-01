@@ -483,7 +483,7 @@ impl App {
             .collect()
     }
 
-    /// 計算時の節点座標と指定された全体座標方向の静的変位 [mm]。対象や成分が不明な場合はエラー。
+    /// 計算時の節点座標と指定された全体座標方向の静的変位 \[mm\]。対象や成分が不明な場合はエラー。
     pub fn static_displacement_evidence(
         &self,
         reference: &ResultReference,

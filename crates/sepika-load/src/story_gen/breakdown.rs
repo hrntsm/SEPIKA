@@ -35,7 +35,7 @@ pub struct WeightPair {
 }
 
 impl WeightPair {
-    /// 要素質量を控除する前の物理質量 [t]。
+    /// 要素質量を控除する前の物理質量 \[t\]。
     pub fn mass_t(self) -> f64 {
         sepika_core::units::to_internal::weight_n_to_mass(self.physical_n)
     }

@@ -258,7 +258,7 @@ pub enum ZoneSource {
 /// [`Self::rigid_length_j`] で取る。剛域長とパネルオフセットの大きい方になる。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigidZone {
-    /// 局所 z 方向変位の剛域長 [mm]（i, j）。未指定なら局所 y 方向と共通。
+    /// 局所 z 方向変位の剛域長 \[mm\]（i, j）。未指定なら局所 y 方向と共通。
     pub local_z_mm: Option<[f64; 2]>,
     /// 局所 z 変位の出所。省略時は y と共通。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,7 +325,7 @@ impl RigidZone {
         self.local_z_mm.unwrap_or([self.length_i, self.length_j])
     }
 
-    /// 局所 y, z 方向変位の順に、仕口偏心を含めた両端のアーム長 [mm] を返す。
+    /// 局所 y, z 方向変位の順に、仕口偏心を含めた両端のアーム長 \[mm\] を返す。
     pub fn bending_arms_mm(&self) -> [[f64; 2]; 2] {
         let y = [self.rigid_length_i(), self.rigid_length_j()];
         let z = self.local_z_mm.map_or(y, |[i, j]| {
@@ -380,7 +380,7 @@ impl RigidZone {
         self.face_j.unwrap_or(0.0)
     }
 
-    /// 材軸長 [mm] から、材端フェースの (全長比 ξ, i端からの距離 [mm]) を i/j 順で返す。
+    /// 材軸長 \[mm\] から、材端フェースの (全長比 ξ, i端からの距離 \[mm\]) を i/j 順で返す。
     /// 未算定、材軸外、または全長比で実材端と区別できない内部フェースは `None`。
     pub fn face_stations(&self, length_mm: f64) -> [Option<(f64, f64)>; 2] {
         if !length_mm.is_finite() || length_mm <= 0.0 {

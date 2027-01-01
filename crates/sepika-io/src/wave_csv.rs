@@ -2,7 +2,7 @@
 
 use sepika_core::units::to_internal::acceleration_gal;
 
-/// 最後の列の加速度 [gal] を [mm/s²] で返す。数値を読める行が 2 行未満ならエラー。
+/// 最後の列の加速度 \[gal\] を [mm/s²] で返す。数値を読める行が 2 行未満ならエラー。
 pub fn parse_single(content: &str) -> Result<Vec<f64>, String> {
     let accel_mm_s2: Vec<f64> = content
         .lines()
@@ -21,7 +21,7 @@ pub fn parse_single(content: &str) -> Result<Vec<f64>, String> {
     Ok(accel_mm_s2)
 }
 
-/// 先頭 2 列の加速度 [gal] を X・Y 順に [mm/s²] で返す。
+/// 先頭 2 列の加速度 \[gal\] を X・Y 順に [mm/s²] で返す。
 /// 非空行の列不足、または両列が数値の行が 2 行未満ならエラー。
 pub fn parse_xy(content: &str) -> Result<[Vec<f64>; 2], String> {
     let mut x_mm_s2 = Vec::new();

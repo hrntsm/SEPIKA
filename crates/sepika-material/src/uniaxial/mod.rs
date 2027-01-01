@@ -48,7 +48,7 @@ pub trait UniaxialMaterial: Send + Sync + Debug {
     /// 降伏値を外部から更新するフック（既定は何もしない）。
     fn set_yield(&mut self, _fy: f64) {}
 
-    /// 現在の試行状態の符号付き塑性ひずみ。回転ばねとして使う場合は塑性回転 [rad]。
+    /// 現在の試行状態の符号付き塑性ひずみ。回転ばねとして使う場合は塑性回転 \[rad\]。
     fn plastic_strain(&self) -> Option<f64> {
         None
     }

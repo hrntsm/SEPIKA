@@ -80,7 +80,7 @@ fn sample_xis(loads: &[MemberLoad], l: f64) -> Vec<f64> {
 
 pub use sepika_element::frame::moment_curve::DiagramPlane;
 
-/// 大梁の実材軸両端 [mm] と局所軸ごとの節点変位ゼロの応答。
+/// 大梁の実材軸両端 \[mm\] と局所軸ごとの節点変位ゼロの応答。
 pub struct CmqTrace {
     pub elem: ElemId,
     pub ends: [[f64; 3]; 2],
@@ -90,11 +90,11 @@ pub struct CmqTrace {
     pub c: (f64, f64),
     /// 全長比 ξ と曲げモーメント [N·mm]。
     pub moments: Vec<(f64, f64)>,
-    /// 全長比 ξ とせん断力 [N]。
+    /// 全長比 ξ とせん断力 \[N\]。
     pub shears: Vec<(f64, f64)>,
     /// 標本点での曲げモーメントの最大絶対値 [N·mm]。
     pub max_m: f64,
-    /// 標本点でのせん断力の最大絶対値 [N]。
+    /// 標本点でのせん断力の最大絶対値 \[N\]。
     pub max_q: f64,
 }
 

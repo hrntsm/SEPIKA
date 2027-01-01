@@ -7,7 +7,7 @@ use sepika_core::wall_region_rebuild::rebuild_wall_regions;
 #[derive(Debug)]
 pub struct WallPreview {
     pub diagram: Option<WallDiagram>,
-    /// 層指標で認識した開口間の方立壁幅 [mm]。
+    /// 層指標で認識した開口間の方立壁幅 \[mm\]。
     pub pier_widths_mm: Vec<f64>,
     pub intended: Option<bool>,
     pub seismic: Option<bool>,

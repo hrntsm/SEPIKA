@@ -56,7 +56,7 @@ pub enum SectionField {
 }
 
 impl SectionField {
-    /// 方向別に編集できる鋼断面の初期剛性用 As [mm²] と算定元。AsY は局所 Qz、AsZ は局所 Qy。
+    /// 方向別に編集できる鋼断面の初期剛性用 As \[mm²\] と算定元。AsY は局所 Qz、AsZ は局所 Qy。
     pub fn steel_shear_area_mm2(self, section: &Section) -> Option<(f64, PropertyBasis)> {
         if !section.shape.as_ref()?.supports_steel_shear_area_input() {
             return None;

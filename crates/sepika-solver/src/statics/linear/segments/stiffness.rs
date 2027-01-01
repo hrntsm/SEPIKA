@@ -1,7 +1,7 @@
 use super::{BeamElement, ElementData, Model};
 use sepika_element::frame::beam::{BeamStiffnessBasis, WallGirderMomentAxis};
 
-/// 元材・区間で採用した断面性能。局所 Iz, Iy [mm⁴]、Asy, Asz, A [mm²]、J [mm⁴] の順。
+/// 元材・区間で採用した断面性能。局所 Iz, Iy \[mm⁴\]、Asy, Asz, A \[mm²\]、J \[mm⁴\] の順。
 #[derive(Debug, Clone, Copy)]
 pub struct StiffnessSteps {
     pub basis: BeamStiffnessBasis,

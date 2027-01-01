@@ -75,7 +75,7 @@ pub struct WallDiagram {
 }
 
 impl WallDiagram {
-    /// 開口を除く壁体の矩形ごとに、偏心反映後の壁心面の四隅 [mm] を返す。
+    /// 開口を除く壁体の矩形ごとに、偏心反映後の壁心面の四隅 \[mm\] を返す。
     pub fn material_faces_mm(&self) -> impl Iterator<Item = [Point; 4]> + '_ {
         self.parts
             .iter()

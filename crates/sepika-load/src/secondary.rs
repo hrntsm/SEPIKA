@@ -127,7 +127,7 @@ pub fn coverage_covers_full(cover: &[SegmentCoverage], len: f64, tol: f64) -> bo
 
 /// 線分 `p0`→`p1` を覆う大梁の区間を、線分に沿った順で返す。
 ///
-/// 梁端から線分の直線までの距離が `tol` [mm] 以下で、重なりが `tol` を超える区間が対象。
+/// 梁端から線分の直線までの距離が `tol` \[mm\] 以下で、重なりが `tol` を超える区間が対象。
 /// 中間節点で分割された梁も対象とし、被覆が線分の全長に満たなくても返す。
 pub fn beams_along_segment(
     model: &Model,

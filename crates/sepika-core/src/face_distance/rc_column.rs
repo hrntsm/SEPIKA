@@ -10,9 +10,9 @@ use crate::structure_kind::{structure_kind_of, StructureKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RcColumnGirderFace {
-    /// 実材軸i端から検定面までの距離 [mm]。
+    /// 実材軸i端から検定面までの距離 \[mm\]。
     pub position_mm: f64,
-    /// 柱の実材軸長 [mm]。
+    /// 柱の実材軸長 \[mm\]。
     pub length_mm: f64,
 }
 
@@ -21,7 +21,7 @@ pub struct RcColumnGirderFaces {
     pub ends: [Option<Result<RcColumnGirderFace, String>>; 2],
     /// 確定した両面が一致または逆転するときはfalse。
     pub has_positive_span: bool,
-    /// 検定時に段差がある端の外側の面 [mm]。i端からの位置。
+    /// 検定時に段差がある端の外側の面 \[mm\]。i端からの位置。
     pub outer_mm: [Option<f64>; 2],
     /// i/j端ごとに、フランジ外面を確認したH形鋼大梁のID。
     pub h_girders: [Vec<ElemId>; 2],
@@ -108,7 +108,7 @@ pub fn rc_column_girder_faces(
     girder_faces(model, elem, adjacency, None, None)
 }
 
-/// 柱の実材軸 i 端から測った両端の大梁面の位置範囲 [mm]。各端とも昇順。
+/// 柱の実材軸 i 端から測った両端の大梁面の位置範囲 \[mm\]。各端とも昇順。
 /// 配筋の起点と最大内法用。大梁のない端、未確定な接触、内法の逆転はエラー。
 pub fn rc_column_girder_face_ranges_mm(
     model: &Model,

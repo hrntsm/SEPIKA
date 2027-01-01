@@ -104,7 +104,7 @@ pub(crate) fn collect_misc_walls(model: &Model) -> Vec<InFrameMiscWallGeometry> 
     collect_walls_where(model, |plate, model, _t| plate_is_misc_wall(plate, model))
 }
 
-/// 腰壁・垂れ壁と一体の柱の下端・上端、壁方向、個別の開口高さ [mm]。位置未確認は None。
+/// 腰壁・垂れ壁と一体の柱の下端・上端、壁方向、個別の開口高さ \[mm\]。位置未確認は None。
 pub fn attached_opening_columns(
     model: &Model,
 ) -> impl Iterator<Item = ([NodeId; 2], [f64; 3], Option<f64>)> + '_ {

@@ -644,7 +644,7 @@ impl WallElement {
         }
     }
 
-    /// 無開口RC壁のひび割れ強度 [N]・終局割線剛性比と正負の耐力式入力を得る。
+    /// 無開口RC壁のひび割れ強度 \[N\]・終局割線剛性比と正負の耐力式入力を得る。
     pub fn rc_wall_shear_parameters(
         wall: &ElementData,
         model: &Model,

@@ -228,7 +228,7 @@ fn translation_supports_restraint(
         && dot(cross(support_axis, lever_mm), lateral).abs() <= 1e-10 * norm(lever_mm).max(1.0)
 }
 
-/// 支持を確認した実材軸端と採用する小梁取付きを、i端起点 [mm] の昇順で返す。
+/// 支持を確認した実材軸端と採用する小梁取付きを、i端起点 \[mm\] の昇順で返す。
 pub fn bracing_boundaries_mm(
     model: &Model,
     adjacent: &NodeAdjacency,
@@ -240,7 +240,7 @@ pub fn bracing_boundaries_mm(
     ordered_boundaries_mm(positions, length_mm)
 }
 
-/// 増分解析の横座屈照査に用いる補剛境界 [mm]。実材端で回転を伝達できる接合を確認する。
+/// 増分解析の横座屈照査に用いる補剛境界 \[mm\]。実材端で回転を伝達できる接合を確認する。
 pub fn pushover_bracing_boundaries_mm(
     model: &Model,
     adjacent: &NodeAdjacency,
