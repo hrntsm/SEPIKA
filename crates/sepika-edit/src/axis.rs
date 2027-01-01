@@ -89,6 +89,27 @@ fn rename_references(model: &mut Model, old: &str, new: &str) {
     }
 }
 
+fn replace_axis_name(
+    model: &mut Model,
+    group: usize,
+    axis: usize,
+    new_name: &str,
+    source: AxisSource,
+) -> Box<dyn EditCommand> {
+    let Some(target) = model.axes.get_mut(group).and_then(|g| g.axes.get_mut(axis)) else {
+        return Box::new(crate::Noop);
+    };
+    let name = std::mem::replace(&mut target.name, new_name.to_owned());
+    let source = std::mem::replace(&mut target.source, source);
+    rename_references(model, &name, new_name);
+    Box::new(RestoreAxisName {
+        group,
+        axis,
+        name,
+        source,
+    })
+}
+
 /// 通り名の変更。逆操作は変更前の名前・出所へ戻す [`RestoreAxisName`]。
 ///
 /// 利用者が名前を編集した通りは [`AxisSource::Manual`] へ移り、以後の自動生成で
@@ -107,22 +128,7 @@ impl EditCommand for RenameAxis {
     }
 
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(axis) = model
-            .axes
-            .get_mut(self.group)
-            .and_then(|g| g.axes.get_mut(self.axis))
-        else {
-            return Box::new(crate::Noop);
-        };
-        let name = std::mem::replace(&mut axis.name, self.name.clone());
-        let source = std::mem::replace(&mut axis.source, AxisSource::Manual);
-        rename_references(model, &name, &self.name);
-        Box::new(RestoreAxisName {
-            group: self.group,
-            axis: self.axis,
-            name,
-            source,
-        })
+        replace_axis_name(model, self.group, self.axis, &self.name, AxisSource::Manual)
     }
 
     fn label(&self) -> &str {
@@ -144,22 +150,7 @@ impl EditCommand for RestoreAxisName {
     }
 
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(axis) = model
-            .axes
-            .get_mut(self.group)
-            .and_then(|g| g.axes.get_mut(self.axis))
-        else {
-            return Box::new(crate::Noop);
-        };
-        let name = std::mem::replace(&mut axis.name, self.name.clone());
-        let source = std::mem::replace(&mut axis.source, self.source);
-        rename_references(model, &name, &self.name);
-        Box::new(RestoreAxisName {
-            group: self.group,
-            axis: self.axis,
-            name,
-            source,
-        })
+        replace_axis_name(model, self.group, self.axis, &self.name, self.source)
     }
 
     fn label(&self) -> &str {

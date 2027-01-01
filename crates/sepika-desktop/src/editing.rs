@@ -3824,30 +3824,30 @@ mod tests {
             s.project.session.linear_preview_task("EX".into())().unwrap();
         }
     }
+    fn bay_with_selected_columns() -> State {
+        let mut s = bay();
+        omit_plates(&mut s);
+        let ids = s
+            .project
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| (m.kind == "柱").then_some(i))
+            .collect::<Vec<_>>();
+        s.select(ids, crate::state::Selection::Replace);
+        s
+    }
+
     mod column_base_tests {
         use super::*;
-        use crate::state::Selection;
         use column_base::{Field, Form, Mode, Pick};
-        fn base() -> State {
-            let mut s = bay();
-            omit_plates(&mut s);
-            let ids = s
-                .project
-                .members
-                .iter()
-                .enumerate()
-                .filter_map(|(i, m)| (m.kind == "柱").then_some(i))
-                .collect::<Vec<_>>();
-            s.select(ids, Selection::Replace);
-            s
-        }
         fn apply(s: &mut State, f: &Form, input: &str) {
             let d = column_base::edit(s, f, input).unwrap();
             s.project.commit(d.ops, "柱脚").unwrap()
         }
         #[test]
         fn 柱下端の個別回転に標準柱脚ばねを重ねる操作はプレビューで拒否し履歴を保つ() {
-            let mut s = base();
+            let mut s = bay_with_selected_columns();
             let mut f = Form::begin(&s);
             f.pick(s.project.model(), Pick::Field(Field::Product), "CB1")
                 .unwrap();
@@ -3888,7 +3888,7 @@ mod tests {
 
         #[test]
         fn 柱脚省略でも解析と検定ができ標準と個別指定を保存して支点を保つ() {
-            let mut s = base();
+            let mut s = bay_with_selected_columns();
             let m = s.project.model();
             let nodes = m.nodes.clone();
             let id = m
@@ -4050,7 +4050,7 @@ mod tests {
         #[test]
         fn 根巻き高さと埋込み深さは剛域に換算せず下端剛域は独立指定() {
             for k in [ColumnBaseKind::Wrapped, ColumnBaseKind::Embedded] {
-                let mut s = base();
+                let mut s = bay_with_selected_columns();
                 let mut f = Form::begin(&s);
                 let m = s.project.model();
                 let e = m
@@ -4084,28 +4084,14 @@ mod tests {
     }
     mod foundations {
         use super::*;
-        use crate::state::Selection;
         use foundation::{Form, Mode, Pick};
         fn apply(s: &mut State, f: &Form, text: &str) {
             let d = foundation::edit(s, f, text).unwrap();
             s.project.commit(d.ops, "基礎").unwrap()
         }
-        fn base() -> State {
-            let mut s = bay();
-            omit_plates(&mut s);
-            let ids = s
-                .project
-                .members
-                .iter()
-                .enumerate()
-                .filter_map(|(i, m)| (m.kind == "柱").then_some(i))
-                .collect::<Vec<_>>();
-            s.select(ids, Selection::Replace);
-            s
-        }
         #[test]
         fn 基礎梁を識別し支点条件を複製して複数の柱下端に割当てる() {
-            let mut s = base();
+            let mut s = bay_with_selected_columns();
             assert_eq!(
                 s.project
                     .members
@@ -4146,7 +4132,7 @@ mod tests {
         }
         #[test]
         fn 杭基礎の実支点に自重が伝達され保存と再割当と取消で重複しない() {
-            let mut s = base();
+            let mut s = bay_with_selected_columns();
             let reactions = |p: &Project| {
                 p.session.linear_preview_task("DL".into())()
                     .unwrap()

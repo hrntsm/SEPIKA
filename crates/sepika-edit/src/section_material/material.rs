@@ -65,19 +65,12 @@ id_indexed_delete_insert!(
     id = MaterialId,
     entity = sepika_core::model::Material,
     vec = materials,
-    shift = shift_material_ids,
+    shift = Model::visit_material_ids,
     guard = material_in_use,
     remap = (MaterialRemoved, MaterialInserted),
     del_label = "材料削除",
     ins_label = "材料削除の取り消し",
 );
-
-/// モデル内の全ての `MaterialId` 参照（材料自身の ID を含む）に `f` を適用する。
-/// 走査は core 側（[`Model::visit_material_ids`]）が単一情報源として持つ
-/// （新フィールド追加時の追随漏れを防ぐ）。
-fn shift_material_ids(model: &mut Model, f: impl FnMut(&mut MaterialId)) {
-    model.visit_material_ids(f);
-}
 
 /// 指定材料を参照している断面が存在するか（削除ガード用）。
 fn material_in_use(model: &Model, id: MaterialId) -> bool {
@@ -292,7 +285,7 @@ struct RestoreMaterialIdentity {
 }
 
 impl RestoreMaterialIdentity {
-    fn take(mat: &mut Material, label: &str) -> Box<Self> {
+    fn take(mat: &mut Material, label: &str) -> Box<dyn EditCommand> {
         Box::new(Self {
             id: mat.id,
             name: mat.name.clone(),

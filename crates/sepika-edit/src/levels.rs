@@ -1,6 +1,6 @@
 use crate::{
     node_member::{refresh_full_length_loads, validate_coordinate_loads},
-    ApplyPreparedModel, EditCommand, RejectedEdit,
+    ApplyPreparedModel, EditCommand,
 };
 use sepika_core::{
     ids::{NodeId, StoryId},
@@ -159,10 +159,7 @@ impl EditLevels {
             refresh_full_length_loads(&mut m, |n| changed.contains(&n));
             validate_coordinate_loads(before, &m)?;
             m.refresh_load_positions()?;
-            let report = m.rebuild_assignment_regions_dropping_orphan_plates();
-            if let Some(msg) = report.floor.rejection.or(report.wall.rejection) {
-                return Err(msg);
-            }
+            crate::rebuild_plate_assignments(&mut m)?;
             if m.slabs.len() != before.slabs.len()
                 || m.wall_plates.len() != before.wall_plates.len()
             {
@@ -202,11 +199,6 @@ impl EditCommand for EditLevels {
         "階と剛床の設定"
     }
     fn apply(&self, m: &mut Model) -> Box<dyn EditCommand> {
-        match self.candidate(m) {
-            Ok(next) => Box::new(ApplyPreparedModel {
-                prepared: std::mem::replace(m, next),
-            }),
-            Err(e) => Box::new(RejectedEdit(e)),
-        }
+        ApplyPreparedModel::adopt(self.candidate(m), m)
     }
 }

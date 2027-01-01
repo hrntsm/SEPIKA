@@ -2,7 +2,7 @@ use sepika_core::ids::SectionId;
 use sepika_core::model::{FrameSectionUse, Model, PropertyBasis, SectionPropertyBasis};
 use sepika_core::section_shape::SectionShape;
 use sepika_edit::{
-    EditSectionShape, ResetSectionShearArea, SectionField, SetSectionField, UndoStack,
+    EditCommand, EditSectionShape, ResetSectionShearArea, SectionField, SetSectionField, UndoStack,
 };
 
 const ID: SectionId = SectionId(0);
@@ -23,7 +23,7 @@ fn change_shape(new_shape: SectionShape) -> Box<EditSectionShape> {
     })
 }
 
-fn supply(field: SectionField, value: f64) -> Box<SetSectionField> {
+fn supply(field: SectionField, value: f64) -> Box<dyn EditCommand> {
     Box::new(SetSectionField {
         id: ID,
         field,
