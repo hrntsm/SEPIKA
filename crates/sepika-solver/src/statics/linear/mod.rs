@@ -102,7 +102,8 @@ impl StaticStiffness {
                     model,
                     factor,
                 ),
-                None => build_behavior_with_axial_factor(elem, model, factor),
+                None => build_behavior_with_axial_factor(elem, model, factor)
+                    .map_err(SolveError::InvalidInput)?,
             };
             let gdofs = behavior.global_dofs(dofmap);
             triplets.extend(

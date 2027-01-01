@@ -3,6 +3,7 @@
 use super::element::BeamElement;
 use crate::behavior::LocalMat;
 use crate::frame::prismatic::bending_shear_factor;
+use crate::frame::STIFFNESS_LENGTH_LIMIT_MM;
 
 use smallvec::SmallVec;
 
@@ -26,7 +27,7 @@ impl BeamElement {
 
     pub fn local_stiffness_raw(&self) -> LocalMat {
         let l = self.length;
-        if l < 1e-12 {
+        if l < STIFFNESS_LENGTH_LIMIT_MM {
             return LocalMat::zeros(12);
         }
         let [phiz, phiy] = self.bending_shear_factors(l);
@@ -116,6 +117,12 @@ impl BeamElement {
     }
 
     pub(crate) fn checked_stiffness_flex_raw(&self) -> Result<LocalMat, String> {
+        if !self.length.is_finite() || self.length <= STIFFNESS_LENGTH_LIMIT_MM {
+            return Err(format!(
+                "部材 ID {} の弾性梁の実材軸長は {STIFFNESS_LENGTH_LIMIT_MM:e} mm を超える有限値が必要です",
+                self.id.0
+            ));
+        }
         if self
             .rigid
             .sources()
@@ -141,6 +148,14 @@ impl BeamElement {
                 index / 12,
                 index % 12
             ));
+        }
+        for (dof, inertia_mm4) in [(1, self.iz), (2, self.iy)] {
+            if self.e * inertia_mm4 > 0.0 && raw.get(dof, dof) == 0.0 {
+                return Err(format!(
+                    "{} の曲げ剛性 EI が正でも可撓部の曲げ・せん断剛性 K[{dof}, {dof}] が演算で0になりました",
+                    self.stiffness_input_context()
+                ));
+            }
         }
         Ok(raw)
     }
@@ -263,7 +278,7 @@ impl BeamElement {
     }
 
     pub(crate) fn local_stiffness_flex_raw(&self) -> LocalMat {
-        if self.length <= 1e-12 {
+        if self.length <= STIFFNESS_LENGTH_LIMIT_MM {
             return LocalMat::zeros(12);
         }
         let [phiz, phiy] = self.flex_shear_factors();

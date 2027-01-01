@@ -65,23 +65,23 @@ use springs::{flexural_alpha_y, is_rc_like_section};
 /// 壁のせん断断面が不正・未対応ならpanicする。呼び出し前に入力診断を行うこと。
 /// `model` は `Model::validate_local_frames` 済みを前提とする。
 pub fn build_behavior(data: &ElementData, model: &Model) -> Box<dyn ElementBehavior> {
-    build_behavior_with_axial_factor(data, model, 1.0)
+    build_behavior_with_axial_factor(data, model, 1.0).unwrap_or_else(|reason| panic!("{reason}"))
 }
 
 /// Beam・Brace の軸剛性だけに有限な正の係数を乗じる。
 /// 他種別の係数は1。形状・質量・曲げ・せん断剛性は保持する。
-/// `model` は `Model::validate_local_frames` 済みを前提とする。
+/// 入力診断済みのモデルで、係数適用後のブレースを生成できない場合は理由付きエラー。
 pub fn build_behavior_with_axial_factor(
     data: &ElementData,
     model: &Model,
     axial_factor: f64,
-) -> Box<dyn ElementBehavior> {
+) -> Result<Box<dyn ElementBehavior>, String> {
     assert!(axial_factor.is_finite() && axial_factor > 0.0);
     assert!(matches!(data.kind, ElementKind::Beam | ElementKind::Brace) || axial_factor == 1.0);
     let index = WallSideColumnIndex::build(model);
     let wall_normal = input_check::wall_side_column_normal_with_index(data, model, None, &index)
         .unwrap_or_else(|issue| panic!("{issue}"));
-    match data.kind {
+    Ok(match data.kind {
         ElementKind::Beam => build_elastic_beam(data, model, axial_factor, wall_normal),
         ElementKind::PanelZone => Box::new(crate::springs::panel::PanelZone::new(data, model)),
         ElementKind::Wall => {
@@ -108,8 +108,11 @@ pub fn build_behavior_with_axial_factor(
             }
         }
         ElementKind::Brace => {
-            let mut elem = crate::frame::truss::TrussElement::new(data, model);
-            elem.a *= axial_factor;
+            let elem = crate::frame::truss::TrussElement::try_new_with_axial_factor(
+                data,
+                model,
+                axial_factor,
+            )?;
             crate::frame::eccentric::connect(Box::new(elem), data, model)
         }
         ElementKind::NodalSpring => {
@@ -128,7 +131,7 @@ pub fn build_behavior_with_axial_factor(
             };
             beh
         }
-    }
+    })
 }
 
 fn build_elastic_beam(

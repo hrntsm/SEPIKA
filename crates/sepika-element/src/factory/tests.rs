@@ -1674,7 +1674,7 @@ fn axial_factor_preserves_nonaxial_stiffness_and_mass() {
         spring: None,
     };
     let normal = build_behavior(&data, &model);
-    let reduced = build_behavior_with_axial_factor(&data, &model, 1e-6);
+    let reduced = build_behavior_with_axial_factor(&data, &model, 1e-6).unwrap();
     let kn = normal.tangent_stiffness(&ctx);
     let kr = reduced.tangent_stiffness(&ctx);
     for i in 0..12 {
@@ -2437,6 +2437,109 @@ fn eccentric_sloped_and_reversed_members_keep_axial_force_and_released_physical_
                             .all(|(_, f)| f[4].abs() < 1e-6 && f[5].abs() < 1e-6));
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn extreme_offsets_reject_lost_beam_bending_stiffness_but_keep_brace_axial_stiffness() {
+    use crate::frame::{beam::BeamElement, truss::TrussElement};
+    let mut model = eccentric_member_model(0.0);
+    model.nodes[1].coord[0] = 1e155;
+    model.elements[0].end_offsets_mm[1][0] = 1e154;
+    for usage in [FrameSectionUse::Girder, FrameSectionUse::Column] {
+        model.sections[0].frame_use = Some(usage);
+        let data = &model.elements[0];
+        let error = BeamElement::try_new(data, &model).err().unwrap();
+        assert!(
+            error.contains("部材 ID 0")
+                && error.contains("曲げ剛性 EI")
+                && error.contains("演算で0"),
+            "{error}"
+        );
+        assert_eq!(elastic_stiffness_input_issue(data, &model), Some(error));
+    }
+    model.sections[0].frame_use = Some(FrameSectionUse::Brace);
+    model.elements[0].kind = ElementKind::Brace;
+    let brace = &model.elements[0];
+    assert_eq!(elastic_stiffness_input_issue(brace, &model), None);
+    let truss = TrussElement::try_new(brace, &model).unwrap();
+    let axial_n_mm = truss.local_stiffness().get(0, 0);
+    assert!((axial_n_mm / 1.818_181_818_181_818e-149 - 1.0).abs() < 1e-14);
+}
+
+#[test]
+fn brace_distinguishes_lost_axial_stiffness_from_a_positive_subnormal_value() {
+    use crate::frame::truss::TrussElement;
+    let mut model = eccentric_member_model(0.0);
+    model.sections[0].frame_use = Some(FrameSectionUse::Brace);
+    model.sections[0].area = 1e-174;
+    model.materials[0].young = 2e5;
+    model.elements[0].kind = ElementKind::Brace;
+    model.elements[0].end_offsets_mm[1][0] = 1e154;
+    let brace = &model.elements[0];
+    model.nodes[1].coord[0] = 1e155;
+    let error = TrussElement::try_new(brace, &model).err().unwrap();
+    assert!(
+        error.contains("ブレース ID 0") && error.contains("軸剛性 EA/L が演算で0"),
+        "{error}"
+    );
+    assert_eq!(elastic_stiffness_input_issue(brace, &model), Some(error));
+
+    model.nodes[1].coord[0] = 1000.0;
+    let truss = TrussElement::try_new(brace, &model).unwrap();
+    assert_eq!(truss.local_stiffness().get(0, 0), 2e-323);
+    assert_eq!(elastic_stiffness_input_issue(brace, &model), None);
+
+    model.sections[0].area = 0.0;
+    assert_eq!(elastic_stiffness_input_issue(brace, &model), None);
+    model.materials[0].young = 0.0;
+    assert!(elastic_stiffness_input_issue(brace, &model)
+        .unwrap()
+        .contains("ヤング係数"));
+}
+
+#[test]
+fn elastic_input_and_construction_enforce_member_length_limits_after_offsets() {
+    use crate::frame::{beam::BeamElement, truss::TrussElement};
+    for (length_mm, beam_ok, brace_ok) in [
+        (3e-162, false, false),
+        (1e-12_f64.next_down(), false, false),
+        (1e-12, false, true),
+        (1e-12_f64.next_up(), true, true),
+    ] {
+        for (usage, accepted) in [
+            (FrameSectionUse::Girder, beam_ok),
+            (FrameSectionUse::Column, beam_ok),
+            (FrameSectionUse::Brace, brace_ok),
+        ] {
+            let mut model = eccentric_member_model(100.0);
+            model.nodes[1].coord[0] = length_mm;
+            model.sections[0].frame_use = Some(usage);
+            if usage == FrameSectionUse::Brace {
+                model.elements[0].kind = ElementKind::Brace;
+            }
+            let data = &model.elements[0];
+            let stiffness = if usage == FrameSectionUse::Brace {
+                TrussElement::try_new(data, &model).map(|e| e.local_stiffness())
+            } else {
+                BeamElement::try_new(data, &model).map(|e| e.local_stiffness())
+            };
+            let issue = elastic_stiffness_input_issue(data, &model);
+            if accepted {
+                assert_eq!(issue, None);
+                let axial = stiffness.unwrap().get(0, 0);
+                assert!(axial.is_finite() && axial > 0.0);
+            } else {
+                let error = stiffness.err().expect("剛性計算の適用外");
+                assert!(
+                    error.contains("ID 0")
+                        && error.contains("実材軸長")
+                        && error.contains("1e-12 mm"),
+                    "{error}"
+                );
+                assert_eq!(issue, Some(error));
             }
         }
     }

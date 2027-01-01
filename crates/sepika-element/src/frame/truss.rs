@@ -1,5 +1,6 @@
 use crate::behavior::{Ctx, ElementBehavior, LocalMat, MassOption};
 use crate::frame::section_lookup::{get_material, get_section, sec_material};
+use crate::frame::STIFFNESS_LENGTH_LIMIT_MM;
 use crate::transform::LocalFrame;
 use sepika_core::dof::DofMap;
 use sepika_core::ids::{ElemId, NodeId};
@@ -33,6 +34,14 @@ impl TrussElement {
 
     /// 入力 A は軸剛性に用い、物理質量は共通算定を用いる。算定不能なら理由付きエラー。
     pub fn try_new(data: &ElementData, model: &Model) -> Result<Self, String> {
+        Self::try_new_with_axial_factor(data, model, 1.0)
+    }
+
+    pub(crate) fn try_new_with_axial_factor(
+        data: &ElementData,
+        model: &Model,
+        axial_factor: f64,
+    ) -> Result<Self, String> {
         if data.nodes.len() != 2 {
             return Err(format!(
                 "ブレース ID {}: i/j端の二節点が必要です",
@@ -70,23 +79,37 @@ impl TrussElement {
         let geom = crate::transform::EndGeometry::try_of_element(data, model)?;
         let [n0, n1] = geom.nodes;
         let len = geom.length;
+        if !len.is_finite() || len < STIFFNESS_LENGTH_LIMIT_MM {
+            return Err(format!(
+                "ブレース ID {} の実材軸長は {STIFFNESS_LENGTH_LIMIT_MM:e} mm 以上の有限値が必要です",
+                data.id.0
+            ));
+        }
 
         let axis = geom
             .local_frame(data.local_axis.ref_vector)
             .map_err(|reason| format!("部材 ID {} の局所座標: {reason}", data.id.0))?;
         let sec = get_section(model, data.section);
         let mat = get_material(model, sec_material(model, data));
-        let a = sec.resolved_area()?;
+        let area_mm2 = sec.resolved_area()?;
+        let a = area_mm2 * axial_factor;
+        if mat.young > 0.0 && area_mm2 > 0.0 && mat.young * a / len == 0.0 {
+            return Err(format!(
+                "ブレース ID {} のヤング係数と断面積が正でも、軸剛性倍率 {axial_factor:e}、実材軸長 {len:e} mm で軸剛性 EA/L が演算で0になりました",
+                data.id.0
+            ));
+        }
         let mass_per_length = model
             .analysis_element_mass_properties(data)?
             .mass_per_length;
-        if !len.is_finite()
-            || len <= 0.0
-            || !mass_per_length.is_finite()
+        if !mass_per_length.is_finite()
             || mass_per_length < 0.0
             || !(mass_per_length * len).is_finite()
         {
-            return Err("ブレースの長さ・総質量が有限な非負値として算定できません".into());
+            return Err(format!(
+                "ブレース ID {} の総質量が有限な非負値として算定できません",
+                data.id.0
+            ));
         }
 
         Ok(Self {
@@ -105,7 +128,7 @@ impl TrussElement {
     /// 局所座標系での 12×12 剛性行列。軸方向（ux, ux_j）成分のみ非ゼロ。
     pub fn local_stiffness(&self) -> LocalMat {
         let mut k = LocalMat::zeros(12);
-        if self.length < 1e-12 {
+        if self.length < STIFFNESS_LENGTH_LIMIT_MM {
             return k;
         }
         let ka = self.e * self.a / self.length;
@@ -243,7 +266,8 @@ mod tests {
                     max_relative = 1.0e-12
                 );
                 assert_total_mass(&truss, expected);
-                let linear = crate::factory::build_behavior_with_axial_factor(&data, &model, 0.75);
+                let linear =
+                    crate::factory::build_behavior_with_axial_factor(&data, &model, 0.75).unwrap();
                 assert_total_mass(linear.as_ref(), expected);
                 let nonlinear = crate::factory::build_nonlinear_behavior(
                     &data,
