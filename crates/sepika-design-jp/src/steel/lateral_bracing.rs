@@ -302,95 +302,16 @@ fn resolve(model: &Model, elem_id: ElemId) -> Result<LateralBracingReference, St
 }
 
 #[cfg(test)]
+#[path = "../../tests/fixtures/lateral_bracing_model.rs"]
+mod lateral_bracing_model;
+
+#[cfg(test)]
 mod tests {
+    use super::lateral_bracing_model::{material, model, section};
     use super::*;
     use crate::{run_member_design_checks, CheckOutcome, MemberDesignCheckOptions};
-    use sepika_core::dof::Dof6Mask;
-    use sepika_core::ids::MaterialId;
-    use sepika_core::model::{ForceRegime, LocalAxis, Node, RigidZone};
     use sepika_element::frame::beam::MemberForces;
 
-    fn material(name: &str) -> Material {
-        Material {
-            id: MaterialId(0),
-            name: name.into(),
-            category: MaterialCategory::Steel,
-            young: 205000.0,
-            poisson: 0.3,
-            density: 7.85e-9,
-            shear: None,
-            fc: None,
-            fy: Some(235.0),
-            concrete_class: Default::default(),
-            approved_rebar: Default::default(),
-            strength_factor: None,
-        }
-    }
-    fn section() -> Section {
-        let mut sec = SectionShape::SteelH {
-            height: 400.0,
-            width: 200.0,
-            web_thick: 10.0,
-            flange_thick: 15.0,
-            root_r: Some(0.0),
-        }
-        .to_section(SectionId(0), "H-reference".into());
-        sec.frame_use = Some(FrameSectionUse::Girder);
-        sec.material = Some(MaterialId(0));
-        sec.area = 10000.0;
-        sec.property_basis.area = sepika_core::model::PropertyBasis::Supplied;
-        sec.iz = 100_000_000.0;
-        sec.iy = 300_000_000.0;
-        sec
-    }
-    fn node(id: u32, x: f64, z: f64) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [x, 0.0, z],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-    fn element(id: u32, i: u32, j: u32, section: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: vec![NodeId(i), NodeId(j)].into_iter().collect(),
-            section: Some(SectionId(section)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::default(),
-            rigid_zone: RigidZone::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
-    fn model() -> Model {
-        let mut column = section();
-        column.id = SectionId(1);
-        column.frame_use = Some(FrameSectionUse::Column);
-        Model {
-            nodes: vec![
-                node(0, 0.0, 0.0),
-                node(1, 20000.0, 0.0),
-                node(2, 0.0, -3000.0),
-                node(3, 20000.0, -3000.0),
-            ],
-            sections: vec![section(), column],
-            materials: vec![material("SS400")],
-            elements: vec![
-                element(0, 0, 1, 0),
-                element(1, 2, 0, 1),
-                element(2, 3, 1, 1),
-            ],
-            ..Default::default()
-        }
-    }
     fn unavailable(model: &Model, reason: &str) {
         match resolve_lateral_bracing_reference(model, ElemId(0)) {
             LateralBracingReference::Unavailable { reason: message } => {

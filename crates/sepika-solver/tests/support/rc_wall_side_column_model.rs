@@ -1,9 +1,9 @@
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId, StoryId};
 use sepika_core::model::*;
-use sepika_core::section_shape::{
-    BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop, SectionShape,
-};
+use sepika_core::section_shape::SectionShape;
+
+use crate::rc_rebar_model::{beam_rebar, rect_column_rebar};
 
 pub fn expanded_model() -> Model {
     let mut model = Model {
@@ -64,39 +64,18 @@ pub fn expanded_model() -> Model {
         id: MaterialId(2),
         name: "SD295A".into(),
         fy: Some(295.0),
-        ..vertical.clone()
+        ..vertical
     };
     model.materials = vec![concrete, vertical, horizontal];
     let column = SectionShape::RcColumnRect {
         b: 600.0,
         d: 600.0,
-        rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![4],
-            y: vec![3],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 2,
-            },
-        },
+        rebar: rect_column_rebar(vec![4], vec![3], 2),
     };
     let beam = SectionShape::RcBeamRect {
         b: 600.0,
         d: 600.0,
-        rebar: RcBeamRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            top: vec![4],
-            bottom: vec![4],
-            cover: 40.0,
-            stirrup: BeamStirrup {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs: 2,
-            },
-        },
+        rebar: beam_rebar(vec![4], vec![4]),
     };
     let wall = SectionShape::RcWall {
         thickness: 180.0,

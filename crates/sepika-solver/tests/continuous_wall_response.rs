@@ -6,6 +6,8 @@ use sepika_element::behavior::{Ctx, LocalVec};
 use sepika_element::factory::build_behavior;
 use sepika_solver::statics::linear::linear_static_once;
 
+#[path = "../../sepika-core/tests/support/rc_rebar_model.rs"]
+mod rc_rebar_model;
 #[path = "support/rc_wall_side_column_model.rs"]
 mod rc_wall_side_column_model;
 

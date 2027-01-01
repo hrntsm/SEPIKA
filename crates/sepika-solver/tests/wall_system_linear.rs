@@ -7,10 +7,10 @@ use sepika_element::factory::{build_behavior, StrengthBasis};
 use sepika_element::wall::wall_element::WallElement;
 use sepika_solver::statics::linear::{linear_static_once, StaticOnce};
 
+#[path = "../../sepika-core/tests/support/rc_rebar_model.rs"]
+mod rc_rebar_model;
 #[path = "support/rc_wall_side_column_model.rs"]
 mod rc_wall_side_column_model;
-
-const KINDS: [ElementKind; 1] = [ElementKind::Beam];
 
 #[test]
 fn static_modal_and_history_solvers_use_the_same_wall_girder_bending_stiffness() {
@@ -21,7 +21,7 @@ fn static_modal_and_history_solvers_use_the_same_wall_girder_bending_stiffness()
     };
     use sepika_solver::statics::analysis::Analysis;
 
-    let mut model = fixture(ElementKind::Beam, Dof::Ry, 2_000_000.0);
+    let mut model = fixture(Dof::Ry, 2_000_000.0);
     model.nodes[3].restraint = Dof6Mask::FIXED;
     model.constraints.clear();
     model.mass_method = MassMethod::LumpedOnly;
@@ -80,7 +80,7 @@ fn linear_solvers_accept_wall_girder_offsets_and_diagnose_oblique_section_axes()
         linear_time_history_analysis, GroundMotion, NewmarkCfg,
     };
 
-    let mut model = with_physical_wall_plate(fixture(ElementKind::Beam, Dof::Ux, 100_000.0));
+    let mut model = with_physical_wall_plate(fixture(Dof::Ux, 100_000.0));
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let initial = vec![0.0; reducer.n_indep];
@@ -129,7 +129,7 @@ fn linear_solvers_accept_wall_girder_offsets_and_diagnose_oblique_section_axes()
 
 #[test]
 fn wall_weight_clips_the_assigned_area_by_the_two_girder_faces() {
-    let mut model = with_physical_wall_plate(fixture(ElementKind::Beam, Dof::Ux, 100_000.0));
+    let mut model = with_physical_wall_plate(fixture(Dof::Ux, 100_000.0));
     // 内法幅3600。3例目は左上の底辺1800・高さ180の三角形だけを控除する。
     for (offsets_mm, area_mm2, center_x_mm) in [
         (
@@ -158,7 +158,7 @@ fn wall_weight_clips_the_assigned_area_by_the_two_girder_faces() {
 
 #[test]
 fn invalid_generated_wall_weight_reports_the_plate_instead_of_losing_wall_stiffness() {
-    let mut model = with_physical_wall_plate(fixture(ElementKind::Beam, Dof::Ux, 100_000.0));
+    let mut model = with_physical_wall_plate(fixture(Dof::Ux, 100_000.0));
     model.wall_plates[0].opening_weight = -1.0;
     let error = linear_static_once(&model, LoadCaseId(0))
         .unwrap_err()
@@ -192,7 +192,7 @@ fn standard_seismic_wall_share_counts_the_wall_across_a_skip_floor() {
         (Dof::Ux, SeismicDir::X, false, true),
         (Dof::Uy, SeismicDir::Y, false, false),
     ] {
-        let mut model = fixture(ElementKind::Beam, axis, 0.0);
+        let mut model = fixture(axis, 0.0);
         let mut base = model.nodes[0].clone();
         base.id = NodeId(4);
         base.coord[0] = 7500.0;
@@ -311,7 +311,7 @@ fn standard_seismic_wall_share_counts_the_wall_across_a_skip_floor() {
 
 #[test]
 fn standard_seismic_rejects_a_manual_load_alongside_generated_ai() {
-    let mut model = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    let mut model = fixture(Dof::Ux, 100_000.0);
     let case = &mut model.load_cases[0];
     case.name = EX_CASE_NAME.into();
     case.kind = LoadCaseKind::Seismic;
@@ -324,7 +324,7 @@ fn standard_seismic_rejects_a_manual_load_alongside_generated_ai() {
 fn standard_seismic_classifies_sleeve_wall_by_its_analysis_representation() {
     use sepika_solver::statics::analysis::Analysis;
 
-    let mut model = fixture(ElementKind::Beam, Dof::Ux, 0.0);
+    let mut model = fixture(Dof::Ux, 0.0);
     model.elements.remove(1);
     for (index, element) in model.elements.iter_mut().enumerate() {
         element.id = ElemId(index as u32);
@@ -411,7 +411,7 @@ fn standard_seismic_ai_for_five_skip_floor_load_levels_matches_unrounded_referen
 fn physical_story_shear_includes_wall_brace_and_support_conditions() {
     for brace in [false, true] {
         for spring in [false, true] {
-            let mut model = fixture(ElementKind::Beam, Dof::Ux, 100000.0);
+            let mut model = fixture(Dof::Ux, 100000.0);
             if brace {
                 let mut brace_section = model.sections[0].clone();
                 brace_section.id = sepika_core::ids::SectionId(model.sections.len() as u32);
@@ -435,7 +435,7 @@ fn physical_story_shear_includes_wall_brace_and_support_conditions() {
             assert!(q[1][0].abs() < 1e-6);
         }
     }
-    let mut fixed = fixture(ElementKind::Beam, Dof::Ux, 100000.0);
+    let mut fixed = fixture(Dof::Ux, 100000.0);
     for n in &mut fixed.nodes {
         n.restraint = Dof6Mask::FIXED;
     }
@@ -453,7 +453,7 @@ fn direct_wall_solves_reject_invalid_wall_attributes() {
         linear_time_history_analysis, GroundMotion, NewmarkCfg,
     };
 
-    let mut model = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    let mut model = fixture(Dof::Ux, 100_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let initial = vec![0.0; reducer.n_indep];
@@ -501,7 +501,7 @@ fn direct_wall_solves_reject_invalid_wall_attributes() {
 #[test]
 fn diagonal_opening_pair_changes_static_displacement_at_horizontal_gap_boundary() {
     let solve = |mode, openings| {
-        let mut model = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+        let mut model = fixture(Dof::Ux, 100_000.0);
         model.multi_opening_mode = mode;
         model.wall_attrs = vec![WallAttr {
             elem: ElemId(4),
@@ -547,7 +547,7 @@ fn opening_wall_classification_uses_individual_openings_and_side_columns() {
         height,
         offset: Some([x, z]),
     };
-    let mut input = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    let mut input = fixture(Dof::Ux, 100_000.0);
     input.stories[1].elevation = Some(3400.0);
     input.stories[1].sl_offset_mm = Some(-400.0);
     input.wall_attrs = vec![WallAttr {
@@ -670,7 +670,7 @@ fn rc_opening_with_an_unresolved_story_level_cannot_use_misc_wall_stiffness() {
 }
 
 fn rc_opening_threshold_model(column_size_mm: f64, width_mm: f64, height_mm: f64) -> Model {
-    let mut input = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    let mut input = fixture(Dof::Ux, 100_000.0);
     for node in &mut input.nodes[2..4] {
         node.coord[2] = 4000.0;
     }
@@ -706,7 +706,7 @@ fn rc_opening_threshold_model(column_size_mm: f64, width_mm: f64, height_mm: f64
 
 #[test]
 fn opening_reaching_the_offset_slab_and_upper_girder_is_misc_wall() {
-    let mut input = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    let mut input = fixture(Dof::Ux, 100_000.0);
     input.wall_attrs = vec![WallAttr {
         elem: ElemId(4),
         opening_area: 0.0,
@@ -756,7 +756,7 @@ fn opening_reaching_the_offset_slab_and_upper_girder_is_misc_wall() {
 
 #[test]
 fn beam_top_height_uses_the_wall_plates_setting() {
-    let mut input = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    let mut input = fixture(Dof::Ux, 100_000.0);
     input.stories[1].elevation = Some(3500.0);
     input.stories[1].sl_offset_mm = Some(-500.0);
     input.wall_attrs = vec![WallAttr {
@@ -842,7 +842,7 @@ fn audit_rc_wall_opening_linear_response() {
             MultiOpeningMode::Auto,
         ] {
             for (name, openings) in &cases {
-                let mut horizontal = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+                let mut horizontal = fixture(Dof::Ux, 100_000.0);
                 horizontal.multi_opening_mode = mode;
                 horizontal.wall_attrs = vec![WallAttr {
                     elem: ElemId(4),
@@ -1021,68 +1021,64 @@ fn opening_audit_plate_expansion(direct: &Model) -> Model {
 }
 
 #[test]
-fn rc_wall_capacity_uses_both_physical_columns_for_each_representation() {
-    for kind in KINDS {
-        let mut model = fixture(kind, Dof::Ux, 100_000.0);
-        let index = WallSideColumnIndex::build(&model);
-        let bindings = index.wall_replacement_bindings(ElemId(4)).unwrap();
-        assert_eq!(bindings.len(), 2);
-        for side in 0..2 {
-            let binding = bindings.iter().find(|b| b.side == side).unwrap();
-            assert_eq!(binding.column, ElemId(side as u32));
-            assert_eq!(binding.role, WallSideColumnRole::RcReplacement);
-            assert_eq!(binding.frame_use, Some(FrameSectionUse::Column));
-        }
-        // D=4400、d=4200、j=3675、A=1040000、te=236.36363636363637、左右8D20、N=0。
-        for (method, expected_n) in [
-            (RcWallShearMethod::ArakawaMin, 1_841_981.398_546_544_4),
-            (RcWallShearMethod::ArakawaMean, 2_292_376.310_855_940_4),
-        ] {
-            model.stress_cfg.rc_wall_shear_method = method;
-            let qu_n = WallElement::directional_shear_capacity_at_reference(
-                &model.elements[4],
-                &model,
-                StrengthBasis::Nominal,
-                0.0,
-                [1.0, 1.0],
-            )
-            .unwrap();
-            close(qu_n[0], expected_n, 1e-6);
-            close(qu_n[1], expected_n, 1e-6);
-        }
+fn rc壁の耐力は左右の実側柱を考慮する() {
+    let mut model = fixture(Dof::Ux, 100_000.0);
+    let index = WallSideColumnIndex::build(&model);
+    let bindings = index.wall_replacement_bindings(ElemId(4)).unwrap();
+    assert_eq!(bindings.len(), 2);
+    for side in 0..2 {
+        let binding = bindings.iter().find(|b| b.side == side).unwrap();
+        assert_eq!(binding.column, ElemId(side as u32));
+        assert_eq!(binding.role, WallSideColumnRole::RcReplacement);
+        assert_eq!(binding.frame_use, Some(FrameSectionUse::Column));
+    }
+    // D=4400、d=4200、j=3675、A=1040000、te=236.36363636363637、左右8D20、N=0。
+    for (method, expected_n) in [
+        (RcWallShearMethod::ArakawaMin, 1_841_981.398_546_544_4),
+        (RcWallShearMethod::ArakawaMean, 2_292_376.310_855_940_4),
+    ] {
+        model.stress_cfg.rc_wall_shear_method = method;
+        let qu_n = WallElement::directional_shear_capacity_at_reference(
+            &model.elements[4],
+            &model,
+            StrengthBasis::Nominal,
+            0.0,
+            [1.0, 1.0],
+        )
+        .unwrap();
+        close(qu_n[0], expected_n, 1e-6);
+        close(qu_n[1], expected_n, 1e-6);
     }
 }
 
 #[test]
 fn rc_wall_capacity_keeps_explicit_local_directional_span_ratios() {
-    for kind in KINDS {
-        let mut model = fixture(kind, Dof::Ux, 100_000.0);
-        for (method, expected_n) in [
-            (
-                RcWallShearMethod::ArakawaMin,
-                [1_841_981.398_546_544_4, 1_248_245.154_081_532],
-            ),
-            (
-                RcWallShearMethod::ArakawaMean,
-                [2_292_376.310_855_940_4, 1_825_520.720_255_426],
-            ),
-        ] {
-            model.stress_cfg.rc_wall_shear_method = method;
-            let qu_n = WallElement::directional_shear_capacity_at_reference(
-                &model.elements[4],
-                &model,
-                StrengthBasis::Nominal,
-                0.0,
-                [1.0, 2.0],
-            )
-            .unwrap();
-            close(qu_n[0], expected_n[0], 1e-6);
-            close(qu_n[1], expected_n[1], 1e-6);
-        }
+    let mut model = fixture(Dof::Ux, 100_000.0);
+    for (method, expected_n) in [
+        (
+            RcWallShearMethod::ArakawaMin,
+            [1_841_981.398_546_544_4, 1_248_245.154_081_532],
+        ),
+        (
+            RcWallShearMethod::ArakawaMean,
+            [2_292_376.310_855_940_4, 1_825_520.720_255_426],
+        ),
+    ] {
+        model.stress_cfg.rc_wall_shear_method = method;
+        let qu_n = WallElement::directional_shear_capacity_at_reference(
+            &model.elements[4],
+            &model,
+            StrengthBasis::Nominal,
+            0.0,
+            [1.0, 2.0],
+        )
+        .unwrap();
+        close(qu_n[0], expected_n[0], 1e-6);
+        close(qu_n[1], expected_n[1], 1e-6);
     }
 }
 
-fn fixture(kind: ElementKind, dof: Dof, total_force_n: f64) -> Model {
+fn fixture(dof: Dof, total_force_n: f64) -> Model {
     let mut model = rc_wall_side_column_model::expanded_model();
     model.materials[0].young = 30_000.0;
     model.materials[0].shear = Some(12_500.0);
@@ -1118,9 +1114,6 @@ fn fixture(kind: ElementKind, dof: Dof, total_force_n: f64) -> Model {
         *section = resized;
     }
     for element in &mut model.elements {
-        if element.id.0 < 2 {
-            element.kind = kind;
-        }
         element.rigid_zone = RigidZone {
             local_z_mm: None,
             local_z_source: None,
@@ -1338,14 +1331,14 @@ fn check_lateral_reactions(
     }
 }
 
-fn lateral_work(kind: ElementKind) -> [f64; 5] {
+fn lateral_work() -> [f64; 5] {
     let mut previous_disp = [[0.0; 6]; 4];
     let mut previous_forces = [[[0.0; 6]; 4]; 5];
     let mut previous_load = [[0.0; 6]; 4];
     let mut work_n_mm = [0.0; 5];
     let mut external_work_n_mm = 0.0;
     for total_force_n in [0.0, 50_000.0, 100_000.0] {
-        let model = fixture(kind, Dof::Ux, total_force_n);
+        let model = fixture(Dof::Ux, total_force_n);
         let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
         let forces = element_nodal_forces(&model, &result);
         let mut nodal_load = [[0.0; 6]; 4];
@@ -1387,8 +1380,8 @@ fn lateral_work(kind: ElementKind) -> [f64; 5] {
     work_n_mm
 }
 
-fn steel_fixture(kind: ElementKind, total_force_n: f64) -> Model {
-    let mut model = fixture(kind, Dof::Ux, total_force_n);
+fn steel_fixture(total_force_n: f64) -> Model {
+    let mut model = fixture(Dof::Ux, total_force_n);
     let steel = &mut model.materials[0];
     steel.name = "人工鋼材".into();
     steel.category = MaterialCategory::Steel;
@@ -1490,87 +1483,85 @@ fn wall_system_signed_rotated_and_reordered_states_match_independent_reference()
     let displacement = 0.037_578_397_335_372_87;
     let wall_q = 100_000.0;
     let wall_z = 37_500.0;
-    for kind in KINDS {
-        for sign in [-1.0, 1.0] {
-            for rotated in [false, true] {
-                for reversed_wall in [false, true] {
-                    for reversed_columns in [false, true] {
-                        println!("kind={kind:?}, sign={sign}, rotated={rotated}, reversed_wall={reversed_wall}, reversed_columns={reversed_columns}");
-                        let mut model = fixture(kind, Dof::Ux, sign * 100_000.0);
-                        orient_fixture(&mut model, rotated, reversed_wall, reversed_columns);
-                        let dof = if rotated { Dof::Uy } else { Dof::Ux };
-                        let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
-                        check_displacements(&result, dof, sign * displacement);
-                        close(
-                            sign * 100_000.0 / result.disp[2][dof as usize],
-                            stiffness,
-                            0.003,
-                        );
-                        close(projected_stiffness(&model, dof), stiffness, 0.003);
-                        let forces = element_nodal_forces(&model, &result);
-                        let mut reactions = [[0.0; 6]; 4];
-                        for (e, element) in forces.iter().enumerate() {
-                            for (node, force) in element.iter().enumerate() {
-                                let mut expected = [0.0; 6];
-                                if e == 4 {
-                                    expected[0] = if node < 2 { -wall_q } else { wall_q } / 2.0;
-                                    expected[2] = if node % 2 == 0 { -wall_z } else { wall_z };
-                                }
-                                let expected = rotate_z90(expected.map(|v| sign * v), rotated);
-                                for d in 0..6 {
-                                    close(force[d], expected[d], if d < 3 { 1e-5 } else { 0.01 });
-                                    reactions[node][d] += force[d];
-                                }
-                            }
-                        }
-                        for load in &model.load_cases[0].nodal {
-                            for (reaction, force) in
-                                reactions[load.node.index()].iter_mut().zip(load.values)
-                            {
-                                *reaction -= force;
-                            }
-                        }
-                        let mut balance = [0.0; 6];
-                        for (node, reaction) in reactions.iter().enumerate() {
+    for sign in [-1.0, 1.0] {
+        for rotated in [false, true] {
+            for reversed_wall in [false, true] {
+                for reversed_columns in [false, true] {
+                    println!("sign={sign}, rotated={rotated}, reversed_wall={reversed_wall}, reversed_columns={reversed_columns}");
+                    let mut model = fixture(Dof::Ux, sign * 100_000.0);
+                    orient_fixture(&mut model, rotated, reversed_wall, reversed_columns);
+                    let dof = if rotated { Dof::Uy } else { Dof::Ux };
+                    let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
+                    check_displacements(&result, dof, sign * displacement);
+                    close(
+                        sign * 100_000.0 / result.disp[2][dof as usize],
+                        stiffness,
+                        0.003,
+                    );
+                    close(projected_stiffness(&model, dof), stiffness, 0.003);
+                    let forces = element_nodal_forces(&model, &result);
+                    let mut reactions = [[0.0; 6]; 4];
+                    for (e, element) in forces.iter().enumerate() {
+                        for (node, force) in element.iter().enumerate() {
                             let mut expected = [0.0; 6];
-                            if node < 2 {
-                                expected[0] = -50_000.0;
+                            if e == 4 {
+                                expected[0] = if node < 2 { -wall_q } else { wall_q } / 2.0;
+                                expected[2] = if node % 2 == 0 { -wall_z } else { wall_z };
                             }
-                            expected[2] = if node % 2 == 0 { -wall_z } else { wall_z };
                             let expected = rotate_z90(expected.map(|v| sign * v), rotated);
                             for d in 0..6 {
-                                close(reaction[d], expected[d], if d < 3 { 1e-5 } else { 0.01 });
+                                close(force[d], expected[d], if d < 3 { 1e-5 } else { 0.01 });
+                                reactions[node][d] += force[d];
                             }
-                            let mut net = *reaction;
-                            for load in model.load_cases[0]
-                                .nodal
-                                .iter()
-                                .filter(|l| l.node.index() == node)
-                            {
-                                for (v, p) in net.iter_mut().zip(load.values) {
-                                    *v += p;
-                                }
-                            }
-                            for d in 0..6 {
-                                balance[d] += net[d];
-                            }
-                            let [x, y, z] = model.nodes[node].coord;
-                            balance[3] += y * net[2] - z * net[1];
-                            balance[4] += z * net[0] - x * net[2];
-                            balance[5] += x * net[1] - y * net[0];
                         }
-                        for (d, value) in balance.into_iter().enumerate() {
-                            close(value, 0.0, if d < 3 { 1e-5 } else { 0.01 });
-                        }
-                        let upper =
-                            std::array::from_fn::<_, 3, _>(|d| forces[4][2][d] + forces[4][3][d]);
-                        let winding = if reversed_wall { -1.0 } else { 1.0 };
-                        let local_q = winding * upper[dof as usize];
-                        close(local_q, winding * sign * wall_q, 1e-5);
-                        close(upper[0], if rotated { 0.0 } else { sign * wall_q }, 1e-5);
-                        close(upper[1], if rotated { sign * wall_q } else { 0.0 }, 1e-5);
-                        states += 1;
                     }
+                    for load in &model.load_cases[0].nodal {
+                        for (reaction, force) in
+                            reactions[load.node.index()].iter_mut().zip(load.values)
+                        {
+                            *reaction -= force;
+                        }
+                    }
+                    let mut balance = [0.0; 6];
+                    for (node, reaction) in reactions.iter().enumerate() {
+                        let mut expected = [0.0; 6];
+                        if node < 2 {
+                            expected[0] = -50_000.0;
+                        }
+                        expected[2] = if node % 2 == 0 { -wall_z } else { wall_z };
+                        let expected = rotate_z90(expected.map(|v| sign * v), rotated);
+                        for d in 0..6 {
+                            close(reaction[d], expected[d], if d < 3 { 1e-5 } else { 0.01 });
+                        }
+                        let mut net = *reaction;
+                        for load in model.load_cases[0]
+                            .nodal
+                            .iter()
+                            .filter(|l| l.node.index() == node)
+                        {
+                            for (v, p) in net.iter_mut().zip(load.values) {
+                                *v += p;
+                            }
+                        }
+                        for d in 0..6 {
+                            balance[d] += net[d];
+                        }
+                        let [x, y, z] = model.nodes[node].coord;
+                        balance[3] += y * net[2] - z * net[1];
+                        balance[4] += z * net[0] - x * net[2];
+                        balance[5] += x * net[1] - y * net[0];
+                    }
+                    for (d, value) in balance.into_iter().enumerate() {
+                        close(value, 0.0, if d < 3 { 1e-5 } else { 0.01 });
+                    }
+                    let upper =
+                        std::array::from_fn::<_, 3, _>(|d| forces[4][2][d] + forces[4][3][d]);
+                    let winding = if reversed_wall { -1.0 } else { 1.0 };
+                    let local_q = winding * upper[dof as usize];
+                    close(local_q, winding * sign * wall_q, 1e-5);
+                    close(upper[0], if rotated { 0.0 } else { sign * wall_q }, 1e-5);
+                    close(upper[1], if rotated { sign * wall_q } else { 0.0 }, 1e-5);
+                    states += 1;
                 }
             }
         }
@@ -1584,71 +1575,69 @@ fn rc_wall_stiffness_forces_reactions_and_work_match_independent_reference() {
     const STIFFNESS_N_MM: f64 = 2_661_103.375_631_965_7;
     const DISPLACEMENT_MM: f64 = 0.037_578_397_335_372_87;
 
-    for kind in KINDS {
-        let model = fixture(kind, Dof::Ux, 100_000.0);
-        let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
-        let forces = element_nodal_forces(&model, &result);
-        for (node, force) in forces[4].iter().enumerate() {
-            close(force[0], if node < 2 { -50_000.0 } else { 50_000.0 }, 1e-5);
-            close(
-                force[2],
-                if node % 2 == 0 { -37_500.0 } else { 37_500.0 },
-                1e-5,
-            );
-        }
-        for element in &forces[..4] {
-            for node in element {
-                for (d, value) in node.iter().enumerate() {
-                    close(*value, 0.0, if d < 3 { 1e-5 } else { 0.01 });
-                }
-            }
-        }
-        check_lateral_reactions(&model, &forces, 100_000.0, 100_000.0, 0.0);
-        let work = lateral_work(kind);
-        close(work[4], 1_878.919_866_768_643_3, 1e-6);
-        for value in &work[..4] {
-            close(*value, 0.0, 1e-6);
-        }
-        println!("{kind:?}: RC wall work={} Nmm", work[4]);
-        check_displacements(&result, Dof::Ux, DISPLACEMENT_MM);
-        close(100_000.0 / result.disp[2][0], STIFFNESS_N_MM, 0.003);
-        close(projected_stiffness(&model, Dof::Ux), STIFFNESS_N_MM, 0.003);
-        assert_eq!(result.member_forces.len(), 5);
-        for id in [ElemId(0), ElemId(1)] {
-            let forces = &result
-                .member_forces
-                .iter()
-                .find(|(i, _)| *i == id)
-                .unwrap()
-                .1;
-            assert!(forces.at.len() >= 2);
-            for (_, f) in &forces.at {
-                close(f[1], 0.0, 1e-5);
-                close(f[5], 0.0, 0.01);
-            }
-        }
-        let virtual_column = &result
-            .member_forces
-            .iter()
-            .find(|(id, _)| *id == ElemId(4))
-            .unwrap()
-            .1;
-        assert!(virtual_column.at.len() >= 2);
-        for (xi, f) in &virtual_column.at {
-            close(f[0], 0.0, 1e-5);
-            close(f[1], -100_000.0, 1e-5);
-            close(f[5], 150_000_000.0 - 300_000_000.0 * xi, 0.01);
-        }
-        let wall_force = wall_nodal_force(&model, &result);
-        close(wall_force[2][0] + wall_force[3][0], 100_000.0, 1e-5);
-        close(wall_force[0][0] + wall_force[1][0], -100_000.0, 1e-5);
-        println!(
-            "{kind:?}: lateral K={}, ux={}, Qw={}",
-            100_000.0 / result.disp[2][0],
-            result.disp[2][0],
-            wall_force[2][0] + wall_force[3][0]
+    let model = fixture(Dof::Ux, 100_000.0);
+    let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
+    let forces = element_nodal_forces(&model, &result);
+    for (node, force) in forces[4].iter().enumerate() {
+        close(force[0], if node < 2 { -50_000.0 } else { 50_000.0 }, 1e-5);
+        close(
+            force[2],
+            if node % 2 == 0 { -37_500.0 } else { 37_500.0 },
+            1e-5,
         );
     }
+    for element in &forces[..4] {
+        for node in element {
+            for (d, value) in node.iter().enumerate() {
+                close(*value, 0.0, if d < 3 { 1e-5 } else { 0.01 });
+            }
+        }
+    }
+    check_lateral_reactions(&model, &forces, 100_000.0, 100_000.0, 0.0);
+    let work = lateral_work();
+    close(work[4], 1_878.919_866_768_643_3, 1e-6);
+    for value in &work[..4] {
+        close(*value, 0.0, 1e-6);
+    }
+    println!("RC wall work={} Nmm", work[4]);
+    check_displacements(&result, Dof::Ux, DISPLACEMENT_MM);
+    close(100_000.0 / result.disp[2][0], STIFFNESS_N_MM, 0.003);
+    close(projected_stiffness(&model, Dof::Ux), STIFFNESS_N_MM, 0.003);
+    assert_eq!(result.member_forces.len(), 5);
+    for id in [ElemId(0), ElemId(1)] {
+        let forces = &result
+            .member_forces
+            .iter()
+            .find(|(i, _)| *i == id)
+            .unwrap()
+            .1;
+        assert!(forces.at.len() >= 2);
+        for (_, f) in &forces.at {
+            close(f[1], 0.0, 1e-5);
+            close(f[5], 0.0, 0.01);
+        }
+    }
+    let virtual_column = &result
+        .member_forces
+        .iter()
+        .find(|(id, _)| *id == ElemId(4))
+        .unwrap()
+        .1;
+    assert!(virtual_column.at.len() >= 2);
+    for (xi, f) in &virtual_column.at {
+        close(f[0], 0.0, 1e-5);
+        close(f[1], -100_000.0, 1e-5);
+        close(f[5], 150_000_000.0 - 300_000_000.0 * xi, 0.01);
+    }
+    let wall_force = wall_nodal_force(&model, &result);
+    close(wall_force[2][0] + wall_force[3][0], 100_000.0, 1e-5);
+    close(wall_force[0][0] + wall_force[1][0], -100_000.0, 1e-5);
+    println!(
+        "lateral K={}, ux={}, Qw={}",
+        100_000.0 / result.disp[2][0],
+        result.disp[2][0],
+        wall_force[2][0] + wall_force[3][0]
+    );
 }
 
 #[test]
@@ -1658,44 +1647,42 @@ fn steel_walls_are_rejected_before_static_modal_and_incremental_analysis() {
     use sepika_solver::nonlinear::pushover::pushover_analysis;
     use sepika_solver::statics::analysis::SeismicDir;
 
-    for kind in KINDS {
-        let mut model = steel_fixture(kind, 100_000.0);
-        let reason = model.validate_wall_primary_materials().unwrap_err();
-        assert!(reason.contains("鋼板壁 ID 4"), "{reason}");
-        assert!(reason.contains("重量は荷重として入力"), "{reason}");
-        let error = linear_static_once(&model, LoadCaseId(0)).err().unwrap();
-        assert!(error.to_string().contains(&reason), "{error}");
-        let dofmap = DofMap::build(&model);
-        let reducer = Reducer::build(&model, &dofmap);
-        let error = solve_eigen(&model, &dofmap, &reducer, 1).unwrap_err();
-        assert!(error.to_string().contains(&reason), "{error}");
-        let error = pushover_analysis::<mechanics::Mechanics>(
-            &model,
-            &dofmap,
-            &reducer,
-            SeismicDir::X,
-            1,
-            1.0,
-            &[],
-        )
-        .err()
-        .unwrap();
-        assert!(error.contains(&reason), "{error}");
+    let mut model = steel_fixture(100_000.0);
+    let reason = model.validate_wall_primary_materials().unwrap_err();
+    assert!(reason.contains("鋼板壁 ID 4"), "{reason}");
+    assert!(reason.contains("重量は荷重として入力"), "{reason}");
+    let error = linear_static_once(&model, LoadCaseId(0)).err().unwrap();
+    assert!(error.to_string().contains(&reason), "{error}");
+    let dofmap = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &dofmap);
+    let error = solve_eigen(&model, &dofmap, &reducer, 1).unwrap_err();
+    assert!(error.to_string().contains(&reason), "{error}");
+    let error = pushover_analysis::<mechanics::Mechanics>(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        1,
+        1.0,
+        &[],
+    )
+    .err()
+    .unwrap();
+    assert!(error.contains(&reason), "{error}");
 
-        model.wall_attrs.push(WallAttr {
-            elem: ElemId(4),
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            slit: WallSlit {
-                column_face: [true, true],
-                beam_face: [true, true],
-            },
-            openings: vec![],
-            finish_intensity: 0.0,
-        });
-        let error = linear_static_once(&model, LoadCaseId(0)).err().unwrap();
-        assert!(error.to_string().contains(&reason), "{error}");
-    }
+    model.wall_attrs.push(WallAttr {
+        elem: ElemId(4),
+        opening_area: 0.0,
+        opening_weight: 0.0,
+        slit: WallSlit {
+            column_face: [true, true],
+            beam_face: [true, true],
+        },
+        openings: vec![],
+        finish_intensity: 0.0,
+    });
+    let error = linear_static_once(&model, LoadCaseId(0)).err().unwrap();
+    assert!(error.to_string().contains(&reason), "{error}");
 }
 
 #[test]
@@ -1704,54 +1691,52 @@ fn rc_wall_axial_stiffness_and_column_forces_match_independent_reference() {
     const STIFFNESS_N_MM: f64 = 11_200_000.0;
     const TOTAL_FORCE_N: f64 = 112_000.0;
     const VIRTUAL_COLUMN_FORCE_N: f64 = 80_000.0;
-    for kind in KINDS {
-        let model = fixture(kind, Dof::Uz, TOTAL_FORCE_N);
-        let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
-        check_displacements(&result, Dof::Uz, 0.01);
-        close(TOTAL_FORCE_N / result.disp[2][2], STIFFNESS_N_MM, 0.012);
-        close(projected_stiffness(&model, Dof::Uz), STIFFNESS_N_MM, 0.012);
-        assert_eq!(result.member_forces.len(), 5);
-        for id in [ElemId(0), ElemId(1), ElemId(4)] {
-            let forces = &result
-                .member_forces
-                .iter()
-                .find(|(i, _)| *i == id)
-                .unwrap()
-                .1;
-            let expected_n = if id == ElemId(4) {
-                VIRTUAL_COLUMN_FORCE_N
-            } else {
-                16_000.0
-            };
-            assert!(forces.at.len() >= 2);
-            for (_, f) in &forces.at {
-                close(f[0], expected_n, 1e-5);
-                for &q in &f[1..3] {
-                    close(q, 0.0, 1e-5);
-                }
-                for &moment in &f[3..6] {
-                    close(moment, 0.0, 0.01);
-                }
+    let model = fixture(Dof::Uz, TOTAL_FORCE_N);
+    let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
+    check_displacements(&result, Dof::Uz, 0.01);
+    close(TOTAL_FORCE_N / result.disp[2][2], STIFFNESS_N_MM, 0.012);
+    close(projected_stiffness(&model, Dof::Uz), STIFFNESS_N_MM, 0.012);
+    assert_eq!(result.member_forces.len(), 5);
+    for id in [ElemId(0), ElemId(1), ElemId(4)] {
+        let forces = &result
+            .member_forces
+            .iter()
+            .find(|(i, _)| *i == id)
+            .unwrap()
+            .1;
+        let expected_n = if id == ElemId(4) {
+            VIRTUAL_COLUMN_FORCE_N
+        } else {
+            16_000.0
+        };
+        assert!(forces.at.len() >= 2);
+        for (_, f) in &forces.at {
+            close(f[0], expected_n, 1e-5);
+            for &q in &f[1..3] {
+                close(q, 0.0, 1e-5);
+            }
+            for &moment in &f[3..6] {
+                close(moment, 0.0, 0.01);
             }
         }
-        let wall_force = wall_nodal_force(&model, &result);
-        close(
-            wall_force[2][2] + wall_force[3][2],
-            VIRTUAL_COLUMN_FORCE_N,
-            1e-5,
-        );
-        close(
-            wall_force[0][2] + wall_force[1][2],
-            -VIRTUAL_COLUMN_FORCE_N,
-            1e-5,
-        );
-        println!(
-            "{kind:?}: axial K={}, uz={}, wall N={}",
-            TOTAL_FORCE_N / result.disp[2][2],
-            result.disp[2][2],
-            wall_force[2][2] + wall_force[3][2]
-        );
     }
+    let wall_force = wall_nodal_force(&model, &result);
+    close(
+        wall_force[2][2] + wall_force[3][2],
+        VIRTUAL_COLUMN_FORCE_N,
+        1e-5,
+    );
+    close(
+        wall_force[0][2] + wall_force[1][2],
+        -VIRTUAL_COLUMN_FORCE_N,
+        1e-5,
+    );
+    println!(
+        "axial K={}, uz={}, wall N={}",
+        TOTAL_FORCE_N / result.disp[2][2],
+        result.disp[2][2],
+        wall_force[2][2] + wall_force[3][2]
+    );
 }
 
 #[test]
@@ -1762,7 +1747,7 @@ fn rc_opening_reduces_shear_stiffness_while_linear_wall_uses_gross_ea_and_ei() {
         (Dof::Ux, 100_000.0, 0.057_546_174_486_445_126),
         (Dof::Uz, 112_000.0, 0.01),
     ] {
-        let mut model = fixture(ElementKind::Beam, dof, load_n);
+        let mut model = fixture(dof, load_n);
         let Some(SectionShape::RcWall { thickness, bars }) = model.sections[2].shape.as_mut()
         else {
             unreachable!();
@@ -1793,7 +1778,7 @@ fn rc_opening_reduces_shear_stiffness_while_linear_wall_uses_gross_ea_and_ei() {
 #[test]
 fn rc_opening_without_side_columns_keeps_the_non_seismic_wall_stiffness() {
     let load_n = 0.01;
-    let mut model = fixture(ElementKind::Beam, Dof::Uz, load_n);
+    let mut model = fixture(Dof::Uz, load_n);
     model.elements.retain(|element| element.id.0 >= 2);
     model.wall_attrs.push(WallAttr {
         elem: ElemId(4),

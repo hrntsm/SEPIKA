@@ -134,7 +134,7 @@ pub fn fixture(shape: Option<SectionShape>, category: MaterialCategory) -> Model
     }
 }
 
-pub fn wall_connection_fixture(kind: ElementKind) -> Model {
+pub fn wall_connection_fixture() -> Model {
     use sepika_core::model::FrameSectionUse;
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar};
     let mut model = fixture(
@@ -197,7 +197,7 @@ pub fn wall_connection_fixture(kind: ElementKind) -> Model {
         .into_iter()
         .map(|(id, a, b, section)| ElementData {
             id: ElemId(id),
-            kind,
+            kind: ElementKind::Beam,
             nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
             section: Some(SectionId(section)),
             local_axis: LocalAxis {

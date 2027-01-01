@@ -12,3 +12,10 @@ pub mod sample;
 pub mod section_view;
 pub mod story_response;
 pub mod summary;
+
+#[cfg(test)]
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
+#[cfg(test)]
+#[path = "../../sepika-core/tests/support/rc_rebar_model.rs"]
+mod rc_rebar_model;

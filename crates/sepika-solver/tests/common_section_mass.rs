@@ -24,8 +24,7 @@ use wall_side_column_fixture::{fixture, rebar, wall_connection_fixture};
 
 #[test]
 fn mass_assembly_rejects_invalid_wall_side_column_frame_before_building_behavior() {
-    let kind = ElementKind::Beam;
-    let mut model = wall_connection_fixture(kind);
+    let mut model = wall_connection_fixture();
     model.elements[0].local_axis.ref_vector = [f64::NAN, 0.0, 0.0];
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
@@ -51,7 +50,7 @@ fn mass_assembly_rejects_invalid_wall_side_column_frame_before_building_behavior
     for error in errors {
         assert!(
             matches!(&error, SolveError::InvalidInput(reason) if reason.contains("部材 ID 0") && reason.contains("断面参照方向")),
-            "{kind:?}: {error:?}"
+            "{error:?}"
         );
     }
     let error = sepika_element::factory::ensure_wall_side_column_analysis(
@@ -71,8 +70,7 @@ fn mass_assembly_rejects_invalid_wall_side_column_frame_before_building_behavior
 fn wall_connection_options_gate_uses_actual_analysis_and_mass_path() {
     use sepika_element::factory::{build_behavior, ensure_wall_side_column_analysis};
     use sepika_element::frame::panel_offset::{PanelEnd, PanelOffsetMember};
-    let kind = ElementKind::Beam;
-    let mut model = wall_connection_fixture(kind);
+    let mut model = wall_connection_fixture();
     let index = sepika_core::model::WallSideColumnIndex::build(&model);
     assert_eq!(index.replacement_bindings(ElemId(0)).unwrap().len(), 1);
     assert!(ensure_wall_side_column_analysis(&model, None, "線形解析", None).is_ok());
@@ -207,8 +205,7 @@ fn wall_connection_options_gate_uses_actual_analysis_and_mass_path() {
 #[test]
 fn wall_connection_gate_accepts_ordinary_frames_and_rejects_steel_walls() {
     use sepika_element::factory::ensure_wall_side_column_analysis;
-    let representation = ElementKind::Beam;
-    let mut ordinary = wall_connection_fixture(representation);
+    let mut ordinary = wall_connection_fixture();
     ordinary
         .elements
         .retain(|element| element.kind != ElementKind::Wall);
@@ -216,7 +213,7 @@ fn wall_connection_gate_accepts_ordinary_frames_and_rejects_steel_walls() {
     ordinary.wall_plates.clear();
     ordinary.wall_regions.clear();
     ordinary.wall_assignment_regions = Default::default();
-    let mut steel = wall_connection_fixture(representation);
+    let mut steel = wall_connection_fixture();
     for (index, target_section) in steel.sections.iter_mut().enumerate().take(2) {
         let mut section = SectionShape::SteelBox {
             height: 600.0,
@@ -303,15 +300,12 @@ fn verify_direct_and_public(model: &Model, mass_t: f64) {
         AnalysisKind::Incremental,
     )
     .unwrap_or_else(|reason| panic!("{:?}: {reason}", model.sections[0].shape));
+    let dofmap = DofMap::build(model);
     for opt in [MassOption::Lumped, MassOption::Consistent] {
         for elem in [&beam as &dyn ElementBehavior, &fiber] {
             assert_mass(&elem.mass_matrix(opt), mass_t, opt);
         }
-        let kind = ElementKind::Beam;
-        let mut model = model.clone();
-        model.elements[0].kind = kind;
-        let dofmap = DofMap::build(&model);
-        let global = assemble_global_m(&model, &dofmap, opt).unwrap().to_dense();
+        let global = assemble_global_m(model, &dofmap, opt).unwrap().to_dense();
         for d in 0..3 {
             let indices = [
                 dofmap.active(d).unwrap() as usize,
@@ -553,9 +547,7 @@ fn public_mass_rejects_invalid_dimensions_radii_and_required_materials_before_fa
 
 #[test]
 fn public_eigen_and_timehistories_use_projected_common_mass_for_elastic_axial_response() {
-    let kind = ElementKind::Beam;
     let mut model = fixture(None, MaterialCategory::Steel);
-    model.elements[0].kind = kind;
     model.sections[0].area = 20000.0;
     model.sections[0].width = 100.0;
     model.sections[0].depth = 200.0;
@@ -675,8 +667,7 @@ fn beam_delegates_share_both_mass_forms_and_reject_the_same_resolver_failure() {
 fn linear_time_history_entries_preserve_actual_wall_options_reason() {
     use sepika_element::factory::ensure_wall_side_column_analysis;
     use sepika_solver::statics::analysis::Analysis;
-    let kind = ElementKind::Beam;
-    let mut model = wall_connection_fixture(kind);
+    let mut model = wall_connection_fixture();
     model.wall_plates[0].dl_support = Some(sepika_core::model::WallDlSupport::LowerBeam);
     for element in &mut model.elements[..2] {
         element.end_cond = [EndCondition::Fixed, EndCondition::Pinned];
@@ -732,9 +723,8 @@ fn linear_time_history_entries_preserve_actual_wall_options_reason() {
 #[test]
 fn beam_736_wall_column_mass_gate_returns_finite_input_stiffness_diagnostics() {
     use sepika_solver::dynamic::eigen::solve_eigen_with_solver;
-    let kind = ElementKind::Beam;
     for g in [80_000.0, f64::MAX] {
-        let mut model = wall_connection_fixture(kind);
+        let mut model = wall_connection_fixture();
         for node in &mut model.nodes {
             node.restraint = Dof6Mask::FIXED;
         }
@@ -753,7 +743,7 @@ fn beam_736_wall_column_mass_gate_returns_finite_input_stiffness_diagnostics() {
             ("eigen_with_solver", eigen_with_solver),
             ("mass", mass),
         ] {
-            println!("{kind:?}, G={g:e}, {entry}: {result:?}");
+            println!("G={g:e}, {entry}: {result:?}");
             if g == 80_000.0 {
                 result.unwrap();
             } else {
@@ -771,7 +761,6 @@ fn beam_736_wall_column_mass_gate_returns_finite_input_stiffness_diagnostics() {
 
 #[test]
 fn eccentric_ground_motion_drives_free_rotation_with_restrained_translations() {
-    let kind = ElementKind::Beam;
     for offset_mm in [-100.0_f64, 0.0, 100.0] {
         let mut model = fixture(None, MaterialCategory::Steel);
         model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
@@ -783,7 +772,6 @@ fn eccentric_ground_motion_drives_free_rotation_with_restrained_translations() {
         model.sections[0].as_y = 1e100;
         model.sections[0].as_z = 1e100;
         model.materials[0].fy = Some(1e10);
-        model.elements[0].kind = kind;
         model.elements[0].end_offsets_mm = [[0.0, 0.0, offset_mm]; 2];
         model.elements[0].plastic_zone = Some(300.0);
         model.nodes[0].restraint = Dof6Mask::FIXED;
@@ -846,7 +834,7 @@ fn eccentric_ground_motion_drives_free_rotation_with_restrained_translations() {
             let first = result.recording.unwrap().node_disp[1][1][4];
             assert!(
                 (first - expected).abs() < 1e-10 * expected.abs().max(1e-12),
-                "{kind:?} e={offset_mm}: {first} != {expected}"
+                "e={offset_mm}: {first} != {expected}"
             );
         }
     }

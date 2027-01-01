@@ -9,6 +9,8 @@ use sepika_load::story_gen::{
 };
 use sepika_solver::statics::analysis::rigid_floor_response;
 
+#[path = "../../sepika-core/tests/support/rc_rebar_model.rs"]
+mod rc_rebar_model;
 #[path = "../../sepika-solver/tests/support/rc_wall_side_column_model.rs"]
 mod rc_wall_side_column_model;
 
@@ -123,7 +125,7 @@ fn analysis_jobs_reject_a_damper_attr_before_assigning_its_number_to_a_wall() {
         compute_seismic(model.clone(), Default::default(), 0.1).err(),
         compute_pushover(model.clone(), nonlinear).err(),
         compute_time_history(model.clone(), linear, wave.clone()).err(),
-        compute_time_history(model.clone(), nonlinear, wave.clone()).err(),
+        compute_time_history(model.clone(), nonlinear, wave).err(),
         compute_lumped_mass(model.clone(), linear, None, None, None, None, None).err(),
     ] {
         assert!(
@@ -186,9 +188,7 @@ fn preparation_reports_invalid_native_wall_rebar_strength() {
     }
 }
 
-const WALL_SYSTEM_KINDS: [ElementKind; 1] = [ElementKind::Beam];
-
-fn wall_system_mass_fixture(kind: ElementKind, generated: bool) -> Model {
+fn wall_system_mass_fixture(generated: bool) -> Model {
     let mut model = if generated {
         rc_wall_side_column_model::input_model()
     } else {
@@ -214,9 +214,6 @@ fn wall_system_mass_fixture(kind: ElementKind, generated: bool) -> Model {
         *section = resized;
     }
     for element in &mut model.elements {
-        if element.id.0 < 2 {
-            element.kind = kind;
-        }
         element.rigid_zone = RigidZone {
             source_i: ZoneSource::Manual,
             source_j: ZoneSource::Manual,
@@ -254,51 +251,39 @@ fn wall_mass_close(actual_t: f64, expected_t: f64) {
 }
 
 #[test]
-fn direct_wall_factory_keeps_clear_plate_mass_with_beam_and_fiber_boundaries() {
+fn 壁の直接生成で内法の壁板質量を保ち全体組立では物理壁版idを要求する() {
     use sepika_element::behavior::MassOption;
     let expected_plate_t = 4.5813810016672365;
     let expected_matrix_t = 10.06337536263658;
-    for kind in WALL_SYSTEM_KINDS {
-        for all_boundaries in [false, true] {
-            let mut model = wall_system_mass_fixture(kind, false);
-            model.nodes[1].coord[0] = 4000.0;
-            model.nodes[3].coord[0] = 4000.0;
-            if all_boundaries {
-                for element in &mut model.elements[..4] {
-                    element.kind = kind;
+    let mut model = wall_system_mass_fixture(false);
+    model.nodes[1].coord[0] = 4000.0;
+    model.nodes[3].coord[0] = 4000.0;
+    for option in [MassOption::Lumped, MassOption::Consistent] {
+        let mut totals_t = [0.0; 3];
+        for element in &model.elements {
+            let behavior = sepika_element::factory::build_behavior(element, &model);
+            let matrix = behavior.try_mass_matrix(option).unwrap();
+            for (direction, total_t) in totals_t.iter_mut().enumerate() {
+                let mass_t = local_translation_mass(&matrix, direction);
+                if element.kind == ElementKind::Wall {
+                    wall_mass_close(mass_t, expected_plate_t);
                 }
+                *total_t += mass_t;
             }
-            for option in [MassOption::Lumped, MassOption::Consistent] {
-                let mut totals_t = [0.0; 3];
-                for element in &model.elements {
-                    let behavior = sepika_element::factory::build_behavior(element, &model);
-                    let matrix = behavior.try_mass_matrix(option).unwrap();
-                    for (direction, total_t) in totals_t.iter_mut().enumerate() {
-                        let mass_t = local_translation_mass(&matrix, direction);
-                        if element.kind == ElementKind::Wall {
-                            wall_mass_close(mass_t, expected_plate_t);
-                        }
-                        *total_t += mass_t;
-                    }
-                }
-                for total_t in totals_t {
-                    wall_mass_close(total_t, expected_matrix_t);
-                }
-            }
-            let map = sepika_core::dof::DofMap::build(&model).including_restrained_node_dofs();
-            let error = sepika_solver::common::assemble::assemble_global_m(
-                &model,
-                &map,
-                MassOption::Lumped,
-            )
-            .unwrap_err()
-            .to_string();
-            assert!(
-                error.contains("解析壁要素 4") && error.contains("物理壁版IDが未定義"),
-                "{error}"
-            );
+        }
+        for total_t in totals_t {
+            wall_mass_close(total_t, expected_matrix_t);
         }
     }
+    let map = sepika_core::dof::DofMap::build(&model).including_restrained_node_dofs();
+    let error =
+        sepika_solver::common::assemble::assemble_global_m(&model, &map, MassOption::Lumped)
+            .unwrap_err()
+            .to_string();
+    assert!(
+        error.contains("解析壁要素 4") && error.contains("物理壁版IDが未定義"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -309,103 +294,101 @@ fn prepared_wall_system_mass_separates_plate_matrix_and_base_correction_owners()
     let expected_matrix_t = 10.06337536263658;
     let expected_physical_t = 10.376632183263398;
     let expected_extra_t = 0.3132568206268196;
-    for kind in WALL_SYSTEM_KINDS {
-        for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
-            let mut model = wall_system_mass_fixture(kind, true);
-            let settings = sepika_job::settings::AnalysisSettings {
-                mass_method: method,
-                ..Default::default()
-            };
-            sepika_job::prepare::prepare_model_for_analysis(&mut model, &settings, None).unwrap();
-            model.validate_wall_weight_generation().unwrap();
-            assert_eq!(model.mass_method, method);
-            let mut node_totals_t = [0.0; 3];
-            for node in &model.nodes {
-                let mass = node.mass.unwrap_or([0.0; 6]);
-                if !model.generated_masters.contains(&node.id) {
-                    assert!(node.mass.is_none());
-                    continue;
-                }
-                let base = node.coord[2] == 0.0;
-                let expected_t = match method {
-                    MassMethod::CorrectedLumped => {
-                        if base {
-                            expected_extra_t
-                        } else {
-                            0.0
-                        }
-                    }
-                    MassMethod::LumpedOnly => {
-                        expected_matrix_t / 2.0 + if base { expected_extra_t } else { 0.0 }
-                    }
-                };
-                wall_mass_close(mass[0], expected_t);
-                wall_mass_close(mass[1], expected_t);
-                wall_mass_close(mass[2], 0.0);
-                if base {
-                    assert!(node.restraint.is_fixed(Dof::Ux));
-                    assert!(node.restraint.is_fixed(Dof::Uy));
-                    let active = DofMap::build(&model);
-                    assert!(active.active(node.id.index() * 6).is_none());
-                }
-                for direction in 0..3 {
-                    node_totals_t[direction] += mass[direction];
-                }
+    for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
+        let mut model = wall_system_mass_fixture(true);
+        let settings = sepika_job::settings::AnalysisSettings {
+            mass_method: method,
+            ..Default::default()
+        };
+        sepika_job::prepare::prepare_model_for_analysis(&mut model, &settings, None).unwrap();
+        model.validate_wall_weight_generation().unwrap();
+        assert_eq!(model.mass_method, method);
+        let mut node_totals_t = [0.0; 3];
+        for node in &model.nodes {
+            let mass = node.mass.unwrap_or([0.0; 6]);
+            if !model.generated_masters.contains(&node.id) {
+                assert!(node.mass.is_none());
+                continue;
             }
-            let expected_node_t = if method == MassMethod::CorrectedLumped {
-                expected_extra_t
-            } else {
-                expected_physical_t
-            };
-            wall_mass_close(node_totals_t[0], expected_node_t);
-            wall_mass_close(node_totals_t[1], expected_node_t);
-            let (expanded, index, _) = sepika_core::wall_expand::expand_wall_elements(&model);
-            let walls: Vec<_> = expanded
-                .elements
-                .iter()
-                .filter(|e| index.plate_of(e.id) == Some(WallPlateId(0)))
-                .collect();
-            assert_eq!(walls.len(), 1);
-            assert_eq!(
-                expanded.generated_wall_origins.get(&walls[0].id),
-                Some(&WallPlateId(0))
-            );
-            let weight = expanded.wall_weight(&expanded.wall_plates[0]).unwrap();
-            wall_mass_close(weight.totals.matrix_n / GRAVITY_MM_S2, expected_plate_t);
-            wall_mass_close(weight.totals.physical_n / GRAVITY_MM_S2, expected_plate_t);
-            let full = DofMap::build(&expanded).including_restrained_node_dofs();
-            for option in [MassOption::Lumped, MassOption::Consistent] {
-                let wall_matrix = sepika_element::factory::build_behavior(walls[0], &expanded)
-                    .try_mass_matrix(option)
-                    .unwrap();
-                for direction in 0..3 {
-                    wall_mass_close(
-                        local_translation_mass(&wall_matrix, direction),
-                        expected_plate_t,
-                    );
-                }
-                let matrix =
-                    sepika_solver::common::assemble::assemble_global_m(&expanded, &full, option)
-                        .unwrap()
-                        .to_dense();
-                for direction in 0..3 {
-                    let slots: Vec<_> = (0..expanded.nodes.len())
-                        .map(|node| full.active(node * 6 + direction).unwrap() as usize)
-                        .collect();
-                    let total_t: f64 = slots
-                        .iter()
-                        .flat_map(|&i| slots.iter().map(move |&j| (i, j)))
-                        .map(|(i, j)| matrix[(i, j)])
-                        .sum();
-                    let expected_t = if direction < 2 {
-                        expected_physical_t
-                    } else if method == MassMethod::CorrectedLumped {
-                        expected_matrix_t
+            let base = node.coord[2] == 0.0;
+            let expected_t = match method {
+                MassMethod::CorrectedLumped => {
+                    if base {
+                        expected_extra_t
                     } else {
                         0.0
-                    };
-                    wall_mass_close(total_t, expected_t);
+                    }
                 }
+                MassMethod::LumpedOnly => {
+                    expected_matrix_t / 2.0 + if base { expected_extra_t } else { 0.0 }
+                }
+            };
+            wall_mass_close(mass[0], expected_t);
+            wall_mass_close(mass[1], expected_t);
+            wall_mass_close(mass[2], 0.0);
+            if base {
+                assert!(node.restraint.is_fixed(Dof::Ux));
+                assert!(node.restraint.is_fixed(Dof::Uy));
+                let active = DofMap::build(&model);
+                assert!(active.active(node.id.index() * 6).is_none());
+            }
+            for direction in 0..3 {
+                node_totals_t[direction] += mass[direction];
+            }
+        }
+        let expected_node_t = if method == MassMethod::CorrectedLumped {
+            expected_extra_t
+        } else {
+            expected_physical_t
+        };
+        wall_mass_close(node_totals_t[0], expected_node_t);
+        wall_mass_close(node_totals_t[1], expected_node_t);
+        let (expanded, index, _) = sepika_core::wall_expand::expand_wall_elements(&model);
+        let walls: Vec<_> = expanded
+            .elements
+            .iter()
+            .filter(|e| index.plate_of(e.id) == Some(WallPlateId(0)))
+            .collect();
+        assert_eq!(walls.len(), 1);
+        assert_eq!(
+            expanded.generated_wall_origins.get(&walls[0].id),
+            Some(&WallPlateId(0))
+        );
+        let weight = expanded.wall_weight(&expanded.wall_plates[0]).unwrap();
+        wall_mass_close(weight.totals.matrix_n / GRAVITY_MM_S2, expected_plate_t);
+        wall_mass_close(weight.totals.physical_n / GRAVITY_MM_S2, expected_plate_t);
+        let full = DofMap::build(&expanded).including_restrained_node_dofs();
+        for option in [MassOption::Lumped, MassOption::Consistent] {
+            let wall_matrix = sepika_element::factory::build_behavior(walls[0], &expanded)
+                .try_mass_matrix(option)
+                .unwrap();
+            for direction in 0..3 {
+                wall_mass_close(
+                    local_translation_mass(&wall_matrix, direction),
+                    expected_plate_t,
+                );
+            }
+            let matrix =
+                sepika_solver::common::assemble::assemble_global_m(&expanded, &full, option)
+                    .unwrap()
+                    .to_dense();
+            for direction in 0..3 {
+                let slots: Vec<_> = (0..expanded.nodes.len())
+                    .map(|node| full.active(node * 6 + direction).unwrap() as usize)
+                    .collect();
+                let total_t: f64 = slots
+                    .iter()
+                    .flat_map(|&i| slots.iter().map(move |&j| (i, j)))
+                    .map(|(i, j)| matrix[(i, j)])
+                    .sum();
+                let expected_t = if direction < 2 {
+                    expected_physical_t
+                } else if method == MassMethod::CorrectedLumped {
+                    expected_matrix_t
+                } else {
+                    0.0
+                };
+                wall_mass_close(total_t, expected_t);
             }
         }
     }
@@ -414,43 +397,40 @@ fn prepared_wall_system_mass_separates_plate_matrix_and_base_correction_owners()
 #[test]
 fn wall_mass_rejects_inertial_torsion_gauge_and_nonlinear_time_history() {
     use sepika_element::behavior::MassOption;
-    for kind in WALL_SYSTEM_KINDS {
-        let mut model = wall_system_mass_fixture(kind, true);
-        sepika_job::prepare::prepare_model_for_analysis(&mut model, &Default::default(), None)
-            .unwrap();
-        let (mut expanded, _, _) = sepika_core::wall_expand::expand_wall_elements(&model);
-        for element in &mut expanded.elements[..2] {
-            element.end_cond = [EndCondition::Pinned; 2];
-        }
-        let full = sepika_core::dof::DofMap::build(&expanded).including_restrained_node_dofs();
-        let error = sepika_solver::common::assemble::assemble_global_m(
-            &expanded,
-            &full,
-            MassOption::Consistent,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            error.contains("質量行列組立")
-                && error.contains("部材 ID 0")
-                && error.contains("壁 ID")
-                && error.contains("共通ねじり回転は慣性を持つ"),
-            "{error}"
-        );
-        let error = sepika_element::factory::ensure_wall_side_column_analysis(
-            &expanded,
-            Some(AnalysisKind::TimeHistory),
-            "非線形時刻歴解析",
-            None,
-        )
-        .unwrap_err();
-        assert!(
-            error.contains("非線形時刻歴解析")
-                && error.contains("部材 ID 0")
-                && error.contains("従属回転の慣性の連成は未定式化"),
-            "{error}"
-        );
+    let mut model = wall_system_mass_fixture(true);
+    sepika_job::prepare::prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
+    let (mut expanded, _, _) = sepika_core::wall_expand::expand_wall_elements(&model);
+    for element in &mut expanded.elements[..2] {
+        element.end_cond = [EndCondition::Pinned; 2];
     }
+    let full = sepika_core::dof::DofMap::build(&expanded).including_restrained_node_dofs();
+    let error = sepika_solver::common::assemble::assemble_global_m(
+        &expanded,
+        &full,
+        MassOption::Consistent,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("質量行列組立")
+            && error.contains("部材 ID 0")
+            && error.contains("壁 ID")
+            && error.contains("共通ねじり回転は慣性を持つ"),
+        "{error}"
+    );
+    let error = sepika_element::factory::ensure_wall_side_column_analysis(
+        &expanded,
+        Some(AnalysisKind::TimeHistory),
+        "非線形時刻歴解析",
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("非線形時刻歴解析")
+            && error.contains("部材 ID 0")
+            && error.contains("従属回転の慣性の連成は未定式化"),
+        "{error}"
+    );
 }
 
 fn fixture(top: f64) -> Model {
@@ -921,47 +901,27 @@ fn real_assembly_preserves_physical_wall_mass_in_both_routes_and_methods() {
 }
 
 #[test]
-fn asymmetric_real_faces_separate_wall_midpoint_from_floor_midpoint() {
-    use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop};
+fn 上下の梁せいが異なる壁の自重を床レベルの中央で分ける() {
     let mut model = fixture(6000.0);
     let mut column = SectionShape::RcColumnRect {
         b: 400.0,
         d: 400.0,
-        rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![4],
-            y: vec![4],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 2,
-            },
-        },
+        rebar: rc_rebar_model::rect_column_rebar(vec![4], vec![4], 2),
     }
     .to_section(SectionId(2), "支持柱".into());
     column.frame_use = Some(FrameSectionUse::Column);
+    column.material = Some(MaterialId(0));
     model.sections.push(column);
-    for (id, depth) in [(3, 800.0), (4, 400.0)] {
-        let mut section = SectionShape::RcBeamRect {
+    for (id, depth_mm) in [(3, 800.0), (4, 400.0)] {
+        let mut beam = SectionShape::RcBeamRect {
             b: 400.0,
-            d: depth,
-            rebar: RcBeamRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                top: vec![4],
-                bottom: vec![4],
-                cover: 40.0,
-                stirrup: BeamStirrup {
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs: 2,
-                },
-            },
+            d: depth_mm,
+            rebar: rc_rebar_model::beam_rebar(vec![4], vec![4]),
         }
-        .to_section(SectionId(id), format!("支持梁{depth}"));
-        section.frame_use = Some(FrameSectionUse::Girder);
-        model.sections.push(section);
+        .to_section(SectionId(id), format!("支持梁{depth_mm}"));
+        beam.frame_use = Some(FrameSectionUse::Girder);
+        beam.material = Some(MaterialId(0));
+        model.sections.push(beam);
     }
     for e in &mut model.elements {
         e.section = Some(SectionId(match e.id.0 {
@@ -970,11 +930,17 @@ fn asymmetric_real_faces_separate_wall_midpoint_from_floor_midpoint() {
             _ => 2,
         }));
     }
-    let mut support_material = model.materials[0].clone();
-    support_material.id = MaterialId(1);
-    support_material.fc = None;
-    model.materials.push(support_material);
+    let plate = &model.wall_plates[0];
+    // 内法幅 3.6 m、高さは床レベルの中央から下へ 1.3 m、上へ 1.1 m。厚さ 200 mm、単位重量 24 kN/m³。
+    let weight = model.wall_weight(plate).unwrap();
+    close(weight.totals.design_n, 41_472.0);
+    close(weight.band(3000.0, 4500.0).unwrap().design_n, 22_464.0);
+    close(weight.band(4500.0, 6000.0).unwrap().design_n, 19_008.0);
+    let ratios = sepika_load::wall_plate_load::dl_ratios(&model, plate).unwrap();
+    close(ratios[0] * weight.totals.design_n, 22_464.0);
+    close(ratios[2] * weight.totals.design_n, 19_008.0);
 }
+
 #[test]
 fn wall_support_ratio_uses_geometry_until_a_nonzero_weight_needs_a_receiver() {
     let mut model = fixture(6000.0);

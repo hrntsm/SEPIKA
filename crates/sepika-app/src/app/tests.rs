@@ -1250,11 +1250,10 @@ fn async_eigen_job_invalidates_frame_preparation_only_when_ai_period_changes() {
                     Some("現在の入力で準備計算を実行してください。")
                 );
                 app.run_preparation();
-                assert!(app.prepared_frame_analysis().is_ok());
             } else {
                 assert_eq!(period_before, Some(period_after));
-                assert!(app.prepared_frame_analysis().is_ok());
             }
+            assert!(app.prepared_frame_analysis().is_ok());
         }
     }
 }
@@ -2544,7 +2543,7 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
     let rc_shape = SectionShape::RcColumnRect {
         b: 400.0,
         d: 600.0,
-        rebar: rebar.clone(),
+        rebar,
     };
     let beam_shape = SectionShape::RcBeamRect {
         b: 400.0,
@@ -2843,12 +2842,7 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
 #[test]
 fn ダンパー総重量はgui共通同期経路の再実行でも増殖しない() {
     use sepika_core::model::{DamperSpec, ElementKind, LoadCaseKind, LoadCfg, MassMethod};
-    for kind in [
-        ElementKind::Damper,
-        ElementKind::Beam,
-        ElementKind::Brace,
-        ElementKind::Beam,
-    ] {
+    for kind in [ElementKind::Damper, ElementKind::Beam, ElementKind::Brace] {
         for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
             let mut app = App::default();
             app.core.model = make_square_slab_test_model();
@@ -3819,7 +3813,7 @@ fn test_floor_design_checks_cantilever_beam() {
         jr.m_max
     );
 
-    let mut model2 = app.core.model.clone();
+    let mut model2 = app.core.model;
     model2.unassigned_beams[0].ends = sepika_core::model::SecondaryMemberEnds::Detached([
         [2000.0, 0.0, 0.0],
         [2000.0, 4000.0, 0.0],
@@ -5004,7 +4998,7 @@ fn rc_cantilever_frame() -> sepika_core::model::Model {
     let col_shape = SectionShape::RcColumnRect {
         b: 600.0,
         d: 600.0,
-        rebar: rebar.clone(),
+        rebar,
     };
     let beam_shape = SectionShape::RcBeamRect {
         b: 400.0,
@@ -8449,19 +8443,44 @@ fn panel_505_ovika_old_checked_is_unavailable_but_current_gated_results_are_reta
     std::fs::remove_file(path).unwrap();
 }
 
-pub(super) mod lateral_bracing_fixture {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../sepika-design-jp/tests/fixtures/lateral_bracing_model.rs"
-    ));
+#[path = "../../../sepika-design-jp/tests/fixtures/lateral_bracing_model.rs"]
+mod lateral_bracing_model;
 
-    pub fn frame_with_independent_section_bracing(split: bool) -> Model {
-        let mut model = frame(split);
-        for attr in &mut model.steel_design_attrs {
-            attr.lb_direct = Some((0.0, 0.0, 0.0));
-        }
-        model
+pub(super) fn frame_with_independent_section_bracing() -> sepika_core::model::Model {
+    use sepika_core::dof::Dof6Mask;
+    use sepika_core::model::{LoadCase, LoadCaseKind, NodalLoad, PanelZoneMode, SteelDesignAttr};
+    let mut model = lateral_bracing_model::model();
+    model.steel_design_attrs.push(SteelDesignAttr {
+        elem: ElemId(0),
+        lb_direct: Some((0.0, 0.0, 0.0)),
+        lateral_brace_count: None,
+        lk_y_direct: Some(20_000.0),
+        lk_z_direct: Some(20_000.0),
+        shear_areas_mm2: [None; 2],
+        column_lateral_buckling_end_supports: None,
+    });
+    for id in [1, 2] {
+        model.elements[id].local_axis.ref_vector = [1.0, 0.0, 0.0];
     }
+    for id in [2, 3] {
+        model.nodes[id].restraint = Dof6Mask::FIXED;
+    }
+    for sec in &mut model.sections {
+        sec.property_basis = Default::default();
+    }
+    model.panel_zone = PanelZoneMode::None;
+    model.load_cases.push(LoadCase {
+        origin: Default::default(),
+        id: LoadCaseId(0),
+        name: "reference-load".into(),
+        kind: LoadCaseKind::Dead,
+        nodal: vec![NodalLoad::manual(
+            NodeId(1),
+            [0.0, 0.0, -1000.0, 0.0, 0.0, 0.0],
+        )],
+        member: vec![],
+    });
+    model
 }
 
 #[test]
@@ -8471,7 +8490,7 @@ fn lateral_bracing_gui_entry_uses_column_span_for_panel_on_off_and_keeps_existin
         resolve_lateral_bracing_reference, LateralBracingReference,
     };
     for panel in [PanelZoneMode::None, PanelZoneMode::Model] {
-        let mut model = lateral_bracing_fixture::frame_with_independent_section_bracing(false);
+        let mut model = frame_with_independent_section_bracing();
         model.panel_zone = panel;
         let mut app = App::default();
         app.load_model(model);
@@ -8552,8 +8571,7 @@ mod wall_connection_entry_fixture {
 #[test]
 fn wall_connection_gui_diagnostic_preserves_shared_stop_reason() {
     use sepika_core::model::ElementKind;
-    let representation = ElementKind::Beam;
-    let mut model = wall_connection_entry_fixture::wall_connection_fixture(representation);
+    let mut model = wall_connection_entry_fixture::wall_connection_fixture();
     for node in &mut model.nodes[..2] {
         node.restraint = sepika_core::dof::Dof6Mask::FIXED;
     }
@@ -9232,7 +9250,7 @@ fn rc_cantilever_released_torsion_mechanism_is_rejected_with_diaphragms() {
         [0.0, 6.0, 0.0, 0.0, 0.0, 0.001],
     ];
     for element in &bare.elements {
-        let displacement: Vec<_> = element
+        let data = element
             .nodes
             .iter()
             .flat_map(|n| mechanism[n.index()])
@@ -9240,13 +9258,7 @@ fn rc_cantilever_released_torsion_mechanism_is_rejected_with_diaphragms() {
         let mut behavior = build_behavior(element, &bare);
         let ctx = sepika_element::behavior::Ctx { model: &bare };
         behavior
-            .update_state(
-                &sepika_element::behavior::LocalVec {
-                    data: displacement.into_iter().collect(),
-                },
-                false,
-                &ctx,
-            )
+            .update_state(&sepika_element::behavior::LocalVec { data }, false, &ctx)
             .unwrap();
         let response = behavior.internal_force(&ctx);
         assert!(response.data.iter().all(|f| f.abs() < 1e-5));
@@ -9397,7 +9409,7 @@ fn rc_cantilever_keep_torsion_matches_independent_displacements_and_support_bala
                 assert_close(result.disp[node][dof], bare_result.disp[node][dof]);
             }
         }
-        let displacement: Vec<_> = col
+        let data = col
             .nodes
             .iter()
             .flat_map(|n| result.disp[n.index()])
@@ -9407,13 +9419,7 @@ fn rc_cantilever_keep_torsion_matches_independent_displacements_and_support_bala
             model: &app.core.model,
         };
         behavior
-            .update_state(
-                &sepika_element::behavior::LocalVec {
-                    data: displacement.into_iter().collect(),
-                },
-                false,
-                &ctx,
-            )
+            .update_state(&sepika_element::behavior::LocalVec { data }, false, &ctx)
             .unwrap();
         let support = behavior.internal_force(&ctx);
         for (actual, expected) in support.data[..6].iter().zip([
