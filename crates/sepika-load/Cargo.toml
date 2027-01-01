@@ -5,6 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
+libm = "0.2"
 sepika-core = { path = "../sepika-core" }
 serde = { workspace = true }
 

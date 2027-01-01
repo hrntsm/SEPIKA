@@ -6355,6 +6355,7 @@ name = "sepika-load"
 version = "0.0.1"
 dependencies = [
  "approx",
+ "libm",
  "sepika-core",
  "serde",
 ]

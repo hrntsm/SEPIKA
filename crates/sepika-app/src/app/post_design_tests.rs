@@ -298,7 +298,7 @@ fn post_inputs_results_roundtrip_and_design_edit_invalidates() {
     assert_eq!(displacement.axes_mm[1], Some(0.0));
     assert!((displacement.resultant_mm.unwrap() / expected_mm - 1.0).abs() < 1e-12);
 
-    loaded.core.model.materials[0].young = 2.05e-303;
+    loaded.core.model.materials[0].young = 1.025e-303;
     let input = &mut loaded.core.model.post_design_inputs[0];
     input.lateral_support = BeamSupport::Pinned;
     input.lateral_loads[0].load = normal_load;
@@ -321,7 +321,7 @@ fn post_inputs_results_roundtrip_and_design_edit_invalidates() {
     );
     let combination = &saved_checks[0].2.post.as_ref().unwrap().combinations[0];
     let displacement = combination.displacement.as_ref().unwrap();
-    assert!((displacement.axes_mm[0].unwrap() / 4.462086848252602e305 - 1.0).abs() < 1e-8);
+    assert!((displacement.axes_mm[0].unwrap() / 8.924_173_696_505_203e305 - 1.0).abs() < 1e-12);
     assert!(displacement.axes_mm[1].is_none());
     assert!(displacement.resultant_mm.is_none());
     assert!(saved_checks[0].2.deflection_span_ratio.is_finite());
@@ -329,6 +329,25 @@ fn post_inputs_results_roundtrip_and_design_edit_invalidates() {
     std::fs::remove_file(old_path).unwrap();
     std::fs::remove_file(partial_path).unwrap();
     std::fs::remove_file(displacement_path).unwrap();
+}
+
+#[test]
+fn post_large_finite_displacement_roundtrips() {
+    let mut app = calculated();
+    app.core.model.materials[0].young = 2.05e-303;
+    app.core.scoped.staleness.mark_edited();
+    app.run_design_check();
+    let version = sepika_core::result_contract::DESIGN_CONTRACT_VERSION;
+    let (loaded, path) =
+        super::result_contract_tests::restore(&app, None, Some(version), "1620-displacement");
+    let checks = &loaded.current_design_results().unwrap().beam_checks;
+    assert_eq!(*checks, app.current_design_results().unwrap().beam_checks);
+    let c = &checks[0].2.post.as_ref().unwrap().combinations[0];
+    let d = c.displacement.as_ref().unwrap();
+    assert!((d.axes_mm[0].unwrap() / 4.462_086_848_252_602e307 - 1.0).abs() < 1e-12);
+    assert_eq!(d.axes_mm[1], Some(0.0));
+    assert_eq!(d.resultant_mm, d.axes_mm[0]);
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
