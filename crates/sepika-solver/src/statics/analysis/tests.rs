@@ -1712,103 +1712,27 @@ fn test_linear_static_batch_matches_individual() {
     assert!(matches!(with_missing[1], Err(SolveError::InvalidInput(_))));
 }
 
-/// 単純梁（i:ピン+ねじり拘束, j:ローラ）に全長 UDL を与えるモデル。
-/// LoadCaseId(1) が UDL（強度 `w`）、combinations[0] は 1.5 倍の組合せ。
-fn ss_beam_udl(l: f64, w: f64) -> Model {
-    Model {
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask(0b001111),
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [l, 0.0, 0.0],
-                restraint: Dof6Mask(0b000110),
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-        ],
-        elements: vec![ElementData {
-            id: ElemId(0),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }],
-        sections: vec![Section {
-            frame_use: Some(FrameSectionUse::Girder),
-            id: SectionId(0),
-            name: "s".into(),
-            area: 1000.0,
-            iy: 1.0e7,
-            iz: 1.0e7,
-            j: 1.0e6,
-            depth: 200.0,
-            width: 100.0,
-            as_y: 800.0,
-            as_z: 800.0,
-            floor: None,
-            panel_thickness: None,
-            thickness: None,
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        }],
-        materials: vec![Material {
-            approved_rebar: Default::default(),
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "m".into(),
-            category: MaterialCategory::Steel,
-            young: 205000.0,
-            poisson: 0.3,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: None,
-        }],
-        load_cases: vec![LoadCase {
-            origin: Default::default(),
-            kind: Default::default(),
-            id: LoadCaseId(1),
-            name: "udl".into(),
-            nodal: vec![],
-            member: vec![MemberLoad::manual(
-                ElemId(0),
-                [0.0, 0.0, -1.0],
-                MemberLoadKind::Distributed {
-                    a: 0.0,
-                    b: l,
-                    w1: w,
-                    w2: w,
-                },
-            )],
-        }],
-        combinations: vec![LoadCombination {
-            id: sepika_core::ids::LoadCombinationId(0),
-            display_only: false,
-            name: "1.5UDL".into(),
-            terms: vec![(LoadCaseId(1), 1.5)],
-        }],
-        ..Default::default()
-    }
+/// 単純梁の全長に等分布荷重 [N/mm] を与え、1.5 倍の組合せを加える。
+fn ss_beam_udl(length_mm: f64, load_n_per_mm: f64) -> Model {
+    let load = MemberLoad::manual(
+        ElemId(0),
+        [0.0, 0.0, -1.0],
+        MemberLoadKind::Distributed {
+            a: 0.0,
+            b: length_mm,
+            w1: load_n_per_mm,
+            w2: load_n_per_mm,
+        },
+    );
+    let mut model = crate::statics::simple_beam::ss_beam(length_mm, vec![load]);
+    model.load_cases[0].name = "udl".into();
+    model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
+        name: "1.5UDL".into(),
+        terms: vec![(LoadCaseId(1), 1.5)],
+    });
+    model
 }
 
 fn mz_at(mf: &sepika_element::frame::beam::MemberForces, xi_target: f64) -> f64 {

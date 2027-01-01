@@ -508,7 +508,9 @@ mod tests {
     #[test]
     fn rotated_reference_does_not_follow_push_direction_and_failure_is_atomic() {
         let original = fixture::expanded_model();
+        let before = serde_json::to_vec(&original).unwrap();
         let expected = resolve(&original, true, StrengthBasis::Nominal).unwrap();
+        assert_eq!(serde_json::to_vec(&original).unwrap(), before);
         for angle in [std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_4] {
             let mut m = original.clone();
             let rotate = |[x, y, z]: [f64; 3]| {
@@ -528,16 +530,6 @@ mod tests {
             close(actual[0].1[0], expected[0].1[0]);
             close(actual[0].1[1], expected[0].1[1]);
         }
-        let kind = ElementKind::Beam;
-        let mut model = original.clone();
-        for frame in &mut model.elements[..4] {
-            frame.kind = kind;
-        }
-        let before = serde_json::to_vec(&model).unwrap();
-        let actual = resolve(&model, true, StrengthBasis::Nominal).unwrap();
-        close(actual[0].1[0], expected[0].1[0]);
-        close(actual[0].1[1], expected[0].1[1]);
-        assert_eq!(serde_json::to_vec(&model).unwrap(), before);
         let mut bad = original.clone();
         bad.elements[1].end_cond = [sepika_core::model::EndCondition::Pinned; 2];
         let reason = resolve(&bad, true, StrengthBasis::Nominal).unwrap_err();
@@ -545,7 +537,7 @@ mod tests {
             reason.contains("側柱 ID 1") && reason.contains("元端条件"),
             "{reason}"
         );
-        bad = original.clone();
+        bad = original;
         bad.stories[1].seismic_weight = None;
         assert!(resolve(&bad, true, StrengthBasis::Nominal).is_err());
         bad.elements.pop();

@@ -257,9 +257,8 @@ fn loaded_frame_and_legacy_brace_cases_remain_independent_in_parallel() {
     use sepika_core::model::LoadCaseKind;
     use sepika_solver::statics::linear::linear_static_once;
     set_parallelism(Parallelism::Threads(2));
-    let frame_kind = ElementKind::Beam;
     for fixed in [false, true] {
-        let mut model = static_analysis_model::scalar_model(frame_kind);
+        let mut model = static_analysis_model::scalar_model(ElementKind::Beam);
         let mut brace = model.elements[0].clone();
         brace.id = ElemId(1);
         brace.kind = ElementKind::Brace;

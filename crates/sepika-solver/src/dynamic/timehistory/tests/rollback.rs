@@ -4,7 +4,7 @@ use sepika_core::ids::*;
 use sepika_core::model::*;
 use sepika_element::factory::build_nonlinear_behavior;
 
-fn model(kind: ElementKind) -> Model {
+fn model() -> Model {
     Model {
         nodes: (0..2)
             .map(|i| Node {
@@ -26,7 +26,7 @@ fn model(kind: ElementKind) -> Model {
             .collect(),
         elements: vec![ElementData {
             id: ElemId(10),
-            kind,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
@@ -82,7 +82,7 @@ fn udl() -> MemberLoad {
 
 use sepika_element::behavior::{Ctx, LocalVec};
 
-fn loaded_behaviors(model: &Model, kind: ElementKind, wall: bool) -> Vec<Box<dyn ElementBehavior>> {
+fn loaded_behaviors(model: &Model, wall: bool) -> Vec<Box<dyn ElementBehavior>> {
     use sepika_element::factory::AnalysisKind;
     let data = &model.elements[0];
     if !wall {
@@ -94,21 +94,15 @@ fn loaded_behaviors(model: &Model, kind: ElementKind, wall: bool) -> Vec<Box<dyn
             None,
         )];
     }
-    let member: Box<dyn ElementBehavior> = match kind {
-        ElementKind::Beam => {
-            let mut member = sepika_element::frame::fiber::FiberBeam::with_plastic_zone(
-                data,
-                model,
-                100.,
-                StrengthBasis::Nominal,
-                AnalysisKind::TimeHistory,
-            );
-            member.configure_wall_release([0., 0., 1.]).unwrap();
-            Box::new(member)
-        }
-        _ => unreachable!(),
-    };
-    vec![member]
+    let mut member = sepika_element::frame::fiber::FiberBeam::with_plastic_zone(
+        data,
+        model,
+        100.,
+        StrengthBasis::Nominal,
+        AnalysisKind::TimeHistory,
+    );
+    member.configure_wall_release([0., 0., 1.]).unwrap();
+    vec![Box::new(member)]
 }
 
 fn loaded_trial(
@@ -165,14 +159,13 @@ fn assert_same_state(
 
 #[test]
 fn failed_step_restores_loaded_plastic_snapshot_and_retry_matches_control() {
-    let kind = ElementKind::Beam;
     for wall in [false, true] {
         let reason = "全体釣合いが反復上限 1 回までに収束しません";
-        let mut model = model(kind);
+        let mut model = model();
         model.materials[0].fy = Some(235.);
         let ctx = Ctx { model: &model };
-        let mut actual = loaded_behaviors(&model, kind, wall);
-        let mut control = loaded_behaviors(&model, kind, wall);
+        let mut actual = loaded_behaviors(&model, wall);
+        let mut control = loaded_behaviors(&model, wall);
         let elastic = actual[0].tangent_stiffness(&ctx).get(6, 6);
         for batch in [&mut actual, &mut control] {
             loaded_trial(&model, batch, 1.5, 0.5);
@@ -180,7 +173,7 @@ fn failed_step_restores_loaded_plastic_snapshot_and_retry_matches_control() {
             batch[0].commit_state();
             loaded_trial(&model, batch, -0.2, 0.75);
         }
-        let mut resumed = loaded_behaviors(&model, kind, wall);
+        let mut resumed = loaded_behaviors(&model, wall);
         resumed[0]
             .deserialize_checkpoint(&actual[0].serialize_checkpoint())
             .unwrap();
@@ -208,7 +201,7 @@ fn failed_step_restores_loaded_plastic_snapshot_and_retry_matches_control() {
 
 #[test]
 fn public_entry_stops_at_nonfinite_step_after_a_converged_step() {
-    let model = model(ElementKind::Beam);
+    let model = model();
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
     for accumulation in [
@@ -250,15 +243,14 @@ fn public_entry_stops_at_nonfinite_step_after_a_converged_step() {
 
 #[test]
 fn long_term_full_load_commits_fixed_member_state_once_and_failure_restores_all_elements() {
-    let kind = ElementKind::Beam;
-    let mut model = model(kind);
+    let mut model = model();
     for node in &mut model.nodes {
         node.restraint = Dof6Mask::FIXED;
     }
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    let mut actual = loaded_behaviors(&model, kind, false);
-    let mut expected = loaded_behaviors(&model, kind, false);
+    let mut actual = loaded_behaviors(&model, false);
+    let mut expected = loaded_behaviors(&model, false);
     loaded_trial(&model, &mut expected, 0., 1.);
     expected[0].commit_state();
     apply_long_term_static(
@@ -316,8 +308,7 @@ fn long_term_full_load_commits_fixed_member_state_once_and_failure_restores_all_
 
 #[test]
 fn initial_newton_factor_failure_restores_preexisting_trial_and_committed_state() {
-    let kind = ElementKind::Beam;
-    let mut model = model(kind);
+    let mut model = model();
     for node in &mut model.nodes {
         node.restraint = Dof6Mask::FIXED;
     }
@@ -336,7 +327,7 @@ fn initial_newton_factor_failure_restores_preexisting_trial_and_committed_state(
     let reducer = Reducer::build(&model, &map);
     assert_eq!(map.n_active(), 1);
     assert_eq!(reducer.n_indep, 1);
-    let mut actual = loaded_behaviors(&model, kind, false);
+    let mut actual = loaded_behaviors(&model, false);
     loaded_trial(&model, &mut actual, 0., 0.5);
     actual[0].commit_state();
     loaded_trial(&model, &mut actual, 0., 0.75);

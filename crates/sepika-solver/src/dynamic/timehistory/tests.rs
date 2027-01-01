@@ -8,96 +8,22 @@ use sepika_core::dof::{Dof6Mask, DofMap};
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{
     ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Material, MaterialCategory,
-    Model, Node, Section,
+    Model, Node,
 };
 
-/// Ux のみ自由。
-const FREE_UX: Dof6Mask = Dof6Mask(0b111110);
+use crate::dynamic::axial_springs::{axial_spring_chain, FREE_UX};
 
 /// Uy のみ自由（Y 方向専用モデル用）。
 const FREE_UY: Dof6Mask = Dof6Mask(0b111101);
 
-/// SDOF: m=1.0 N·s²/mm, k=1000 N/mm。
-/// ω = √(k/m) = 31.6228 rad/s, T = 0.198692 s。
-///
-/// 弾性ばねを模擬する検証モデルのため、降伏強度は塑性化しない十分大きな値
-/// （`fy = 1e10`。`fiber_column_model(1e10)` と同じ扱い）とする。非線形解析は
-/// 材料強度が未入力の部材（＝耐力を算定できず降伏しない部材）を
-/// `factory::ensure_nonlinear_input` で拒否するため、`fy`・`Fc` のいずれかが要る。
 fn sdof_model() -> Model {
-    let k = 1000.0_f64;
-    let m = 1.0_f64;
-    Model {
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [1000.0, 0.0, 0.0],
-                restraint: FREE_UX,
-                mass: Some([m, 0.0, 0.0, 0.0, 0.0, 0.0]),
-                story: None,
-                support_spring: None,
-            },
-        ],
-        elements: vec![ElementData {
-            id: ElemId(1),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Fiber,
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }],
-        sections: vec![Section {
-            frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
-            id: SectionId(0),
-            name: "spring".into(),
-            area: 1.0,
-            iy: 1.0,
-            iz: 1.0,
-            j: 1.0,
-            depth: 1.0,
-            width: 1.0,
-            as_y: 1e12,
-            as_z: 1e12,
-            floor: None,
-            panel_thickness: None,
-            thickness: None,
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        }],
-        materials: vec![Material {
-            approved_rebar: Default::default(),
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "mat".into(),
-            category: MaterialCategory::Steel,
-            young: k * 1000.0 / 1.0,
-            poisson: 0.0,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: Some(1e10),
-        }],
-        ..Default::default()
-    }
+    let mut model = axial_spring_chain(&[1.]);
+    model.elements[0].force_regime = ForceRegime::Fiber;
+    model.sections[0].as_y = 1e12;
+    model.sections[0].as_z = 1e12;
+    // 非線形解析は強度の指定を要するため、塑性化しない降伏強度を与える。
+    model.materials[0].fy = Some(1e10);
+    model
 }
 
 /// SDOF（Y 方向自由度のみ）: `sdof_model()` と同形状・同剛性の梁を、
@@ -400,115 +326,12 @@ fn test_y_direction_wave_selects_y_record_dir() {
     }
 }
 
-use sepika_core::ids::StoryId;
-use sepika_core::model::Story;
-
 fn fiber_column_model(fy: f64) -> Model {
-    Model {
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [0.0, 0.0, 3000.0],
-                restraint: Dof6Mask(0b111110),
-                mass: Some([1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-                story: Some(StoryId(1)),
-                support_spring: None,
-            },
-        ],
-        elements: vec![ElementData {
-            id: ElemId(0),
-            kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [1.0, 0.0, 0.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }],
-        sections: vec![Section {
-            frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-            id: SectionId(0),
-            name: "col".to_string(),
-            area: 10000.0,
-            iy: 8.333e6,
-            iz: 8.333e6,
-            j: 1.0e6,
-            depth: 100.0,
-            width: 100.0,
-            as_y: 0.0,
-            as_z: 0.0,
-            floor: None,
-            panel_thickness: None,
-            thickness: None,
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        }],
-        materials: vec![Material {
-            approved_rebar: Default::default(),
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "steel".to_string(),
-            category: MaterialCategory::Steel,
-            young: 205000.0,
-            poisson: 0.3,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: Some(fy),
-        }],
-        stories: vec![
-            Story {
-                wall_weights: Vec::new(),
-                level_kind: Default::default(),
-                structure: Default::default(),
-                id: StoryId(0),
-                name: "1F".to_string(),
-                elevation: Some(0.0),
-                sl_offset_mm: Some(0.0),
-                node_ids: vec![NodeId(0)],
-                seismic_weight: None,
-                weight_override: None,
-                dynamic_mass: None,
-                standard_floor_load: None,
-                column_finish_area_weight: 0.0,
-                fireproof: Default::default(),
-            },
-            Story {
-                wall_weights: Vec::new(),
-                level_kind: Default::default(),
-                structure: Default::default(),
-                id: StoryId(1),
-                name: "2F".to_string(),
-                elevation: Some(3000.0),
-                sl_offset_mm: Some(0.0),
-                node_ids: vec![NodeId(1)],
-                seismic_weight: Some(10000.0),
-                weight_override: None,
-                dynamic_mass: None,
-                standard_floor_load: None,
-                column_finish_area_weight: 0.0,
-                fireproof: Default::default(),
-            },
-        ],
-        ..Default::default()
-    }
+    let mut model = crate::pushover_column_model::steel_column_model(Some(fy), 10_000.0);
+    model.nodes[1].restraint = FREE_UX;
+    model.nodes[1].mass = Some([1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    model.stories[0].node_ids.push(NodeId(0));
+    model
 }
 
 #[test]
@@ -1764,7 +1587,7 @@ fn corner_frame(rc: bool, regime: ForceRegime) -> Model {
             name: "FC24".into(),
             fc: Some(24.),
             fy: None,
-            ..steel.clone()
+            ..steel
         };
         m.materials.push(Material {
             id: MaterialId(1),

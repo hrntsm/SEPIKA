@@ -619,13 +619,6 @@ impl PushoverResult {
         purpose: EvaluationPurpose,
     ) -> Result<Vec<StoryForceEvaluation>, String> {
         let record = self.point_record(point, purpose)?;
-        self.evaluate_story_record(record)
-    }
-
-    fn evaluate_story_record(
-        &self,
-        record: &ConfirmedStepResponse,
-    ) -> Result<Vec<StoryForceEvaluation>, String> {
         let cuts = validated_record_cuts(record)?;
         cuts.iter()
             .map(|cut| {
@@ -1321,7 +1314,7 @@ mod tests {
             ][kind];
             assert!(error.starts_with(cause), "case {kind}: {error}");
         }
-        let mut invalid = po.clone();
+        let mut invalid = po;
         invalid.confirmed_history = None;
         assert!(invalid
             .evaluate_stories(&p, EvaluationPurpose::Ds)
@@ -1588,15 +1581,6 @@ mod tests {
             finish_intensity: 0.0,
         });
         let totals = [40.0, 5.0, 10.0, 30.0, 5.0, 60.0, 0.0, 0.0, 0.0, 0.0];
-        let kind = ElementKind::Beam;
-        let mut m = m.clone();
-        for frame in m
-            .elements
-            .iter_mut()
-            .filter(|e| e.kind.is_primary_frame_support())
-        {
-            frame.kind = kind;
-        }
         for dir in [SeismicDir::X, SeismicDir::Y] {
             let mut m = m.clone();
             if dir == SeismicDir::Y {

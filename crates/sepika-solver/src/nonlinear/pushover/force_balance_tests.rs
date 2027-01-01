@@ -554,13 +554,11 @@ fn rigid_link_to_fixed_master_keeps_its_dependent_support_resistance() {
 
 #[test]
 fn eccentric_confirmed_member_load_response_keeps_support_transfer_moment() {
-    let kind = ElementKind::Beam;
     for offset in [-100.0, 0.0, 100.0] {
         let mut model = super::tests::single_column_model(1e10, 0.0);
         model.nodes[1].coord = [3000.0, 0.0, 0.0];
         model.nodes[1].restraint = Dof6Mask::FIXED;
         model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-        model.elements[0].kind = kind;
         model.elements[0].end_offsets_mm = [[0.0, 0.0, offset]; 2];
         model.elements[0].local_axis.ref_vector = [0.0, 1.0, 0.0];
         let map = DofMap::build(&model);
@@ -621,7 +619,6 @@ fn eccentric_confirmed_member_load_response_keeps_support_transfer_moment() {
 
 #[test]
 fn eccentric_physical_path_cuts_include_arms_actual_load_position_and_plane_endpoints_once() {
-    let kind = ElementKind::Beam;
     for reversed in [false, true] {
         for (zi, zj, dx, offset, above_fraction, upper_nodes) in [
             (0.0, 1800.0, 2400.0, 100.0, 2.0 / 9.0, 1),
@@ -636,7 +633,6 @@ fn eccentric_physical_path_cuts_include_arms_actual_load_position_and_plane_endp
             model.nodes[1].coord = [dx, 0.0, zj];
             model.nodes[1].restraint = Dof6Mask::FIXED;
             model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-            model.elements[0].kind = kind;
             model.elements[0].end_offsets_mm = [[0.0, 0.0, offset]; 2];
             model.elements[0].local_axis.ref_vector = [0.0, 1.0, 0.0];
             if reversed {

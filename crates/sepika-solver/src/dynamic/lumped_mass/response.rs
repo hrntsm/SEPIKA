@@ -142,19 +142,9 @@ impl StickResponse {
 mod tests {
     use super::*;
     use crate::dynamic::lumped_mass::{
-        lumped_mass_time_history, LumpedMassType, StoryStick, StoryTrilinear,
+        elastic_story, lumped_mass_time_history, LumpedMassType, StoryTrilinear,
     };
     use crate::statics::analysis::SeismicDir;
-    use sepika_core::ids::StoryId;
-
-    fn story(i: u32, mass: f64, height: f64, k: f64) -> StoryStick {
-        StoryStick {
-            story: StoryId(i),
-            mass,
-            height,
-            skeleton: StoryTrilinear::elastic(k),
-        }
-    }
     fn close(x: f64, y: f64) {
         assert!((x - y).abs() <= 1e-10 * y.abs().max(1.), "{x} != {y}");
     }
@@ -164,7 +154,7 @@ mod tests {
         use crate::dynamic::timehistory::NewmarkMethod;
         let lm = LumpedMassModel::from_stories(
             LumpedMassType::EquivalentShear,
-            vec![story(0, 1., 3000., 100.)],
+            vec![elastic_story(0, 1., 3000., 100.)],
         );
         // m=1、k=100、dt=0.1 の変位更新式で初期相対加速度 700 と終端荷重 700 を区別する。
         for (ag, u, v) in [
@@ -195,7 +185,7 @@ mod tests {
         use std::f64::consts::PI;
         let lm = LumpedMassModel::from_stories(
             LumpedMassType::EquivalentShear,
-            vec![story(0, 1., 3000., 100.)],
+            vec![elastic_story(0, 1., 3000., 100.)],
         );
         // u'' + 100u = −100 sin(10t) の静止解は (10t cos(10t) − sin(10t))/2。
         for method in [NewmarkMethod::Linear, NewmarkMethod::Average] {
@@ -229,11 +219,11 @@ mod tests {
         let lm = LumpedMassModel::from_stories(
             LumpedMassType::EquivalentShear,
             vec![
-                story(0, 1., 4800., 1900.),
-                story(1, 2., 3600., 5600.),
-                story(2, 1., 3100., 2400.),
-                story(3, 1., 3600., 1200.),
-                story(4, 1., 3100., 400.),
+                elastic_story(0, 1., 4800., 1900.),
+                elastic_story(1, 2., 3600., 5600.),
+                elastic_story(2, 1., 3100., 2400.),
+                elastic_story(3, 1., 3600., 1200.),
+                elastic_story(4, 1., 3100., 400.),
             ],
         );
         // (K+400M)u = 3600M1 の解は下層から 4,5,6,7,8 mm。
@@ -264,7 +254,7 @@ mod tests {
         use std::f64::consts::TAU;
         let lm = LumpedMassModel::from_stories(
             LumpedMassType::EquivalentShear,
-            vec![story(0, 1., 3000., 100.)],
+            vec![elastic_story(0, 1., 3000., 100.)],
         );
         let ag: Vec<_> = (0..=400)
             .map(|i| 1000. * (TAU * i as f64 / 400.).sin())
@@ -288,7 +278,7 @@ mod tests {
     fn 減衰力を層復元力と区別し速度と絶対加速度の符号と発生時刻を保つ() {
         let mut lm = LumpedMassModel::from_stories(
             LumpedMassType::EquivalentShear,
-            vec![story(0, 1., 3000., 100.)],
+            vec![elastic_story(0, 1., 3000., 100.)],
         );
         lm.dir = SeismicDir::Y;
         // c=1、変位 0→1→0 mm。平均加速度法の各時刻で慣性力と復元力、減衰力を釣り合わせる。
@@ -321,7 +311,7 @@ mod tests {
 
     #[test]
     fn 一歩で第一折点を越えても同じ時刻の復元力と絶対加速度が釣り合う() {
-        let mut layer = story(0, 1., 3000., 100.);
+        let mut layer = elastic_story(0, 1., 3000., 100.);
         layer.skeleton = StoryTrilinear {
             k1: 100.,
             d1: 1.,
@@ -349,7 +339,10 @@ mod tests {
     fn 不等質量と不等階高の各層下端で上層を含めて集計する() {
         let lm = LumpedMassModel::from_stories(
             LumpedMassType::EquivalentShear,
-            vec![story(0, 2., 3000., 700.), story(1, 1., 4000., 200.)],
+            vec![
+                elastic_story(0, 2., 3000., 700.),
+                elastic_story(1, 1., 4000., 200.),
+            ],
         );
         // dt=0.1 s の有効剛性 [[1700,-200],[-200,600]]、外力 [1400,700]、変位 [1,1.5]。
         let r = lumped_mass_time_history(&lm, &[0., -700.], 0.1, 0.).unwrap();
@@ -371,7 +364,10 @@ mod tests {
     fn 転倒モーメントは同時刻の符号付き層せん断力を積算し同値なら初回を採る() {
         let lm = LumpedMassModel::from_stories(
             LumpedMassType::EquivalentShear,
-            vec![story(0, 1., 3000., 1.), story(1, 1., 4000., 1.)],
+            vec![
+                elastic_story(0, 1., 3000., 1.),
+                elastic_story(1, 1., 4000., 1.),
+            ],
         );
         let modal = super::super::lumped_mass_eigen(&lm, 1).unwrap();
         let mut r = StickResponse::with_initial_frame(&lm, 4, &modal, 0.);
@@ -403,7 +399,7 @@ mod tests {
     fn 初期点だけなら非零の地動でも絶対加速度はゼロで不正な階高は拒否する() {
         let mut lm = LumpedMassModel::from_stories(
             LumpedMassType::EquivalentShear,
-            vec![story(0, 1., 3000., 100.)],
+            vec![elastic_story(0, 1., 3000., 100.)],
         );
         let r = lumped_mass_time_history(&lm, &[80.], 0.01, 0.).unwrap();
         assert_eq!(r.directional[0][0].samples, [StorySample::default()]);

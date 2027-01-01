@@ -68,11 +68,10 @@ impl ModelIssue {
         short: &str,
         remedy: &str,
     ) -> Self {
-        let raw: Vec<u32> = ids.iter().map(|id| id.0).collect();
         Self {
             code,
             severity: IssueSeverity::Error,
-            message: id_list_message(what, label, &raw, remedy),
+            message: id_list_message(what, label, ids.iter().map(|id| id.0), remedy),
             short: short.to_string(),
             targets: IssueTargets::Members(ids),
         }
@@ -87,11 +86,10 @@ impl ModelIssue {
         short: &str,
         remedy: &str,
     ) -> Self {
-        let raw: Vec<u32> = ids.iter().map(|id| id.0).collect();
         Self {
             code,
             severity: IssueSeverity::Error,
-            message: id_list_message(what, label, &raw, remedy),
+            message: id_list_message(what, label, ids.iter().map(|id| id.0), remedy),
             short: short.to_string(),
             targets: IssueTargets::Nodes(ids),
         }
@@ -109,16 +107,16 @@ impl ModelIssue {
 fn id_list_message<T: std::fmt::Display>(
     what: &str,
     label: &str,
-    ids: &[T],
+    ids: impl ExactSizeIterator<Item = T>,
     remedy: &str,
 ) -> String {
     const HEAD: usize = 5;
-    let head: Vec<String> = ids.iter().take(HEAD).map(|id| id.to_string()).collect();
     let more = if ids.len() > HEAD {
         format!(" 他{}件", ids.len() - HEAD)
     } else {
         String::new()
     };
+    let head: Vec<_> = ids.take(HEAD).map(|id| id.to_string()).collect();
     format!("{what}: {label}{}{more}。{remedy}", head.join(", "))
 }
 
@@ -927,7 +925,7 @@ fn remaining_model_issues(
             id_list_message(
                 "断面が未割当の床があります",
                 "ID ",
-                &no_slab_section,
+                no_slab_section.into_iter(),
                 "床に断面を割り当ててください。板厚が定まらないと自重が算定できません。",
             ),
         ));
@@ -943,7 +941,7 @@ fn remaining_model_issues(
             id_list_message(
                 "断面の材料または板厚が定まらない床があります",
                 "ID ",
-                &no_slab_material,
+                no_slab_material.into_iter(),
                 "床の断面へ材料を割り当て、板厚を持つ形状にしてください。",
             ),
         ));
@@ -954,10 +952,9 @@ fn remaining_model_issues(
         for s in &model.stories {
             *seen.entry(s.name.trim()).or_insert(0) += 1;
         }
-        let mut dup: Vec<String> = seen
+        let mut dup: Vec<_> = seen
             .into_iter()
-            .filter(|(_, n)| *n > 1)
-            .map(|(name, _)| name.to_string())
+            .filter_map(|(name, n)| (n > 1).then_some(name))
             .collect();
         dup.sort();
         if !dup.is_empty() {
@@ -966,7 +963,7 @@ fn remaining_model_issues(
                 id_list_message(
                     "階名が重複しています",
                     "",
-                    &dup,
+                    dup.into_iter(),
                     "階名は結果の一覧・CSV の列見出しと、断面の符号＋階に使われます。\
                  どの階の値なのかを判別できないため、階の定義で名前を分けてください。",
                 ),
@@ -974,11 +971,11 @@ fn remaining_model_issues(
         }
     }
 
-    let no_diaphragm: Vec<String> = model
+    let no_diaphragm: Vec<_> = model
         .stories
         .iter()
         .filter(|s| model.diaphragms_of(s.id).next().is_none())
-        .map(|s| s.name.clone())
+        .map(|s| s.name.as_str())
         .collect();
     if !no_diaphragm.is_empty() {
         issues.push(
@@ -987,7 +984,7 @@ fn remaining_model_issues(
                 id_list_message(
                     "剛床のない階があります",
                     "",
-                    &no_diaphragm,
+                    no_diaphragm.into_iter(),
                     "水平力はその階の節点へ質量比で直接分配されます。\
                  剛床として扱う階なら、床を張って準備計算を実行し直してください。",
                 ),
