@@ -60,11 +60,8 @@ pub enum MassMethod {
     LumpedOnly,
 }
 
-/// 階の主要構造種別。設計用一次固有周期の略算式 T=h(0.02+0.01α) の
-/// α（柱梁の大部分が鉄骨造である階の高さ比）の算定に用いる（令88条・告示1793号）。
-///
-/// 値は階に属する柱・梁の構造種別から自動判定する（準備計算の階生成。
-/// [`StoryStructure::of_structure_kind`]）ため、利用者は入力しない。
+/// 略算周期の鉄骨造高さ比に使う階の主要構造種別。
+/// 準備計算で柱・梁の本数から [`StoryStructure::majority`] により判定する。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StoryStructure {
     #[default]
@@ -219,7 +216,7 @@ pub struct Story {
     /// 自動算定値をそのまま用いる。フィールド無しは手入力なし扱い。
     #[serde(default)]
     pub weight_override: Option<f64>,
-    /// 主要構造種別（略算周期の鉄骨造比 α 算定用）。断面形状からの自動判定値。
+    /// この階に属する柱・梁から準備計算で判定した主要構造種別。
     /// フィールド無しは RC 扱い。
     #[serde(default)]
     pub structure: StoryStructure,

@@ -204,18 +204,13 @@ pub enum EndCondition {
     SemiRigid { k_theta: f64 },
 }
 
-/// 梁（水平材）のねじり剛性の扱い（建物一律のモデル化方針）。
-///
-/// 日本の一貫計算プログラムでは、床と一体になる大梁のねじり剛性を設計上
-/// 期待しないのが通例のため、既定は「i 端のねじれを解放する」とする。
-/// 判定と例外（解放すると材軸まわり回転が浮く節点がある部材は解放しない）は
-/// `sepika_element::frame::beam::i_end_torsion_release` を参照。
+/// 線材の i 端ねじりに対する建物共通の設定。材端ごとのねじりの個別指定が優先する。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GirderTorsionMode {
-    /// 水平材の i 端ねじれをピン（解放）とし、梁のねじり剛性を期待しない（既定）。
+    /// 両端で材軸まわりの回転拘束を確認できるとき、i 端のねじりを自動解放する（既定）。
     #[default]
     ReleaseIEnd,
-    /// ねじり剛性 GJ/L を両端で保持する。ねじりで釣り合わせるモデル化で用いる。
+    /// 自動解放を行わず、元の材端条件を使う。
     Keep,
 }
 

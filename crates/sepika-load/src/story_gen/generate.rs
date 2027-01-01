@@ -1234,20 +1234,8 @@ pub fn generate_stories_with_record(
     Ok((result, details))
 }
 
-/// 各階の主要構造種別（[`StoryStructure`]）を、その階に属する柱・梁の断面形状から
-/// 判定して `stories` へ書き込む。
-///
-/// 略算周期 T = h(0.02+0.01α) の α は「柱及び梁の大部分が鉄骨造である階の高さの
-/// 合計の比」（令88条・昭55建告1793号）であり、階ごとに柱・梁の構造種別が分かれば
-/// 決まる。したがって利用者の入力ではなく断面形状から判定する。
-///
-/// - 対象部材: 線材（柱・梁・ブレース相当の [`ElementKind::Beam`]）のうち断面形状を
-///   持つもの。形状定義のない断面（カタログ数値の直入力）は種別を決められないため
-///   除外する。
-/// - 部材の所属階: 材端節点のうち標高が最も高い節点の所属階
-///   （階 i の階高は elevation_{i-1}〜elevation_i なので、その範囲の柱は上端が階 i に
-///   属し、階 i のレベルにある梁も階 i に属する）。
-/// - 階の種別: 対象部材の種別ごとの本数の最多（[`StoryStructure::majority`]）。
+/// 柱・梁を最も高い材端節点の所属階で数え、各階の主要構造種別を更新する。
+/// 断面形状のない数値入力断面も主材料で分類し、ブレースは含めない。
 fn assign_story_structures(model: &Model, node_story: &[Option<StoryId>], stories: &mut [Story]) {
     use sepika_core::model::StoryStructure;
     let mut counts: std::collections::HashMap<StoryId, (usize, usize)> =
