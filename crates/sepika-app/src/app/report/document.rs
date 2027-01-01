@@ -41,6 +41,7 @@ pub(super) const HINGE_COLUMNS: &[&str] = &["ステップ", "部材", "位置 ξ
 
 pub(super) struct HingeRow {
     pub id: String,
+    #[cfg(not(target_arch = "wasm32"))]
     pub label: String,
     pub cells: [String; 5],
 }
@@ -208,7 +209,7 @@ impl Report<'_> {
         let mut structure = chapter!("04_構造計算モデル", "04　構造計算モデル", "model");
         let mut loads = chapter!("05_荷重・外力", "05　荷重・外力", "model");
         self.input_drawings(&mut structure, &mut loads, &cases);
-        self.load_cases(&mut loads, &cases);
+        Self::load_cases(&mut loads, &cases);
         self.inputs(&mut materials, &mut structure);
         chapters.extend([materials, structure]);
         self.floor_loads(&mut loads);

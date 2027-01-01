@@ -1,6 +1,6 @@
 //! 文書内の参照・逆引き。計算の依存関係と分けて管理する。
 use super::{
-    document::{Block, Chapter, HingeRow},
+    document::{Block, Chapter},
     BTreeMap, Serialize,
 };
 
@@ -36,7 +36,8 @@ pub(super) struct HistoryIndex<'a> {
     pub count: usize,
     pub backlink_start: usize,
     #[serde(skip)]
-    pub rows: &'a [HingeRow],
+    #[cfg(not(target_arch = "wasm32"))]
+    pub rows: &'a [super::document::HingeRow],
 }
 
 impl<'a> Index<'a> {
@@ -87,6 +88,7 @@ impl<'a> Index<'a> {
                             prefix: &h.prefix,
                             count: h.rows.len(),
                             backlink_start: parent.backlinks.len(),
+                            #[cfg(not(target_arch = "wasm32"))]
                             rows: &h.rows,
                         });
                     }

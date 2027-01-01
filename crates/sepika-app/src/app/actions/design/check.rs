@@ -37,7 +37,7 @@ impl StaticCaseKey {
 }
 
 impl ModelScoped {
-    fn selected_design_load(&self) -> Result<DesignLoad, String> {
+    pub(in crate::app) fn selected_design_load(&self) -> Result<DesignLoad, String> {
         match self.last_static {
             Some(StaticKey::Case(key)) => Ok(key.design_load()),
             Some(StaticKey::Combo(index)) => self

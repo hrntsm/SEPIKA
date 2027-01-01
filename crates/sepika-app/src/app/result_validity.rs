@@ -1111,30 +1111,7 @@ impl App {
 
     /// 検定が実際に採用した応力源。表示選択は生成証明として扱わない。
     pub fn selected_design_source(&self) -> Option<ResultInputKey> {
-        match self.core.scoped.last_static {
-            Some(StaticKey::Case(key)) => Some(ResultInputKey::Static(key)),
-            Some(StaticKey::Combo(index)) => self
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .and_then(|r| r.combos.get(index))
-                .map(|(_, c)| ResultInputKey::Combo(c.id)),
-            None => None,
-        }
-    }
-
-    pub(super) fn source_load(
-        &self,
-        key: &ResultInputKey,
-    ) -> Result<sepika_job::member_design::DesignLoad, String> {
-        match key {
-            ResultInputKey::Static(key) => Ok(key.design_load()),
-            ResultInputKey::Combo(id) => {
-                Ok(sepika_job::member_design::DesignLoad::Combination(*id))
-            }
-            _ => Err("架構の検定対象が不正です".into()),
-        }
+        self.core.scoped.selected_design_load().ok().map(Into::into)
     }
 
     pub(super) fn design_input(&self, bundle: &ResultsBundle) -> Vec<u8> {
@@ -1441,26 +1418,17 @@ impl App {
     }
 
     pub fn require_selected_static_input(&self) -> Result<(), String> {
-        let key = match self.core.scoped.last_static {
-            Some(StaticKey::Case(key)) => Some(ResultInputKey::Static(key)),
-            Some(StaticKey::Combo(index)) => self
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .and_then(|r| r.combos.get(index))
-                .map(|(_, c)| ResultInputKey::Combo(c.id)),
-            None => None,
-        }
-        .ok_or_else(|| "参照解析結果の選択がありません。解析を再実行してください。".to_string())?;
+        let key = self.selected_design_source().ok_or_else(|| {
+            "参照解析結果の選択がありません。解析を再実行してください。".to_string()
+        })?;
         self.require_result_input(key)
     }
 
     pub fn require_result_input(&self, key: ResultInputKey) -> Result<(), String> {
-        if matches!(key, ResultInputKey::Combo(_)) {
+        if let ResultInputKey::Combo(id) = key {
             let load = sepika_job::member_design::MemberDesignLoad::resolve(
                 &self.core.model,
-                self.source_load(&key),
+                Ok(sepika_job::member_design::DesignLoad::Combination(id)),
                 self.core.design_term,
             );
             return self

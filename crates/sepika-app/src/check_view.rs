@@ -350,8 +350,7 @@ pub struct TooltipRow {
 /// 検定位置の順に、評価できた検定式別の値と未評価の理由を返す。
 pub fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>, Vec<TooltipRow>) {
     let kinds = available_check_kinds(positions.iter().filter_map(|p| match &p.outcome {
-        CheckOutcome::Checked(cr) if checked_ratio(cr).is_some() => Some(cr.components.as_slice()),
-        CheckOutcome::Checked(_) => None,
+        CheckOutcome::Checked(cr) => checked_ratio(cr).map(|_| cr.components.as_slice()),
         CheckOutcome::Skipped { .. } => None,
     }));
     let rows = assess_positions(positions)

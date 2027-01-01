@@ -420,7 +420,7 @@ impl Report<'_> {
             .collect()
     }
 
-    pub(super) fn load_cases(&self, c: &mut Chapter, cases: &[ReportLoad<'_>]) {
+    pub(super) fn load_cases(c: &mut Chapter, cases: &[ReportLoad<'_>]) {
         use sepika_core::model::MemberLoadKind;
         c.list([
             "入力係数と計算時の実効係数を分けて示します。",
