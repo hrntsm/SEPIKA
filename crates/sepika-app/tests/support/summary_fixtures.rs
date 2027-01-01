@@ -19,7 +19,7 @@ fn incomplete_check_app(ratios: &[f64]) -> App {
     });
     let mut app = App::default();
     assert!(app.load_model(crate::sample::portal_frame()));
-    app.session_mut().core.scoped.results = Some(ResultsBundle {
+    app.core.scoped.results = Some(ResultsBundle {
         unassigned: crate::app::FrameChecks {
             member_checks: vec![MemberChecks {
                 elem: ElemId(0),
@@ -53,7 +53,7 @@ fn incomplete_check_app(ratios: &[f64]) -> App {
         },
         ..Default::default()
     });
-    app.session_mut().certify_design_fixture();
+    app.certify_design_fixture();
     assert!(app.require_design_input().is_ok());
     app
 }

@@ -37,7 +37,7 @@ fn short_column_app() -> App {
 }
 
 fn different_governing_positions(app: &mut App) {
-    let bundle = app.session_mut().core.scoped.results.as_mut().unwrap();
+    let bundle = app.core.scoped.results.as_mut().unwrap();
     for (key, case) in bundle.statics_mut() {
         let forces = &mut case.member_forces;
         for (xi, station) in &mut forces[0].1.at {

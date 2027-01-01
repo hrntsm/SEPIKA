@@ -304,7 +304,7 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         expected_checks
     );
     let mut reopened = App::default();
-    reopened.open_project_from(path.clone());
+    reopened.open_project_from(path);
     assert!(
         reopened.core.scoped.last_error.is_none(),
         "{:?}",

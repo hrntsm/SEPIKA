@@ -367,7 +367,7 @@ fn time_history_ownership_save_reload_and_invalid_identity_are_not_recertified()
     );
     assert_eq!(spatial, loaded.core.model.vibration_cases);
     assert_eq!(lumped, loaded.core.model.lumped_vibration_cases);
-    assert!(loaded.require_result_input(static_key.clone()).is_ok());
+    assert!(loaded.require_result_input(static_key).is_ok());
     assert!(loaded.require_design_input().is_ok());
     let loaded_bundle = loaded.core.scoped.results.as_ref().unwrap();
     for input in &original_inputs {
@@ -707,7 +707,7 @@ fn removed_multi_spring_in_saved_inputs_keeps_the_main_model_and_unaffected_resu
         reopened.core.model.elements[0].kind,
         sepika_core::model::ElementKind::Beam
     );
-    assert!(reopened.require_result_input(static_key.clone()).is_ok());
+    assert!(reopened.require_result_input(static_key).is_ok());
     assert!(reopened
         .require_result_input(ResultInputKey::TimeHistory(kept))
         .is_ok());

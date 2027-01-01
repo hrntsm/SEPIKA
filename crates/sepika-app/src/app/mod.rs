@@ -1009,6 +1009,9 @@ pub(crate) mod steel_column_span_tests;
 #[cfg(test)]
 #[path = "../../tests/support/ovika_test_helpers.rs"]
 mod ovika_test_helpers;
+#[cfg(test)]
+#[path = "../../tests/support/project_file.rs"]
+mod project_file;
 
 /// セッションの操作中に生じた変更。発生順に返す。
 pub enum Change {
@@ -1064,10 +1067,3 @@ impl AnalysisJob {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-
-#[cfg(test)]
-impl App {
-    pub(crate) fn session_mut(&mut self) -> &mut Self {
-        self
-    }
-}

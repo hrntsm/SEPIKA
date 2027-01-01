@@ -1,9 +1,9 @@
 fn lifecycle_app() -> App {
     let mut app = App::default();
     app.load_model(crate::sample::portal_frame());
-    app.session_mut().core.model.load_cases[1].kind = sepika_core::model::LoadCaseKind::Other;
+    app.core.model.load_cases[1].kind = sepika_core::model::LoadCaseKind::Other;
     for (name, id) in [("依存", LoadCaseId(0)), ("保持", LoadCaseId(1))] {
-        app.session_mut()
+        app
             .core
             .model
             .combinations
@@ -16,7 +16,7 @@ fn lifecycle_app() -> App {
     }
     app.run_static_all();
     assert!(app.core.scoped.last_error.is_none());
-    let bundle = app.session_mut().core.scoped.results.as_mut().unwrap();
+    let bundle = app.core.scoped.results.as_mut().unwrap();
     let unrelated = bundle.statics[0].1.clone();
     bundle
         .statics_mut()

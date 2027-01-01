@@ -11,9 +11,8 @@ mod input;
 #[allow(dead_code)]
 pub(crate) mod support_column;
 
-#[test]
-fn named_h_column_keeps_independent_slenderness_failure_without_plate_geometry() {
-    let mut model = combined_column::cantilever(-20_000.0, 10_000_000.0, 0.0);
+fn named_h_column_without_plate_geometry(axial_n: f64, buckling_length_mm: f64) -> App {
+    let mut model = combined_column::cantilever(axial_n, 10_000_000.0, 0.0);
     let section = &mut model.sections[0];
     section.thickness = Some(13.0);
     section.shape = None;
@@ -24,8 +23,8 @@ fn named_h_column_keeps_independent_slenderness_failure_without_plate_geometry()
             elem: model.elements[0].id,
             lb_direct: None,
             lateral_brace_count: None,
-            lk_y_direct: Some(100_000.0),
-            lk_z_direct: Some(100_000.0),
+            lk_y_direct: Some(buckling_length_mm),
+            lk_z_direct: Some(buckling_length_mm),
             shear_areas_mm2: [None; 2],
             column_lateral_buckling_end_supports: None,
         });
@@ -33,6 +32,20 @@ fn named_h_column_keeps_independent_slenderness_failure_without_plate_geometry()
     let mut app = App::default();
     assert!(app.load_model(model));
     app.run_linear_static(input::CASE);
+    let result = &app.current_design_results().unwrap().member_checks[0];
+    assert!(
+        result.positions.iter().any(|position| {
+            matches!(&position.outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("局部座屈の幅厚比条件は未確認"))
+        }),
+        "{result:?}"
+    );
+    app
+}
+
+#[test]
+fn named_h_column_keeps_independent_slenderness_failure_without_plate_geometry() {
+    let app = named_h_column_without_plate_geometry(-20_000.0, 100_000.0);
     let result = &app.current_design_results().unwrap().member_checks[0];
     assert!(
         result.positions.iter().any(|position| {
@@ -42,37 +55,11 @@ fn named_h_column_keeps_independent_slenderness_failure_without_plate_geometry()
         }),
         "{result:?}"
     );
-    assert!(
-        result.positions.iter().any(|position| {
-            matches!(&position.outcome, CheckOutcome::Skipped { reason }
-            if reason.contains("局部座屈の幅厚比条件は未確認"))
-        }),
-        "{result:?}"
-    );
 }
 
 #[test]
 fn named_h_column_keeps_independent_compression_failure_without_plate_geometry() {
-    let mut model = combined_column::cantilever(-1_200_000.0, 10_000_000.0, 0.0);
-    let section = &mut model.sections[0];
-    section.thickness = Some(13.0);
-    section.shape = None;
-    section.property_basis = Default::default();
-    model
-        .steel_design_attrs
-        .push(sepika_core::model::SteelDesignAttr {
-            elem: model.elements[0].id,
-            lb_direct: None,
-            lateral_brace_count: None,
-            lk_y_direct: Some(3000.0),
-            lk_z_direct: Some(3000.0),
-            shear_areas_mm2: [None; 2],
-            column_lateral_buckling_end_supports: None,
-        });
-
-    let mut app = App::default();
-    assert!(app.load_model(model));
-    app.run_linear_static(input::CASE);
+    let app = named_h_column_without_plate_geometry(-1_200_000.0, 3000.0);
     let result = &app.current_design_results().unwrap().member_checks[0];
     // λ=65.189 は法定上限内。N/A=146.48 N/mm² に対し長期 fc=122.04 N/mm²。
     assert!(
@@ -80,13 +67,6 @@ fn named_h_column_keeps_independent_compression_failure_without_plate_geometry()
             matches!(&position.outcome, CheckOutcome::Checked(check)
             if check.components.iter().any(|component| component.kind == CheckKind::Axial
                 && (component.ratio - 1.20026).abs() < 1e-4 && component.detail.contains("fc=")))
-        }),
-        "{result:?}"
-    );
-    assert!(
-        result.positions.iter().any(|position| {
-            matches!(&position.outcome, CheckOutcome::Skipped { reason }
-            if reason.contains("局部座屈の幅厚比条件は未確認"))
         }),
         "{result:?}"
     );

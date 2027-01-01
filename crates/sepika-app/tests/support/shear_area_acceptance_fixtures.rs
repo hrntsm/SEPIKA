@@ -20,7 +20,7 @@ fn cantilever(section: Section, load_n: [f64; 6]) -> App {
     model.load_cases[0].nodal = vec![NodalLoad::manual(NodeId(1), load_n)];
     let mut app = App::default();
     assert!(app.load_model(model));
-    app.session_mut().core.analysis_cfg.threads = 1;
+    app.core.analysis_cfg.threads = 1;
     app.run_linear_static(LoadCaseId(0));
     assert!(
         app.core.scoped.last_error.is_none(),

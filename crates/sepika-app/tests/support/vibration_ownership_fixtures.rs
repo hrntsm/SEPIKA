@@ -11,11 +11,11 @@ fn ownership_portal() -> App {
     app.load_model(crate::app::tests::with_explicit_pushover_gravity(
         crate::sample::portal_frame(),
     ));
-    app.session_mut().core.analysis_cfg.threads = 1;
-    app.session_mut().core.analysis_cfg.th_duration = 0.06;
-    app.session_mut().core.analysis_cfg.th_dt = 0.02;
-    app.session_mut().core.analysis_cfg.lumped_th_duration = 0.06;
-    app.session_mut().core.analysis_cfg.lumped_th_dt = 0.02;
+    app.core.analysis_cfg.threads = 1;
+    app.core.analysis_cfg.th_duration = 0.06;
+    app.core.analysis_cfg.th_dt = 0.02;
+    app.core.analysis_cfg.lumped_th_duration = 0.06;
+    app.core.analysis_cfg.lumped_th_dt = 0.02;
     app.generate_stories_action();
     app
 }

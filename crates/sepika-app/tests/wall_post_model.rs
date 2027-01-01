@@ -2,6 +2,9 @@
 //! 柱脚固定の1スパン・1層の鋼架構（4 m × 3 m × 高さ3 m）を用いる。
 //! Y = 0 の壁領域を中央の間柱で厚さ150 mmのRC壁版2枚に分ける。
 
+#[path = "support/base_columns.rs"]
+mod base_columns;
+use base_columns::base_column_axials_n;
 use sepika_app::app::App;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{
@@ -398,38 +401,6 @@ fn test_wall_weight_reaches_dl_load_case() {
     );
 }
 
-/// 柱脚（支点に取り付く鉛直部材の支点側材端）の軸力 [N] の合計。
-fn base_column_axial_sum(app: &App, res: &sepika_solver::statics::linear::StaticOnce) -> f64 {
-    let mut sum = 0.0;
-    for (eid, mf) in &res.member_forces {
-        let Some(e) = app.core.model.elements.get(eid.index()) else {
-            continue;
-        };
-        if e.kind != ElementKind::Beam || e.nodes.len() != 2 {
-            continue;
-        }
-        let (Some(na), Some(nb)) = (
-            app.core.model.nodes.get(e.nodes[0].index()),
-            app.core.model.nodes.get(e.nodes[1].index()),
-        ) else {
-            continue;
-        };
-        if (nb.coord[2] - na.coord[2]).abs() <= 1e-6 {
-            continue;
-        }
-        let i_is_base = na.coord[2] < nb.coord[2];
-        let base_node = if i_is_base { na } else { nb };
-        if base_node.restraint == Dof6Mask::FREE {
-            continue;
-        }
-        let (Some((_, fi)), Some((_, fj))) = (mf.at.first(), mf.at.last()) else {
-            continue;
-        };
-        sum += if i_is_base { fi[0] } else { fj[0] };
-    }
-    sum
-}
-
 // 間柱の下端反力は基礎大梁へ直接伝わるため、柱の軸力差だけでは壁版の全重量と照合できない。
 #[test]
 fn test_wall_weight_reaches_column_axial_force() {
@@ -474,7 +445,7 @@ fn test_wall_weight_reaches_column_axial_force() {
             .find(|(k, _)| *k == sepika_app::app::StaticCaseKey::User(dl))
             .expect("DL ケースの静解析結果")
             .1;
-        base_column_axial_sum(&app, res)
+        base_column_axials_n(&app, res).into_iter().sum::<f64>()
     };
 
     let diff = (base_axial(true) - base_axial(false)).abs();

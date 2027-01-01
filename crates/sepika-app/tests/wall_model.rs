@@ -1,7 +1,7 @@
 //! 開口を持つRC耐震壁とフレーム外雑壁を含む1層の立体架構。
 //! 壁の有無による周期差を調べるときは、両モデルに同じ節点質量を与える。
 
-use sepika_app::app::{App, StaticCaseKey};
+use sepika_app::app::{test_support::select_holding_points, App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId, WallPlateId};
 use sepika_core::model::{
@@ -16,19 +16,12 @@ use sepika_solver::statics::analysis::SeismicDir;
 #[path = "support/frame_gravity.rs"]
 mod frame_gravity;
 use frame_gravity::select_frame_gravity;
+#[path = "support/snapshot.rs"]
+mod snapshot;
+use snapshot::sig4;
 #[path = "support/holding_column_rank.rs"]
 mod holding_column_rank;
 use holding_column_rank::give_wall_candidate_fixture_independent_column_ranks;
-
-/// 有効数字 4 桁の指数表記（`full_model.rs::sig4` と同じ丸め規則。両ファイルの
-/// スナップショットを比較できるよう合わせている）。
-fn sig4(v: f64) -> String {
-    if !v.is_finite() {
-        return format!("{v}");
-    }
-    let v = if v == 0.0 { 0.0 } else { v };
-    format!("{v:.3e}")
-}
 
 #[test]
 fn rc_girder_self_weight_uses_columns_not_orthogonal_steel_girders() {
@@ -1784,49 +1777,6 @@ fn check_diagonal_wall_response(target_mm: f64, reached: bool) {
     assert!(reason.contains("Ds判定保留"), "{reason}");
     assert!(reason.contains("壁せん断破壊時のβuは採用保留"), "{reason}");
     assert!(app.core.scoped.holding_capacity_source.is_none());
-}
-
-fn select_holding_points(app: &mut sepika_app::app::App) {
-    use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
-    let dir = app.core.scoped.pushover_view_dir;
-    let Some(bundle) = &mut app.core.scoped.results else {
-        return;
-    };
-    for po in [&mut bundle.pushover_x, &mut bundle.pushover_y]
-        .into_iter()
-        .flatten()
-    {
-        let Some(step) = po.capacity_curve.last().map(|p| p.step) else {
-            continue;
-        };
-        if let Ok(mut ds) = po.evaluation_point(
-            EvaluationPurpose::Ds,
-            dir,
-            step,
-            "テストの明示採用点".into(),
-        ) {
-            let mut ids: std::collections::BTreeSet<_> =
-                po.member_response.iter().map(|r| r.elem).collect();
-            if let Some(walls) = &po.wall_history {
-                ids.extend(walls.iter().map(|r| r.elem));
-            }
-            ds.member_capacities_n = ids.into_iter().map(|id| (id, 1_000_000.0)).collect();
-            po.ds_evaluation = Some(ds);
-            if po.termination
-                == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached
-            {
-                continue;
-            }
-            po.capacity_evaluation = po
-                .evaluation_point(
-                    EvaluationPurpose::HoldingCapacity,
-                    dir,
-                    step,
-                    "テストの明示採用点".into(),
-                )
-                .ok();
-        }
-    }
 }
 
 #[test]

@@ -3,7 +3,7 @@ fn calculated() -> App {
     let mut model = crate::sample::portal_frame();
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
-    app.session_mut().core.analysis_cfg.threads = 1;
+    app.core.analysis_cfg.threads = 1;
     app.run_linear_static(LoadCaseId(0));
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -125,7 +125,7 @@ fn issue901_calculated() -> App {
         .collect();
     let mut app = App::default();
     app.load_model(model);
-    app.session_mut().core.analysis_cfg.threads = 1;
+    app.core.analysis_cfg.threads = 1;
     app.run_linear_static(LoadCaseId(0));
     assert!(
         app.core.scoped.last_error.is_none(),
