@@ -48,6 +48,8 @@
 \\[ M(x)=M(0)+R\_0 x-\int\_0^x (x-s)q(s)\\,ds-\sum\_{a\_k<x}P\_k(x-a\_k) \\]
 
 集中荷重点ではQが荷重分だけ跳び、Mは連続です。荷重点以外では \\( Q^{\prime}=-q,\ M^{\prime}=Q \\) です。
+ピン支持点や固定端に直接作用する集中荷重は、その支点の反力に含めます。材端内側のせん断力、曲げモーメント、たわみには寄与しません。
+
 正の有限な一定曲げ剛性EIに対し、曲げから曲率、変位へ進みます。
 
 \\[ \kappa(x)=\frac{M(x)}{EI},\qquad \theta(x)=C\_1+\int\_0^x\kappa(s)\\,ds \\]
@@ -63,8 +65,10 @@
 曲率を区間ごとに積分し、区間の境界でたわみ角と変位を連続させます。スパン両端、各区間の境界、
 たわみ角がゼロとなる区間内の位置で変位を求め、絶対値の最大を採ります。
 
+鋼小梁と独立鋼間柱のいずれも、曲げ剛性が小さく変位の式の係数が数値の表現範囲を超える場合でも、最大たわみを有限値として求められるときはその値を用います。
+
 <div class="impl-ref">
 
-**実装参照**　`crates/sepika-load/src/floor/beam_design.rs`。
+**実装参照**　`crates/sepika-load/src/floor/response.rs`、`crates/sepika-load/src/floor/beam_design.rs`。
 
 </div>
