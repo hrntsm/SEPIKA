@@ -69,32 +69,14 @@ pub fn combination(
 }
 
 #[cfg(test)]
-mod state_tests {
-    use super::*;
-    use crate::model::{LoadCase, LoadCaseKind as K};
+#[path = "../tests/support/load_cases.rs"]
+mod load_cases;
 
-    fn cases() -> Vec<LoadCase> {
-        [
-            K::Dead,
-            K::Live,
-            K::Snow,
-            K::Seismic,
-            K::Wind,
-            K::LiveSeismic,
-            K::Other,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, kind)| LoadCase {
-            origin: Default::default(),
-            id: LoadCaseId(i as u32),
-            name: "任意名称".into(),
-            nodal: vec![],
-            member: vec![],
-            kind,
-        })
-        .collect()
-    }
+#[cfg(test)]
+mod state_tests {
+    use super::load_cases::cases;
+    use super::*;
+
     #[test]
     fn effective_terms_preserve_case_order_zero_references_and_round_once() {
         let cases = cases();

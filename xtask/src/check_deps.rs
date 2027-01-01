@@ -149,9 +149,11 @@ mod tests {
     }
 
     #[test]
-    fn app_uses_load_only_in_tests() {
-        assert_eq!(edge("app", "load", Some("dev")).unwrap(), 1);
-        assert!(edge("app", "load", None).is_err());
+    fn app_uses_load_and_itself_only_in_tests() {
+        for dependency in ["load", "app"] {
+            assert_eq!(edge("app", dependency, Some("dev")).unwrap(), 1);
+            assert!(edge("app", dependency, None).is_err());
+        }
     }
 
     #[test]
@@ -160,12 +162,6 @@ mod tests {
         for name in ["app", "io", "core", "job", "solver", "design-jp", "desktop"] {
             assert!(edge("pdf", name, None).is_err());
         }
-    }
-
-    #[test]
-    fn app_self_dependency_is_test_only() {
-        assert_eq!(edge("app", "app", Some("dev")).unwrap(), 1);
-        assert!(edge("app", "app", None).is_err());
     }
 
     #[test]
