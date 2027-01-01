@@ -30,9 +30,13 @@
 
 ### 間接参照の例
 
+- core の `tests/support/rc_section_model.rs` は app の断面用途試験で直接使い、core・edit・io・solver では `rc_section_reference.rs` を通じて使う。
+- core の `tests/support/rc_rebar_model.rs` は配筋幾何と design-jp の梁の部材種別判定で直接使い、design-jp の許容応力度・終局耐力の試験では `tests/fixtures/rc_bar_model.rs` を通じて使う。solver の `tests/support/rc_wall_side_column_model.rs` を使う試験は、同じ配筋入力をクレートのルートで読み込む。
+- core の `tests/support/panel_joint_model.rs` は仕口パネルの節点・部材と断面形状を core・element・solver で共有する。材料と断面性能は各試験で与え、solver の `tests/panel_zone.rs` では面外拘束と剛域を設定する。
+- solver の `tests/support/axial_springs.rs` は固有値と時刻歴応答に共通の入力で、節点と部材は core の `tests/support/frame_members.rs` から作る。
 - app の `tests/support/frame_gravity.rs` は `holding_clear_span.rs` を通じて `tests/rc_rank_clear_span.rs` と `src/app/actions/design/holding.rs` からも使う。
 - app の `src/app/steel_beam_span_tests.rs` は `shear_area_acceptance_tests` 経由で H 形鋼柱の入力を使う。`steel_beam_span_model.rs` だけを検索しても、この依存関係は分からない。
-- solver の `tests/support/pushover_column_model.rs` は `src/nonlinear/pushover/tests.rs` から他の増分解析テストへも共有する。
+- solver の `tests/support/pushover_column_model.rs` は増分解析・時刻歴応答と `tests/main_rebar_strength.rs` に加え、app の `tests/rc_brittle_qu.rs` と design-jp の `src/steel/limits.rs` からも使う。節点・部材は core の `tests/support/frame_members.rs` を参照する。
 
 ### 実行例
 

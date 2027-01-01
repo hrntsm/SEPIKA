@@ -19,13 +19,13 @@
 
 ## マルチスプリング廃止後の回帰試験
 
-[#2032](https://github.com/hrntsm/SEPIKA/issues/2032) でマルチスプリングを廃止した。上表のマルチスプリングの行や旧試験名は #1059 当時の証跡であり、現行の試験対象ではない。通常梁・ファイバーの回帰は次の試験で引き続き確認する。
+[#2032](https://github.com/hrntsm/SEPIKA/issues/2032) でマルチスプリングを廃止した。上表のマルチスプリングの行や旧試験名は #1059 当時の証跡であり、現行の試験対象ではない。現在は線材種別を `ElementKind::Beam` とし、次の試験で側柱と壁の挙動を確認する。
 
-- [側柱の検出と解放軸](../../crates/sepika-element/src/wall/side_column/mod.rs) の `beam_and_fiber_share_side_column_detection_and_index_selection` が、両種別の左右の側柱について直接判定と索引経由の解放軸、および壁との対応が1件であることを照合する。
-- [主架構と側柱の役割](../../crates/sepika-core/src/model/wall_side_column/tests.rs) の `c00_c01_c02_beam_and_fiber_have_identical_physical_roles` が、解析表現によらない壁境界と側柱の役割を照合する。
-- [側柱の要素生成](../../crates/sepika-element/src/factory/tests.rs) の `beam_and_fiber_side_columns_do_not_connect_out_of_scope_rc_panel` が、適用外のRC仕口パネルへ接続しないことを照合する。
-- [壁面応答](../../crates/sepika-element/src/wall/static_face.rs) の `frame_representations_preserve_common_face_and_reject_invalid_bindings` が、両種別で同じ壁面の断面力・面積・せい、不正な側柱割当の拒否を照合する。通常梁では両せん断耐力方式の独立値と正負方向の一致も照合する。
-- [壁の質量分担](../../crates/sepika-job/tests/wall_weight_partition.rs) の `direct_wall_factory_keeps_clear_plate_mass_with_beam_and_fiber_boundaries` が、両種別で壁板の内法部分の質量と壁要素の質量行列を照合する。
+- [側柱の検出と解放軸](../../crates/sepika-element/src/wall/side_column/mod.rs) の `左右の側柱は直接判定と索引で同じ解放方向を持つ` が、左右の側柱について直接判定と索引経由の解放軸、および壁との対応が1件であることを照合する。
+- [主架構と側柱の役割](../../crates/sepika-core/src/model/wall_side_column/tests.rs) の `c00_c01_c02_壁の左右の側柱を辺と法線に対応付ける` が、壁の左右の辺と側柱の役割・法線を照合する。
+- [側柱の要素生成](../../crates/sepika-element/src/factory/tests.rs) の `側柱は対象外のrcパネルに接続しない` が、適用外のRC仕口パネルへ接続しないことを照合する。
+- [壁面応答](../../crates/sepika-element/src/wall/static_face.rs) の `同一の壁脚状態で両せん断式を照合し不正な側柱を拒否する` が、壁面の断面力・面積・せい、不正な側柱割当の拒否を照合する。両せん断耐力方式の独立値と正負方向の一致も照合する。
+- [壁の質量分担](../../crates/sepika-job/tests/wall_weight_partition.rs) の `壁の直接生成で内法の壁板質量を保ち全体組立では物理壁版idを要求する` が、集中・整合の両方式で壁板の内法質量と周辺部材を含む総質量を照合し、全体組立で物理壁版IDの欠落を検出する。
 
 ## 整理時点の実行結果
 
