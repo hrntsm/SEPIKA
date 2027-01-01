@@ -6,7 +6,7 @@ use sepika_core::model::{FixedSlabReinforcement, SlabSpanBasis};
 pub struct FixedSlabCheck {
     #[serde(default = "SlabSpanBasis::before_span_selection")]
     pub span_basis: SlabSpanBasis,
-    /// 採用したX、Y方向のスパン [mm]。
+    /// 採用したX、Y方向のスパン \[mm\]。
     #[serde(alias = "clear_spans_mm")]
     pub spans_mm: [f64; 2],
     pub checks: [SlabBarCheck; 6],

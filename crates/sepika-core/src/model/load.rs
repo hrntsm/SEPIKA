@@ -90,7 +90,7 @@ pub enum MemberLoadKind {
 }
 
 impl MemberLoadKind {
-    /// 位置と区間を保ち、集中荷重 [N] または両端の分布強度 [N/mm] に係数を掛ける。
+    /// 位置と区間を保ち、集中荷重 \[N\] または両端の分布強度 [N/mm] に係数を掛ける。
     pub fn scaled(&self, factor: f64) -> Self {
         match *self {
             Self::Point { a, p } => Self::Point { a, p: p * factor },
@@ -125,7 +125,7 @@ pub enum MemberLoadExtent {
 /// 計算には有限成分と、有限かつ 1e-12 以上の平方和平方根ノルムが必要。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MemberLoad {
-    /// 支持材軸から壁自重の作用線までの全体座標差 [mm]。
+    /// 支持材軸から壁自重の作用線までの全体座標差 \[mm\]。
     #[serde(default)]
     pub wall_arm_mm: [f64; 3],
     pub elem: ElemId,
@@ -528,7 +528,7 @@ pub enum KBraceWeightRule {
 /// 仕上げ荷重・耐火被覆・ダンパー自重・K型ブレース配分に対応する簡易版）。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoadCfg {
-    /// 地下階のない建物の地盤面標高 [mm]。未指定時は最下構造節点。
+    /// 地下階のない建物の地盤面標高 \[mm\]。未指定時は最下構造節点。
     #[serde(default)]
     pub ground_elevation_mm: Option<f64>,
     /// 鉄骨重量割増率 α（デフォルト 1.0）。コンクリート材（`fc` あり）には適用しない。

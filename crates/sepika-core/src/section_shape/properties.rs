@@ -3,7 +3,7 @@
 use super::geometry::{plastic_modulus_strips, rect_torsion_j, tee_centroid};
 use super::types::SectionShape;
 
-/// 矩形断面の図心軸まわりの断面二次モーメント [mm⁴]。depth は軸に直交する寸法 [mm]。
+/// 矩形断面の図心軸まわりの断面二次モーメント \[mm⁴\]。depth は軸に直交する寸法 \[mm\]。
 pub fn rectangle_inertia_mm4(width_mm: f64, depth_mm: f64) -> f64 {
     width_mm * depth_mm.powi(3) / 12.0
 }

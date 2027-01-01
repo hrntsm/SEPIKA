@@ -365,11 +365,8 @@ impl CheckResult {
     }
 }
 
-/// 1 検定位置・1 検定項目の結果。検定を実施できたか（`Checked`）／入力不足・
-/// 断面形状不一致等で実施できなかったか（`Skipped`）を型で区別する。
-///
-/// `Skipped` は「検定比 0・OK」という偽の安全側結果を排除するために導入した
-/// （表示側は未検定として扱い、検定比図・検定表のいずれでも NG 件数に含めない）。
+/// 1 検定位置・1 検定項目の結果。`Checked` は検定結果を、`Skipped` は未検定の理由を持つ。
+/// `Skipped` に検定比や合否はない。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub enum CheckOutcome {
     Checked(CheckResult),
@@ -464,14 +461,14 @@ pub struct DesignCtx {
     pub steel_compression_method: SteelCompressionMethod,
     /// 実材軸長 `[mm]`。
     pub length: f64,
-    /// 節点座標間距離 [mm]。単独検定で未指定なら、座屈長さ・柱の横座屈長さの基準には `length` を用いる。
+    /// 節点座標間距離 \[mm\]。単独検定で未指定なら、座屈長さ・柱の横座屈長さの基準には `length` を用いる。
     pub node_span_mm: Option<f64>,
-    /// 一般H形鋼柱の横座屈長さ [mm] または現行条件で算定できない理由。未指定時は節点間距離。
+    /// 一般H形鋼柱の横座屈長さ \[mm\] または現行条件で算定できない理由。未指定時は節点間距離。
     pub column_lateral_buckling_length: Option<Result<f64, &'static str>>,
     /// フェース控除後の内法長 `[mm]`。
     /// None のときは [`Self::length`]（幾何長）で代替する。
     pub clear_length: Option<f64>,
-    /// H形鋼大梁の確認済み補剛区間の長さ [mm]。単一補剛区間の単独検定で省略するときは `length`。
+    /// H形鋼大梁の確認済み補剛区間の長さ \[mm\]。単一補剛区間の単独検定で省略するときは `length`。
     pub lb: Option<f64>,
     /// 強軸まわり座屈長さ lk_y `[mm]`（断面二次半径 i_y=√(Iy/A) と対）。
     pub lk_y: Option<f64>,

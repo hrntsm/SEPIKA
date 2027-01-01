@@ -44,7 +44,7 @@ y 軸まわり曲げ（弱軸側・xz 面）の 4×4 ブロック（自由度 \\
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_element::frame::beam::BeamElement::local_stiffness_raw`（`crates/sepika-element/src/frame/beam/stiffness.rs`）が算定します。
+**実装参照**　`sepika_element::frame::beam::BeamElement::local_stiffness_raw`（`crates/sepika-element/src/frame/beam/stiffness.rs`）が算定します。
 
 </div>
 

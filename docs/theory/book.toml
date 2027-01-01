@@ -13,9 +13,13 @@ preferred-dark-theme = "ayu"
 git-repository-url = "https://github.com/hrntsm/SEPIKA"
 edit-url-template = "https://github.com/hrntsm/SEPIKA/edit/main/docs/theory/{path}"
 mathjax-support = true
-additional-css = ["../theme/footer.css", "../theme/impl-ref.css"]
+additional-css = ["../theme/reading.css", "../theme/footer.css", "../theme/impl-ref.css"]
 additional-js = ["../theme/site.js"]
 
 [output.html.fold]
 enable = true
 level = 0
+
+[output.html.redirect]
+"analysis/lumped-mass/display.html" = "index.html"
+"materials/presets/navigator.html" = "../04_標準材料一覧.html"

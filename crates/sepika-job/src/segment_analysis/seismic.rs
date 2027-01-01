@@ -12,7 +12,7 @@ use sepika_solver::statics::analysis::{standard_seismic_cases, SeismicForceResul
 use sepika_solver::statics::{analysis::SeismicDir, linear::segments::SegmentSolver};
 use std::collections::BTreeMap;
 
-/// 下層から順に、加力方向の符号付き層せん断力 [N] と同じ層の最大層間変位を保持する。
+/// 下層から順に、加力方向の符号付き層せん断力 \[N\] と同じ層の最大層間変位を保持する。
 #[derive(Debug)]
 pub struct LayerResponse {
     pub shear_n: f64,
@@ -46,7 +46,7 @@ pub struct SeismicFloor {
     pub name: String,
     pub calculated_weight_n: Option<f64>,
     pub manual: bool,
-    /// 上端床の Pi を受ける節点と各負担 [N]。標準 EX と EY は同じ配分。
+    /// 上端床の Pi を受ける節点と各負担 \[N\]。標準 EX と EY は同じ配分。
     pub loads_n: Vec<(NodeId, f64)>,
     /// 当該層以上の合力。EX の Y、EY の X の順。
     pub resultants: [Result<SeismicForceResultant, String>; 2],

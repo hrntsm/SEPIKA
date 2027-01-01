@@ -200,7 +200,7 @@ pub fn girder_attachments(
 /// 公称フェースに基づく危険断面位置を正規化座標 \[0,1\] で返す。
 /// 通常RC柱検定の実材端面や、RC梁QD1の専用検定位置は含まない。
 ///
-/// 材軸長 `geom_len` は [mm]。材中央がフェース間の外なら含めず、区間が不成立なら空。返り値は昇順。
+/// 材軸長 `geom_len` は \[mm\]。材中央がフェース間の外なら含めず、区間が不成立なら空。返り値は昇順。
 pub fn design_positions(elem: &ElementData, geom_len: f64) -> Vec<f64> {
     nominal_design_positions(elem, geom_len, false).0
 }
@@ -265,7 +265,7 @@ pub(crate) fn nominal_design_positions(
     )
 }
 
-/// 準備計算の公称フェースを材軸全長比 ξ に換算して i/j 順で返す。材軸長は [mm]。
+/// 準備計算の公称フェースを材軸全長比 ξ に換算して i/j 順で返す。材軸長は \[mm\]。
 /// 位置を確認できない端は実材端の座標で表示する。
 pub fn prepared_end_positions(elem: &ElementData, geom_len: f64) -> [f64; 2] {
     let faces = elem.rigid_zone.face_stations(geom_len);

@@ -296,7 +296,7 @@ fn assess_unmodelled(
     }
 }
 
-/// H形断面の強軸曲げで、ウェブ内法せいと片側フランジ・ウェブ面積比から求める式(C3.6.7)の下限 [mm]。
+/// H形断面の強軸曲げで、ウェブ内法せいと片側フランジ・ウェブ面積比から求める式(C3.6.7)の下限 \[mm\]。
 pub fn minimum_shear_span_mm(web_depth_mm: f64, flange_web_area_ratio: f64) -> f64 {
     web_depth_mm * (2.0 * flange_web_area_ratio + 1.2) / 1.5
 }

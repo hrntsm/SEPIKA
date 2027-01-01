@@ -100,7 +100,7 @@ impl SolverState {
     }
 }
 
-/// 指定した長期荷重項（空ならなし）を先行載荷して増分解析を行う。`max_disp` は目標変位 [mm]。0 以下なら終了目標なし。
+/// 指定した長期荷重項（空ならなし）を先行載荷して増分解析を行う。`max_disp` は目標変位 \[mm\]。0 以下なら終了目標なし。
 pub fn pushover_analysis<S: SteelEvaluation>(
     model: &Model,
     dofmap: &DofMap,
@@ -149,7 +149,7 @@ pub fn pushover_analysis_recording<S: SteelEvaluation>(
     .map_err(|error| error.to_string())
 }
 
-/// 符号付き水平加力で増分解析を実行する。変位目標は指定した加力側への値 [mm]。
+/// 符号付き水平加力で増分解析を実行する。変位目標は指定した加力側への値 \[mm\]。
 #[allow(clippy::too_many_arguments)]
 pub fn pushover_analysis_recording_signed<S: SteelEvaluation>(
     model: &Model,

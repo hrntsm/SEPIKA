@@ -3,7 +3,7 @@ use sepika_core::ids::ElemId;
 use sepika_solver::nonlinear::pushover::PushoverMemberResponse;
 use std::collections::HashMap;
 
-/// 確定総応答から需要を返す。長期せん断力 [N] は省略可能。
+/// 確定総応答から需要を返す。長期せん断力 \[N\] は省略可能。
 /// 空、壁を含む応答、必要な成分が非有限の場合は None。
 pub fn member_demand_from_pushover(
     member_response: &[PushoverMemberResponse],

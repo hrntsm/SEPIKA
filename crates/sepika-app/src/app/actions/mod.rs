@@ -350,9 +350,8 @@ impl App {
         }
     }
 
-    /// 解析前に剛域を自動算定してモデルへ反映する（解析前に1回適用する）。`sepika_element::frame::beam::apply_auto_rigid_zones`
-    /// は `ZoneSource::Auto` の端のみ更新し `Manual` 端を保護するため、
-    /// 各解析エントリの先頭で毎回呼んでも冪等で安全。
+    /// 解析前に自動算定した剛域と仕口パネルをモデルに反映し、生成したパネルの一覧を更新する。
+    /// 壁の主材料やパネル生成前の参照が不正な場合は、モデルを変更せず `Err` を返す。
     pub(crate) fn apply_rigid_zones_for_analysis(&mut self) -> Result<(), String> {
         self.core.scoped.generated_panels =
             sepika_job::prepare::apply_rigid_zones_and_panels(&mut self.core.model)?;

@@ -36,7 +36,7 @@ impl SteelLimitKind {
     }
 }
 
-/// 鋼梁・鋼柱の同一載荷状態の照査。区間は実材軸i端起点 [mm]。
+/// 鋼梁・鋼柱の同一載荷状態の照査。区間は実材軸i端起点 \[mm\]。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SteelLimitCheck {
     pub member: ElemId,

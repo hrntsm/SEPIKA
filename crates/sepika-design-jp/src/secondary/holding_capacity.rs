@@ -377,7 +377,7 @@ pub fn check_holding_capacity(
     )
 }
 
-/// 層の必要保有水平耐力 [N]。Ds・Fes・Qud [N] と積は有限、Fesは1以上が必要。
+/// 層の必要保有水平耐力 \[N\]。Ds・Fes・Qud \[N\] と積は有限、Fesは1以上が必要。
 pub fn required_capacity_n(ds: f64, fes: f64, qud_n: f64) -> Result<f64, String> {
     let qun_n = ds * fes * qud_n;
     if fes < 1.0 {
@@ -420,7 +420,7 @@ pub fn check_holding_capacity_at_state(
     finish_capacity(layers, story_drifts_mm, heights_mm, member_ranks)
 }
 
-/// 採用保留の有無とは独立した一層の比較。耐力は [N]。
+/// 採用保留の有無とは独立した一層の比較。耐力は \[N\]。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LayerCapacity {
     pub shape: StoryShape,

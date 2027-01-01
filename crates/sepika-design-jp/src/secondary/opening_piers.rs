@@ -5,7 +5,7 @@ use sepika_core::model::{
     wall_is_framed, wall_is_seismic, Model, WallOpening, DIAPHRAGM_LEVEL_TOL_MM,
 };
 
-/// 地上の一層の上下梁に連続する開口間の方立て壁。座標は全体XY [mm]。
+/// 地上の一層の上下梁に連続する開口間の方立て壁。座標は全体XY \[mm\]。
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpeningPier {
     pub plate: WallPlateId,

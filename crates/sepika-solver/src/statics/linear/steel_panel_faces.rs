@@ -15,7 +15,7 @@ use sepika_math::solver::SolveError;
 pub struct SteelPanelColumnFaceForce {
     pub element: ElemId,
     pub position_mm: f64,
-    /// パネル要素の解析応答を使う検定用の、引張正の柱軸力 [N]。
+    /// パネル要素の解析応答を使う検定用の、引張正の柱軸力 \[N\]。
     pub axial_n: Result<f64, String>,
     /// i端側・j端側の順の局所 `[N,Qy,Qz,Mx,My,Mz]` [N, N·mm]。
     #[serde(default = "missing_face_forces")]

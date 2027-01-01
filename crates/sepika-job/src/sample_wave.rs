@@ -4,7 +4,7 @@ use crate::settings::{AnalysisSettings, ThDir};
 use sepika_solver::dynamic::timehistory::GroundMotion;
 use sepika_solver::statics::analysis::SeismicDir;
 
-/// 時間刻み [s] と加速度列 [mm/s²] を指定方向へ割り当てる。Xy は両方向へ同一波形を入れる。
+/// 時間刻み \[s\] と加速度列 [mm/s²] を指定方向へ割り当てる。Xy は両方向へ同一波形を入れる。
 pub fn build_ground_motion(dt: f64, dir: ThDir, accel: Vec<f64>) -> GroundMotion {
     match dir {
         ThDir::X => GroundMotion {
@@ -17,7 +17,7 @@ pub fn build_ground_motion(dt: f64, dir: ThDir, accel: Vec<f64>) -> GroundMotion
     }
 }
 
-/// 時間刻み [s] が共通で点数が等しい X・Y の加速度列 [mm/s²] を順に受け取る。
+/// 時間刻み \[s\] が共通で点数が等しい X・Y の加速度列 [mm/s²] を順に受け取る。
 pub fn build_xy_ground_motion(dt: f64, [accel_x, accel_y]: [Vec<f64>; 2]) -> GroundMotion {
     GroundMotion {
         dt,

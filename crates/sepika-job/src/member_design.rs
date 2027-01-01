@@ -68,7 +68,7 @@ pub struct GirderChecks {
 
 pub type GirderCuts = HashMap<LoadCombinationId, HashMap<ElemId, Vec<GirderCut>>>;
 
-/// 同じ荷重組合せ・元材の取付点の局所 N・Qy・Qz [N] と Mx・My・Mz [N·mm]。
+/// 同じ荷重組合せ・元材の取付点の局所 N・Qy・Qz \[N\] と Mx・My・Mz [N·mm]。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GirderCut {
     pub xi: f64,

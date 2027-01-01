@@ -4,7 +4,7 @@ use sepika_core::face_distance::rc_column_girder_face_ranges_mm;
 use sepika_core::model::{ElementData, MemberPosition, Model};
 use sepika_core::section_shape::{RebarSize, SectionShape};
 
-/// 検定断面は対象端の内法面から内向き [mm]、交点位置は i 端の内法面から [mm]。
+/// 検定断面は対象端の内法面から内向き \[mm\]、交点位置は i 端の内法面から \[mm\]。
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RcColumnCutoffCheck {
     pub check_from_face_mm: f64,
@@ -12,7 +12,7 @@ pub struct RcColumnCutoffCheck {
     pub intersection: RcBondIntersection,
 }
 
-/// 柱の最大内法高さと打切り筋の配置。位置は実材軸 i 端から [mm]。配列は i・j の順。
+/// 柱の最大内法高さと打切り筋の配置。位置は実材軸 i 端から \[mm\]。配列は i・j の順。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcColumnCutoffLayout {
     pub maximum_height_mm: f64,
@@ -42,7 +42,7 @@ impl RcColumnCutoffLayout {
         Ok(Some(length))
     }
 
-    /// i・j 端の打切り位置 [mm]。実長優先。追加筋がない端は None、長さが未確定の端はエラー。
+    /// i・j 端の打切り位置 \[mm\]。実長優先。追加筋がない端は None、長さが未確定の端はエラー。
     pub fn positions_mm(&self) -> [Result<Option<f64>, &'static str>; 2] {
         [0, 1].map(|side| {
             Ok(self.length_mm(side)?.map(|length_mm| {
@@ -51,7 +51,7 @@ impl RcColumnCutoffLayout {
         })
     }
 
-    /// 実材軸 i 端からの指定位置 [mm] を通る主筋本数。内法外・打切り位置が未確定の場合は None。
+    /// 実材軸 i 端からの指定位置 \[mm\] を通る主筋本数。内法外・打切り位置が未確定の場合は None。
     pub fn bar_count_at_mm(&self, position_mm: f64) -> Option<usize> {
         if !(self.origins_mm[0]..=self.origins_mm[1]).contains(&position_mm) {
             return None;
@@ -69,7 +69,7 @@ impl RcColumnCutoffLayout {
         Some(count)
     }
 
-    /// 検定断面から打切り位置、不要断面までの距離 [mm] の順。負の実長は打切り筋が検定断面に届かない場合。
+    /// 検定断面から打切り位置、不要断面までの距離 \[mm\] の順。負の実長は打切り筋が検定断面に届かない場合。
     pub fn distances_mm(&self, side: usize, input: &RcColumnCutoffCheck) -> Option<(f64, f64)> {
         let point = &input.intersection;
         if !point.confirmed_for(self.span_mm(), input.check_moment_kn_m * 1e6)

@@ -254,7 +254,7 @@ fn apply_panel_offsets(
 }
 
 /// パネル生成設定を保ち、既存パネルと接合部のオフセットを取り除く。
-/// パネルへの参照を安全に取り除けない場合、モデルを変更せず理由を返す。
+/// [`validate_panel_generation_references`] が失敗した場合は、モデルを変更せず理由を `Err` で返す。
 pub fn clear_generated_panels(model: &mut Model) -> Result<(), String> {
     validate_panel_generation_references(model)?;
     if has_panel_elements(model) {

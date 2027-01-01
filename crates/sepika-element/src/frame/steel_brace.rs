@@ -34,7 +34,7 @@ fn compression_ratio(lambda_b: f64) -> f64 {
     }
 }
 
-/// 増分解析の実材軸（i→j）と軸力の限界値の正の大きさ [N]。
+/// 増分解析の実材軸（i→j）と軸力の限界値の正の大きさ \[N\]。
 pub struct BraceLimits {
     pub axis: [f64; 3],
     pub tension_n: f64,

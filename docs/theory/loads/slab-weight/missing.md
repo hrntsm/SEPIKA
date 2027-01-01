@@ -4,14 +4,13 @@
 
 断面が未割当の床、および断面に主材料が割り当てられていない床があるモデルは、準備計算の
 モデル整合性チェックと解析前チェックが**エラーで停止**します。
-床の自重が算定できないまま解析へ進むと、長期荷重が過小なまま応力が出るためです。
+床の自重が確定できず、長期荷重を生成できないためです。
 
 既定の板厚 150 mm やコンクリート Fc21 で補うことはしません。
-根拠のない数値で床の重量を作ると、入力し忘れたことに気づけないまま設計が進みます。
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-solver/src/statics/analysis/precheck.rs`。
+**実装参照**　`crates/sepika-solver/src/statics/analysis/precheck.rs`。
 
 </div>
 
@@ -19,6 +18,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-element/src/frame/beam/stiffness_factors.rs`。
+**実装参照**　`crates/sepika-element/src/frame/beam/stiffness_factors.rs`。
 
 </div>

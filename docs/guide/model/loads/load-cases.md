@@ -3,10 +3,11 @@
 荷重ケースには節点荷重・部材荷重を登録できます。節点荷重は力とモーメントの6成分、部材荷重は載荷の形と作用方向を指定します。
 
 荷重ケースを手動で追加する場合も、準備計算で自動生成する場合も、既存のケースと重ならない識別番号を割り当てます。既存のケースに欠番があっても、追加によってその番号や荷重組合せの参照先は変わりません。
+
 番号が一覧順の連番であれば、ケースの削除時に後続の番号を詰め、組合せの参照先も合わせて更新します。欠番や並び順の違いがあるモデルでは、残るケースの番号を変更しません。
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-edit/src/load_case.rs`、`crates/sepika-desktop/src/editing/loads.rs`。
+**実装参照**　`crates/sepika-edit/src/load_case.rs`、`crates/sepika-desktop/src/editing/loads.rs`。
 
 </div>

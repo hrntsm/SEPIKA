@@ -19,6 +19,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：標準異形鉄筋の材種と基準強度の照合は `sepika_core::material_grade::standard_deformed_rebar_strength`、名称からの強度の読み取りは `sepika_core::material_grade::rebar_f_value`（`crates/sepika-core/src/material_grade.rs`）が行います。
+**実装参照**　標準異形鉄筋の材種と基準強度の照合は `sepika_core::material_grade::standard_deformed_rebar_strength`、名称からの強度の読み取りは `sepika_core::material_grade::rebar_f_value`（`crates/sepika-core/src/material_grade.rs`）が行います。
 
 </div>

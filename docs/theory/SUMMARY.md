@@ -41,7 +41,7 @@
         - [地震用重量の算定値と採用値](loads/seismic-weight/updates.md)
         - [線材自重と自重算定長](loads/seismic-weight/member-weight.md)
         - [階共通耐火被覆の重量](loads/seismic-weight/fireproofing.md)
-        - [ダンパー総重量の直接入力](loads/seismic-weight/damper.md)
+        - [ダンパー総重量による自重の置換](loads/seismic-weight/damper.md)
         - [RC 柱の仕上げ重量](loads/seismic-weight/column-finish.md)
         - [壁自重（設計重量）](loads/seismic-weight/wall.md)
         - [節点の階・剛床への割り付け](loads/seismic-weight/story-assignment.md)
@@ -79,7 +79,6 @@
         - [鉄筋プリセット](materials/presets/rebar.md)
         - [コンクリートプリセット](materials/presets/concrete.md)
         - [カスタム鋼材の密度と計算可否](materials/presets/custom-components.md)
-        - [ナビゲータの材料一覧](materials/presets/navigator.md)
     - [構造種別の判定（RC・S）](materials/05_構造種別の判定.md)
 
 # 断面性能
@@ -202,7 +201,7 @@
     - [仕口パネルの復元力](nonlinear/07_仕口パネルの復元力.md)
     - [制振](nonlinear/damping-devices/index.md)
         - [制振ダンパー](nonlinear/damping-devices/02_制振ダンパー.md)
-            - [選択・入力と既定値](nonlinear/damping-devices/damper/settings.md)
+            - [ダンパーの諸元と既定値](nonlinear/damping-devices/damper/settings.md)
             - [諸元の複写と編集の反映範囲](nonlinear/damping-devices/damper/copy.md)
             - [採用式と解析への適用](nonlinear/damping-devices/damper/model.md)
 
@@ -271,4 +270,3 @@
         - [層塑性率の定義と妥当性](analysis/lumped-mass/story-ductility.md)
         - [時刻歴の収束と記録](analysis/lumped-mass/convergence.md)
         - [時刻歴の方向別ピーク](analysis/lumped-mass/peaks.md)
-        - [3D 表示](analysis/lumped-mass/display.md)

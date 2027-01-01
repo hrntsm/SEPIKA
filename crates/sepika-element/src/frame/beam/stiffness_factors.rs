@@ -12,7 +12,7 @@ pub(super) struct SlabFlange {
     pub(super) thickness_mm: f64,
 }
 
-/// 連続梁の片側のスラブ協力幅 [mm]。内法幅は非負、スパンは正の有限値 [mm]。
+/// 連続梁の片側のスラブ協力幅 \[mm\]。内法幅は非負、スパンは正の有限値 \[mm\]。
 pub fn continuous_slab_width_mm(clear_width_mm: f64, span_mm: f64) -> f64 {
     if clear_width_mm < 0.5 * span_mm {
         (0.5 - 0.6 * clear_width_mm / span_mm) * clear_width_mm
@@ -146,7 +146,7 @@ fn flanged_geometry(
     })
 }
 
-/// 一体打ちを仮定した床板の厚さ、材料、幅を確認したRC梁全断面の強軸断面二次モーメント [mm⁴]。
+/// 一体打ちを仮定した床板の厚さ、材料、幅を確認したRC梁全断面の強軸断面二次モーメント \[mm⁴\]。
 pub fn rc_girder_gross_inertia(
     model: &Model,
     beam: &sepika_core::model::ElementData,
@@ -191,7 +191,7 @@ pub struct RcBeamSlabStrip {
     pub slab: sepika_core::ids::SlabId,
     pub span: [f64; 2],
     pub clear_width_mm: f64,
-    /// 梁側面から床版割当外周までの断面内の幅 [mm]。
+    /// 梁側面から床版割当外周までの断面内の幅 \[mm\]。
     pub physical_width_mm: f64,
     flange_width_mm: f64,
     pub thickness_mm: f64,

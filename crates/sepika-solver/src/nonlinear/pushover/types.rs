@@ -306,9 +306,9 @@ pub struct ShearYieldEvent {
 pub struct MemberShearYield {
     pub at_i: bool,
     pub is_rc: bool,
-    /// 符号付き局所せん断力 [N]（y、zの順）。
+    /// 符号付き局所せん断力 \[N\]（y、zの順）。
     pub shear_n: [f64; 2],
-    /// 同じ載荷方向の降伏せん断力 [N]。
+    /// 同じ載荷方向の降伏せん断力 \[N\]。
     pub limit_n: f64,
     /// 一方向が支配する場合はyが0、zが1。連成する場合はなし。
     pub governing_axis: Option<usize>,
@@ -343,18 +343,18 @@ pub struct SteelLimitRecord {
     pub check: super::steel_limits::SteelLimitCheck,
 }
 
-/// RC柱の実梁面間の確定内力と、断面を同定する実材軸の座標 [mm]。
+/// RC柱の実梁面間の確定内力と、断面を同定する実材軸の座標 \[mm\]。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RcColumnConfirmedActions {
     pub face_positions_mm: [f64; 2],
-    /// 圧縮正の軸力範囲 [N]。最小、最大の順。
+    /// 圧縮正の軸力範囲 \[N\]。最小、最大の順。
     pub axial_range_n: [f64; 2],
-    /// 確定載荷経路での最小圧縮軸力 [N]。同じ断面区間を連続して確認できない場合は `None`。
+    /// 確定載荷経路での最小圧縮軸力 \[N\]。同じ断面区間を連続して確認できない場合は `None`。
     pub path_min_axial_n: Option<f64>,
-    /// 同じ実梁面間での確定経路最大圧縮軸力 [N]。連続性が不明なら None。
+    /// 同じ実梁面間での確定経路最大圧縮軸力 \[N\]。連続性が不明なら None。
     #[serde(default)]
     pub path_max_axial_n: Option<f64>,
-    /// 局所 y・z の最大絶対せん断力 [N] とそれぞれに対応する最大絶対曲げ [N·mm]。
+    /// 局所 y・z の最大絶対せん断力 \[N\] とそれぞれに対応する最大絶対曲げ [N·mm]。
     pub max_shear_n: [f64; 2],
     pub max_moment_nmm: [f64; 2],
     pub max_torsion_nmm: f64,
@@ -429,10 +429,10 @@ pub struct PushoverMemberResponse {
     pub rc_beam_ultimate_shear: Option<sepika_section::rc_capacity::RcBeamUltimateShearResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rc_column_actions: Option<RcColumnConfirmedActions>,
-    /// 柱の実材軸での i・j 端の最大圧縮力 [N]。引張のみの場合は 0。
+    /// 柱の実材軸での i・j 端の最大圧縮力 \[N\]。引張のみの場合は 0。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rc_column_table_compression_n: Option<f64>,
-    /// 柱の全実材軸で一定と確認した局所 y・z の符号付き最大端せん断力 [N]。
+    /// 柱の全実材軸で一定と確認した局所 y・z の符号付き最大端せん断力 \[N\]。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rc_column_table_shear_n: Option<[Option<f64>; 2]>,
     /// 柱の実梁面間の断面力を記録できなかった理由。
@@ -459,9 +459,9 @@ pub struct MemberHistory {
 pub struct RcBeamFaceState {
     /// 初期荷重がある場合はその確定を0とする。
     pub step: u32,
-    /// 実材軸のi端からの距離 [mm]。
+    /// 実材軸のi端からの距離 \[mm\]。
     pub position_mm: f64,
-    /// 軸力 [N]（引張正）。
+    /// 軸力 \[N\]（引張正）。
     pub n: f64,
     /// 局所y軸まわりの曲げ [N·mm]（局所z正側引張が正）。
     pub my: f64,
@@ -505,7 +505,7 @@ pub struct MemberStepState {
     /// RC矩形梁の可撓端の断面応答（i・j順）。
     #[serde(default)]
     pub rc_beam_ends: [sepika_element::behavior::RcBeamEndState; 2],
-    /// 強軸可撓端の軸力 [N]。i端・j端の順、圧縮正・引張負。
+    /// 強軸可撓端の軸力 \[N\]。i端・j端の順、圧縮正・引張負。
     pub n_ends: [f32; 2],
     /// 方向別可撓端の同位置で相関図を描くための追加成分（i・j順）。位置が共通なら None。
     pub distinct_faces: [Option<DistinctFaceForces>; 2],
@@ -550,7 +550,7 @@ impl MemberStepState {
         ends.map(|pair| pair.map(f64::from))
     }
 
-    /// 指定端（i=0、j=1）の強軸（真）または弱軸可撓端の軸力 [N]（圧縮正）。
+    /// 指定端（i=0、j=1）の強軸（真）または弱軸可撓端の軸力 \[N\]（圧縮正）。
     pub fn end_axial_n(&self, axis_z: bool, end: usize) -> f64 {
         match (axis_z, self.distinct_faces[end]) {
             (false, Some(face)) => f64::from(face.weak_axial_n),

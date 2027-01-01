@@ -22,7 +22,7 @@ pub fn wall_shear_crack(fc: f64, thickness_mm: f64, wall_length_mm: f64) -> Resu
     Ok(crack_n)
 }
 
-/// 両側柱付き壁の全長 D と等価壁厚 te [mm]。面積は断面の重複控除後の物理面積 [mm²]。
+/// 両側柱付き壁の全長 D と等価壁厚 te \[mm\]。面積は断面の重複控除後の物理面積 \[mm²\]。
 pub fn wall_shear_dimensions_mm(
     length_mm: f64,
     column_depths_mm: [f64; 2],
@@ -46,7 +46,7 @@ pub fn wall_compression_range_mpa(fc_mpa: f64) -> std::ops::RangeInclusive<f64> 
     0.0..=0.4 * fc_mpa
 }
 
-/// 終局割線剛性比の適用範囲にある壁高さ・壁長 [mm] かを返す。
+/// 終局割線剛性比の適用範囲にある壁高さ・壁長 \[mm\] かを返す。
 pub fn wall_shear_beta_s_geometry_supported(height_mm: f64, length_mm: f64) -> bool {
     height_mm > 0.0 && length_mm > 0.0 && (0.33..=1.63).contains(&(height_mm / length_mm))
 }
@@ -104,19 +104,9 @@ pub struct RcWallShearInput {
     pub opening: Option<(f64, f64, f64, f64)>,
 }
 
-/// 耐震壁の**耐力**用開口低減率 r2（無次元）。
-///
-/// ```text
-/// r2 = 1 − max(r0, l0/lw, h0/h),   r0 = √(h0·l0/(h·lw))
-/// ```
-///
-/// 平19国交告第594号第1 の「耐力壁のせん断耐力の低減率」。一次設計（許容応力度）
-/// の開口低減にも同一式を用いる（参照実装マニュアルの係数 1.1 は採らない）。
-/// **剛性**の低減率 `r1 = 1 − 1.25·r0`
-/// （`sepika_element::factory::wall_opening_reduction`）とは**別式**であり、
-/// 取り違えてはならない（耐力側に r1 を使うと開口の影響を過小評価する＝危険側）。
-///
-/// 無開口（`opening == None`）は 1.0。極端な開口では 0 にクランプする。
+/// 耐力用の開口低減率 `r2 = 1 − max(r0, l0/lw, h0/h)` を 0〜1 に制限して返す。
+/// 開口幅・高さ、上下梁中心間高さ、付帯柱中心間距離の順に `(l0, h0, h, lw)` `[mm]` を指定する。
+/// 無開口（`None`）または `h`・`lw` のいずれかが 0 以下なら 1。剛性用は [`wall_opening_reduction_stiffness`]。
 pub fn wall_opening_reduction_strength(opening: Option<(f64, f64, f64, f64)>) -> f64 {
     match opening {
         Some((l0, h0, h, lw)) if h > 0.0 && lw > 0.0 => {
@@ -128,11 +118,8 @@ pub fn wall_opening_reduction_strength(opening: Option<(f64, f64, f64, f64)>) ->
     }
 }
 
-/// 耐震壁の**剛性**用開口低減率 r1 = 1 − 1.25·r0（平19国交告第594号第1）。
-///
-/// **耐力**用の r2 = 1−max(r0, l0/lw, h0/h)（[`wall_opening_reduction_strength`]）
-/// とは別式。剛性側に r2 を、耐力側に r1 を使う取り違えをしないこと。
-/// 負になる場合は 0 にクランプする。
+/// 開口周比 `r0` から剛性用の開口低減率 `r1 = max(0, 1 − 1.25·max(0, r0))` を返す。
+/// 耐力用は [`wall_opening_reduction_strength`]。
 pub fn wall_opening_reduction_stiffness(r0: f64) -> f64 {
     (1.0 - 1.25 * r0.max(0.0)).max(0.0)
 }
@@ -147,7 +134,7 @@ pub fn wall_shear_ultimate(inp: &RcWallShearInput) -> Result<f64, String> {
     wall_shear_ultimate_at_stress(inp, inp.sigma_0.max(0.0), effective_horizontal_ratio(inp))
 }
 
-/// 増分解析の壁脚用終局せん断耐力 [N]。引張は負のまま用い、圧縮上限超過の試行は上限値で評価する。
+/// 増分解析の壁脚用終局せん断耐力 \[N\]。引張は負のまま用い、圧縮上限超過の試行は上限値で評価する。
 pub fn wall_shear_ultimate_pushover(inp: &RcWallShearInput) -> Result<f64, String> {
     wall_shear_ultimate_at_stress(inp, inp.sigma_0, effective_horizontal_ratio(inp))
 }
@@ -158,7 +145,7 @@ fn effective_horizontal_ratio(inp: &RcWallShearInput) -> f64 {
         .min(2.0 * inp.pwv_ratio.max(0.0))
 }
 
-/// 無開口の両側柱付き耐力壁の保証設計用せん断耐力 [N]。平均軸応力度は圧縮正、横筋比は等価壁厚に換算する。
+/// 無開口の両側柱付き耐力壁の保証設計用せん断耐力 \[N\]。平均軸応力度は圧縮正、横筋比は等価壁厚に換算する。
 pub fn wall_shear_guarantee(inp: &RcWallShearInput) -> Result<f64, String> {
     let pwh = inp.pwh_ratio * inp.t / inp.te;
     if inp.opening.is_some()

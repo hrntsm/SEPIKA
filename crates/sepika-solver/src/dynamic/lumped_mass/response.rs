@@ -3,7 +3,7 @@ use super::StickResponse;
 use sepika_core::units::to_internal::mass_to_weight_n;
 use sepika_math::solver::SolveError;
 
-/// 絶対値最大と最初の発生時刻 [s]。単位は各応答量に従う。
+/// 絶対値最大と最初の発生時刻 \[s\]。単位は各応答量に従う。
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ResponsePeak {
     pub magnitude: f64,

@@ -133,7 +133,7 @@ pub struct SlabTopReinforcement {
 /// 両端が直線定着された、継手のない異形鉄筋。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SlabStraightBar {
-    /// 両端の鉄筋中心の全体座標 [mm]。
+    /// 両端の鉄筋中心の全体座標 \[mm\]。
     pub ends_mm: [[f64; 3]; 2],
     pub size: crate::section_shape::StandardRebar,
     /// 鉄筋の材種名。
@@ -170,14 +170,8 @@ pub struct SlabPlate {
     /// 上端実配筋。未確認の None と、配筋一覧が確認済みで空の Some を区別する。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_reinforcement: Option<SlabTopReinforcement>,
-    /// スラブ断面（符号・板厚・コンクリート材料）。
-    ///
-    /// **板厚と自重はこの断面から解決する**（[`Model::slab_plate_thickness`]・
-    /// [`Model::slab_self_weight_intensity`]）。板厚を床板と断面の両方に持たせると
-    /// 同じ数値の持ち主が 2 つになるため、床板側は断面を指すだけとする。
-    ///
-    /// `None` は未割当。板厚も自重も定まらないため、解析前チェックが止める
-    /// （もっともらしい既定厚で補うと、床の自重が過小なまま長期応力が出る）。
+    /// 床板の断面。板厚は [`Model::slab_plate_thickness`]、自重の面荷重強度は
+    /// [`Model::slab_self_weight_intensity`] で求める。`None` は未割当で、どちらも `None` を返す。
     #[serde(default)]
     pub section: Option<crate::ids::SectionId>,
     /// 仕上げ等の面荷重。
@@ -227,13 +221,13 @@ impl Slab {
         model.floor_assignment_region_nodes(region.id)
     }
 
-    /// 荷重伝達用の支持境界座標 [mm]。支持参照を解決できなければ None。
+    /// 荷重伝達用の支持境界座標 \[mm\]。支持参照を解決できなければ None。
     pub fn boundary_coords(&self, model: &Model) -> Option<Vec<[f64; 3]>> {
         let region = model.slab_assignment_region(self.id)?;
         model.assignment_region_boundary_coords(&region.boundary)
     }
 
-    /// 支持節点座標を差し替えた支持境界 [mm]。節点を解決できなければ None。
+    /// 支持節点座標を差し替えた支持境界 \[mm\]。節点を解決できなければ None。
     pub fn boundary_coords_with(
         &self,
         model: &Model,

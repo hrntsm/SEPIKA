@@ -147,7 +147,7 @@ pub enum CopyNotice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CopyDetail {
     pub notice: CopyNotice,
-    /// 複製先の新設候補の頂点列 [mm]。面は末尾に始点を含む。
+    /// 複製先の新設候補の頂点列 \[mm\]。面は末尾に始点を含む。
     pub points_mm: Vec<[f64; 3]>,
     pub story: StoryId,
     pub elem: Option<ElemId>,
@@ -763,11 +763,7 @@ impl EditCommand for RestoreModel {
     }
 }
 
-/// 対応付けの索引。同じキーの相手が 2 つ以上あるキーは、どれを選ぶべきか決められない
-/// ため索引から外し、`ambiguous` へ入れる。
-///
-/// 先に見つかったものを採ると、どれが選ばれるかは要素の並び順しだいになる。
-/// 誤って別の部材へ断面や荷重を配るより、飛ばして件数を報告するほうが安全である。
+/// 同じキーが複数ある場合は `ambiguous` に記録し、そのキーでの検索結果を `None` とする。
 struct PlanIndex<K, T> {
     map: HashMap<K, T>,
     ambiguous: HashSet<K>,

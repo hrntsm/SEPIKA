@@ -20,7 +20,7 @@ pub struct WallPlate {
     /// 開口面積控除後の自重に加算する。
     #[serde(default)]
     pub opening_weight: f64,
-    /// 幅・高さ・左下位置 [mm] を持つ個別開口。空は無開口。
+    /// 幅・高さ・左下位置 \[mm\] を持つ個別開口。空は無開口。
     #[serde(default)]
     pub openings: Vec<WallOpening>,
     /// 開口評価の壁高さを下梁上端から上梁上端までの距離とする。既定は梁中心間。
@@ -136,13 +136,13 @@ impl WallPlate {
         model.wall_assignment_region_nodes(region.id)
     }
 
-    /// 割当領域の境界多角形の座標列 [mm]。支持参照を解決できなければ None。
+    /// 割当領域の境界多角形の座標列 \[mm\]。支持参照を解決できなければ None。
     pub fn boundary_coords(&self, model: &Model) -> Option<Vec<[f64; 3]>> {
         let region = model.wall_plate_assignment_region(self.id)?;
         model.assignment_region_boundary_coords(&region.boundary)
     }
 
-    /// 節点座標を差し替えた境界多角形 [mm]。節点を解決できなければ None。
+    /// 節点座標を差し替えた境界多角形 \[mm\]。節点を解決できなければ None。
     pub fn boundary_coords_with(
         &self,
         model: &Model,
@@ -154,14 +154,14 @@ impl WallPlate {
             .collect()
     }
 
-    /// 壁版の面積 [mm²]。境界を解決できなければ 0。
+    /// 壁版の面積 \[mm²\]。境界を解決できなければ 0。
     pub fn area(&self, model: &Model) -> f64 {
         self.boundary_coords(model)
             .map(|pts| crate::geom::polygon::area_3d(&pts))
             .unwrap_or(0.0)
     }
 
-    /// 個別開口の面積和 [mm²]。重複領域を含む。
+    /// 個別開口の面積和 \[mm²\]。重複領域を含む。
     pub fn total_opening_area(&self) -> f64 {
         WallOpening::total_area_mm2(&self.openings)
     }

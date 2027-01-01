@@ -204,18 +204,13 @@ pub enum EndCondition {
     SemiRigid { k_theta: f64 },
 }
 
-/// 梁（水平材）のねじり剛性の扱い（建物一律のモデル化方針）。
-///
-/// 日本の一貫計算プログラムでは、床と一体になる大梁のねじり剛性を設計上
-/// 期待しないのが通例のため、既定は「i 端のねじれを解放する」とする。
-/// 判定と例外（解放すると材軸まわり回転が浮く節点がある部材は解放しない）は
-/// `sepika_element::frame::beam::i_end_torsion_release` を参照。
+/// 線材の i 端ねじりに対する建物共通の設定。材端ごとのねじりの個別指定が優先する。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GirderTorsionMode {
-    /// 水平材の i 端ねじれをピン（解放）とし、梁のねじり剛性を期待しない（既定）。
+    /// 両端で材軸まわりの回転拘束を確認できるとき、i 端のねじりを自動解放する（既定）。
     #[default]
     ReleaseIEnd,
-    /// ねじり剛性 GJ/L を両端で保持する。ねじりで釣り合わせるモデル化で用いる。
+    /// 自動解放を行わず、元の材端条件を使う。
     Keep,
 }
 
@@ -263,7 +258,7 @@ pub enum ZoneSource {
 /// [`Self::rigid_length_j`] で取る。剛域長とパネルオフセットの大きい方になる。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigidZone {
-    /// 局所 z 方向変位の剛域長 [mm]（i, j）。未指定なら局所 y 方向と共通。
+    /// 局所 z 方向変位の剛域長 \[mm\]（i, j）。未指定なら局所 y 方向と共通。
     pub local_z_mm: Option<[f64; 2]>,
     /// 局所 z 変位の出所。省略時は y と共通。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -330,7 +325,7 @@ impl RigidZone {
         self.local_z_mm.unwrap_or([self.length_i, self.length_j])
     }
 
-    /// 局所 y, z 方向変位の順に、仕口偏心を含めた両端のアーム長 [mm] を返す。
+    /// 局所 y, z 方向変位の順に、仕口偏心を含めた両端のアーム長 \[mm\] を返す。
     pub fn bending_arms_mm(&self) -> [[f64; 2]; 2] {
         let y = [self.rigid_length_i(), self.rigid_length_j()];
         let z = self.local_z_mm.map_or(y, |[i, j]| {
@@ -385,7 +380,7 @@ impl RigidZone {
         self.face_j.unwrap_or(0.0)
     }
 
-    /// 材軸長 [mm] から、材端フェースの (全長比 ξ, i端からの距離 [mm]) を i/j 順で返す。
+    /// 材軸長 \[mm\] から、材端フェースの (全長比 ξ, i端からの距離 \[mm\]) を i/j 順で返す。
     /// 未算定、材軸外、または全長比で実材端と区別できない内部フェースは `None`。
     pub fn face_stations(&self, length_mm: f64) -> [Option<(f64, f64)>; 2] {
         if !length_mm.is_finite() || length_mm <= 0.0 {
@@ -413,11 +408,8 @@ impl RigidZone {
         })
     }
 
-    /// 節点間長 `geom_len` から両端の柱フェース距離を差し引いた**内法長** `[mm]`。
-    ///
-    /// 両端とも算定済みのときだけ `Some` を返す。未算定（`None`）のまま
-    /// 節点間長で代用すると、RC 梁の自重・終局耐力が過大になるため、
-    /// 呼び出し側に未算定を気づかせる。負にはならないよう 0 で下限を切る。
+    /// 節点間長 `geom_len` から両端の柱フェース距離を差し引いた内法長 `[mm]`。下限は 0。
+    /// 一方でもフェース距離が未算定なら `None` を返す。
     pub fn clear_span_from(&self, geom_len: f64) -> Option<f64> {
         let (fi, fj) = (self.face_i?, self.face_j?);
         Some((geom_len - fi - fj).max(0.0))

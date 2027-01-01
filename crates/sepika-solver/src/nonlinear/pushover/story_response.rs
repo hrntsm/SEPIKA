@@ -75,7 +75,7 @@ pub struct StoryCut {
     pub unavailable: Option<String>,
 }
 
-/// 切断面を横切る鋼筋かいの水平成分の上限 [N]。
+/// 切断面を横切る鋼筋かいの水平成分の上限 \[N\]。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BraceBounds {
     pub directional_n: f64,
@@ -341,7 +341,7 @@ pub(super) fn step_input_hash(input: &[u8]) -> [u8; 32] {
 }
 
 impl PushoverResult {
-    /// 層間変位 [mm] と層せん断力 [N] の絶対値を確定順で返す。記録のない成分は 0。
+    /// 層間変位 \[mm\] と層せん断力 \[N\] の絶対値を確定順で返す。記録のない成分は 0。
     pub fn absolute_story_curve(&self, index: usize) -> impl Iterator<Item = [f64; 2]> + '_ {
         self.capacity_curve.iter().map(move |point| {
             [
@@ -356,7 +356,7 @@ impl PushoverResult {
         self.hinges.iter().map(|h| h.ductility).fold(0.0, f64::max)
     }
 
-    /// 下から数えた層（0始まり）の層せん断力絶対値の最大 [N]。記録がなければ 0。
+    /// 下から数えた層（0始まり）の層せん断力絶対値の最大 \[N\]。記録がなければ 0。
     pub fn max_abs_story_shear_n(&self, index: usize) -> f64 {
         self.capacity_curve
             .iter()

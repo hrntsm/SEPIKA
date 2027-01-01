@@ -141,7 +141,7 @@ pub struct NoncollapsedStoryDs {
 pub struct StoryDsDemand {
     pub beta_u: f64,
     pub ds: f64,
-    /// 必要保有水平耐力 [N]。形状係数などの不足はDsと分けて返す。
+    /// 必要保有水平耐力 \[N\]。形状係数などの不足はDsと分けて返す。
     pub qun_n: Result<f64, String>,
 }
 

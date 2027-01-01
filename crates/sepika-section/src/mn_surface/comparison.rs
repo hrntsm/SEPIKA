@@ -6,7 +6,7 @@ use super::{
 use sepika_core::error::RebarGeometryError;
 use sepika_core::section_shape::SectionShape;
 
-/// 断面選択時の塑性化領域長さ Lp [mm]。
+/// 断面選択時の塑性化領域長さ Lp \[mm\]。
 pub fn initial_lp_mm(shape: &SectionShape) -> f64 {
     0.5 * match *shape {
         SectionShape::SteelH { height, .. }
@@ -59,7 +59,7 @@ impl MnComparison {
         })
     }
 
-    /// 軸力比（圧縮 −1、引張 +1）から軸力 [N] を返す。
+    /// 軸力比（圧縮 −1、引張 +1）から軸力 \[N\] を返す。
     pub fn axial_force_n(&self, ratio: f64) -> f64 {
         ratio
             * if ratio >= 0.0 {
@@ -69,7 +69,7 @@ impl MnComparison {
             }
     }
 
-    /// 軸力 [N] における単純降伏バネの My・Mz 軸上の耐力 [N·mm]。
+    /// 軸力 \[N\] における単純降伏バネの My・Mz 軸上の耐力 [N·mm]。
     pub fn simple_limits(&self, n_target: f64) -> Option<[f64; 2]> {
         let n_ref = if n_target >= 0.0 {
             self.simple.n_tens
@@ -81,7 +81,7 @@ impl MnComparison {
         (scale > 0.0).then_some([self.simple.mp_y * scale, self.simple.mp_z * scale])
     }
 
-    /// 単純降伏バネの一定軸力 [N] に対する [My, Mz] 点列 [N·mm]。軸耐力以上は空。
+    /// 単純降伏バネの一定軸力 \[N\] に対する [My, Mz] 点列 [N·mm]。軸耐力以上は空。
     pub fn simple_slice(&self, n_target: f64, n_pts: usize) -> Vec<[f64; 2]> {
         let Some([my_nmm, mz_nmm]) = self.simple_limits(n_target) else {
             return Vec::new();
@@ -94,12 +94,12 @@ impl MnComparison {
             .collect()
     }
 
-    /// 軸力 [N] 一定のマルチファイバーの [My, Mz] 点列 [N·mm]。
+    /// 軸力 \[N\] 一定のマルチファイバーの [My, Mz] 点列 [N·mm]。
     pub fn fiber_slice(&self, n_target: f64, n_pts: usize) -> Vec<[f64; 2]> {
         slice_at_n(&self.fibers, n_target, n_pts)
     }
 
-    /// 一定軸力 [N]、内法スパンと塑性化領域長さ [mm] での骨格曲線。bend_dir_z が偽なら My。
+    /// 一定軸力 \[N\]、内法スパンと塑性化領域長さ \[mm\] での骨格曲線。bend_dir_z が偽なら My。
     pub fn m_theta(
         &self,
         n_target: f64,

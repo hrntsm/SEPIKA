@@ -46,7 +46,7 @@ pub struct PreparedFrameMethod {
     pub elastic_wall_girder: bool,
     pub rigid_lengths_mm: [f64; 2],
     pub rigid_z_mm: [f64; 2],
-    /// 塑性化域長 [局所 y・z][i・j 端] [mm]。
+    /// 塑性化域長 [局所 y・z][i・j 端] \[mm\]。
     pub plastic_zone_mm: Option<[[f64; 2]; 2]>,
     pub torsion_released: bool,
 }
@@ -410,7 +410,7 @@ fn validate_inputs(model: &Model, scope: ValidationScope) -> Result<(), String> 
 }
 
 /// 自動荷重の同期に影響する入力、生成済みの重量と荷重を識別する。
-/// 精算時のみ、現在の入力に有効な設計用固有周期 [s] の有無と値を含む。
+/// 精算時のみ、現在の入力に有効な設計用固有周期 \[s\] の有無と値を含む。
 pub fn load_sync_hash(
     model: &Model,
     settings: &AnalysisSettings,

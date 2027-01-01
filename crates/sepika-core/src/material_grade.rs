@@ -20,8 +20,7 @@ use crate::units::{
     ConcreteComposition, STEEL_MASS_DENSITY_TON_MM3,
 };
 
-/// 板厚 2 区分（`t<=40` / `40<t<=100`）の F 値を返す。
-/// 100mm 超は規定がないため最終区分値をそのまま用いる（非保守的になり得る）。
+/// 板厚 `t` `[mm]` が 40 以下なら `le40`、それ以外は `gt40`。100 mm 超も後者を用いる。
 fn bucket2(t: f64, le40: f64, gt40: f64) -> f64 {
     if t <= 40.0 {
         le40
@@ -106,12 +105,12 @@ pub fn steel_f_value_issue(name: &str, thickness: f64) -> Option<String> {
     steel_design_f_by_name(name, thickness).err()
 }
 
-/// 鋼材名と製品板厚 [mm] から基準強度 [N/mm²] を求め、認定範囲外を含む未算定理由を返す。
+/// 鋼材名と製品板厚 \[mm\] から基準強度 [N/mm²] を求め、認定範囲外を含む未算定理由を返す。
 pub fn steel_design_f_by_name(name: &str, thickness_mm: f64) -> Result<f64, String> {
     listed_steel_f(name, Some(thickness_mm), true)
 }
 
-/// 割当鋼材と製品板厚 [mm] から基準強度 F [N/mm²] を求める。材種または板厚が適用外の場合は理由を返す。
+/// 割当鋼材と製品板厚 \[mm\] から基準強度 F [N/mm²] を求める。材種または板厚が適用外の場合は理由を返す。
 pub fn resolve_steel_f(mat: Option<&Material>, thickness_mm: Option<f64>) -> Result<f64, String> {
     let mat = assigned_steel_material(mat)?;
     listed_steel_f(&mat.name, thickness_mm, true)
@@ -238,7 +237,7 @@ pub fn steel_product_shape_issue(name: &str, shape: Option<&SectionShape>) -> Op
     }
 }
 
-/// 断面形状の製品板厚 [mm]。形状から確認できない場合は断面に明示された板厚を使う。
+/// 断面形状の製品板厚 \[mm\]。形状から確認できない場合は断面に明示された板厚を使う。
 pub fn steel_product_thicknesses(sec: &Section) -> [Option<f64>; 2] {
     match sec.shape.as_ref() {
         Some(SectionShape::SteelBox {
@@ -337,7 +336,7 @@ pub fn material_strength_factor_steel(mat: &crate::model::Material) -> f64 {
     steel_material_strength_factor(&mat.name)
 }
 
-/// 製品板厚 [mm] に対応する保有水平耐力計算用の鋼材強度 [N/mm²]。
+/// 製品板厚 \[mm\] に対応する保有水平耐力計算用の鋼材強度 [N/mm²]。
 pub fn resolve_steel_material_strength(mat: &Material, thickness_mm: f64) -> Result<f64, String> {
     resolve_steel_f(Some(mat), Some(thickness_mm)).map(|f| f * material_strength_factor_steel(mat))
 }
@@ -507,9 +506,7 @@ pub fn rebar_material_strength_issue(mat: &crate::model::Material) -> Option<Str
     })
 }
 
-/// 鉄筋の基準強度 [N/mm²]（H12 建告第2464号）。
-///
-/// RC鉄筋の対象外とする丸鋼材種。
+/// 前後の空白を除いた材種名が `SR`、0 個以上の `R`、半角数字の順で始まる場合は丸鋼と判定する。
 pub fn is_round_rebar(name: &str) -> bool {
     name.trim().strip_prefix("SR").is_some_and(|suffix| {
         suffix
@@ -553,16 +550,8 @@ pub fn rebar_grade_f_value(name: &str) -> Option<f64> {
     digits.parse::<f64>().ok().filter(|v| *v > 0.0)
 }
 
-/// RC 主筋の降伏点 σy [N/mm²] を解決する。
-///
-/// 断面の主筋材料（[`crate::model::Section::rebar_material`]）の `fy` を用いる。
-/// 未割当・`fy` 未設定は `None` を返し、**既定値で埋めない**（未入力のまま既定
-/// 345 N/mm² を用いると、SD295 の部材で耐力を過大評価する＝危険側になるため。
-/// 非線形解析は `None` を入力不備として停止する）。
-///
-/// グレード名から強度を推定するのは**取り込みの境界だけ**の役目とし
-/// （[`rebar_grade_f_value`]）、内部では材料テーブルの値だけを見る。名称の
-/// 打ち間違いがそのまま強度として通ることを構造的に防ぐためである。
+/// RC 主筋の材料に設定された正の `fy` `[N/mm²]` を返す。名称から強度を補わない。
+/// 材料の未割当、[`is_round_rebar`] に該当する丸鋼、`fy` が未設定または正でない場合は `None`。
 pub fn rebar_yield_strength(rebar_mat: Option<&crate::model::Material>) -> Option<f64> {
     rebar_mat
         .filter(|m| !is_round_rebar(&m.name))

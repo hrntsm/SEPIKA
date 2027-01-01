@@ -22,7 +22,7 @@ pub use strong_bending::{
     FrameStrongBendingSpan,
 };
 
-/// 材軸長 [mm] と実効部材荷重から、記録と検定位置の全候補が同じ切断側（荷重点では左極限）かを確認する。
+/// 材軸長 \[mm\] と実効部材荷重から、記録と検定位置の全候補が同じ切断側（荷重点では左極限）かを確認する。
 /// 正味の跳びを挟む場合、または位置不明で近接する跳びを除けない場合はエラー。
 pub fn confirm_frame_recorded_section_cut<'a>(
     frame: &LocalFrame,
@@ -72,7 +72,7 @@ pub fn confirm_frame_recorded_section_cut<'a>(
     Ok(())
 }
 
-/// i端側の断面力 [N, N·mm] から、同じ実距離 [mm] における集中荷重のj端側の値を求める。
+/// i端側の断面力 [N, N·mm] から、同じ実距離 \[mm\] における集中荷重のj端側の値を求める。
 /// 正味の跳びがなければNone。不明な成分は数値で補わない。
 pub fn frame_point_load_right_forces<'a>(
     frame: &LocalFrame,
@@ -425,9 +425,9 @@ impl std::fmt::Display for StrongSpanIssue {
 }
 
 pub struct InwardFrameEndForces {
-    /// i/j順の材軸力 [N]。圧縮を正とする。
+    /// i/j順の材軸力 \[N\]。圧縮を正とする。
     pub axial: Result<[f64; 2], String>,
-    /// i/j順の端側から部材内部に作用する全体水平力 [N]。各端はX/Y順。
+    /// i/j順の端側から部材内部に作用する全体水平力 \[N\]。各端はX/Y順。
     pub horizontal: Result<[[f64; 2]; 2], String>,
 }
 
@@ -459,7 +459,7 @@ impl LoadedFrameSection {
         self.map.loads.is_empty() && self.moment_jumps.is_empty()
     }
 
-    /// 実材軸に沿う両節点端力の最大圧縮成分 [N]。引張のみは0、非有限なら `None`。
+    /// 実材軸に沿う両節点端力の最大圧縮成分 \[N\]。引張のみは0、非有限なら `None`。
     pub fn max_nodal_end_compression_n(&self) -> Option<f64> {
         let [i, j] = [self.node_force_local[0], -self.node_force_local[6]];
         (i.is_finite() && j.is_finite()).then(|| 0.0_f64.max(i).max(j))
@@ -474,7 +474,7 @@ impl LoadedFrameSection {
         std::array::from_fn(|end| std::array::from_fn(|d| global[end * 6 + d]))
     }
 
-    /// i/j各端の直内側の材軸力・全体水平力 [N] を返す。非有限な応答は種類ごとにエラー。
+    /// i/j各端の直内側の材軸力・全体水平力 \[N\] を返す。非有限な応答は種類ごとにエラー。
     /// 材端に作用する集中部材荷重を同じ端側の切片に含める。
     pub fn inward_end_forces(&self) -> InwardFrameEndForces {
         let mut local = self.node_force_local;
@@ -578,7 +578,7 @@ impl LoadedFrameSection {
         Ok(response)
     }
 
-    /// 長期部材荷重から内法を基準とする単純梁応答と、内法両端の最大絶対せん断力 [N] を返す。
+    /// 長期部材荷重から内法を基準とする単純梁応答と、内法両端の最大絶対せん断力 \[N\] を返す。
     /// 伝達を確認できない内法外の強軸せん断成分は理由付きの未算定。
     pub fn simple_strong_span(&self, [lo, hi]: [f64; 2]) -> Result<(Self, f64), StrongSpanIssue> {
         if !(0.0 <= lo && lo < hi && hi <= self.map.length_mm) {
@@ -647,7 +647,7 @@ impl LoadedFrameSection {
         )
     }
 
-    /// 実材軸i端からの距離 [mm] に非零の集中荷重または伝達モーメントがあるか。近傍は含まない。
+    /// 実材軸i端からの距離 \[mm\] に非零の集中荷重または伝達モーメントがあるか。近傍は含まない。
     pub fn has_point_load_at(&self, position_mm: f64) -> bool {
         self.moment_jumps
             .iter()
@@ -678,7 +678,7 @@ impl LoadedFrameSection {
     }
 
     /// 大梁の実柱面の指定した側の断面力 `[N,Qy,Qz,Mx,My,Mz]` [N, N·mm]。
-    /// 検定位置と材軸長は [mm]。`right` が真ならj端側。
+    /// 検定位置と材軸長は \[mm\]。`right` が真ならj端側。
     pub fn at_girder_check_end_mm(
         &self,
         position_mm: f64,
@@ -711,7 +711,7 @@ impl LoadedFrameSection {
         Ok([n?, my?, mz?])
     }
 
-    /// 実材軸i端からの距離・全長 [mm] を指定して `[N,Qy,Qz,Mx,My,Mz]` を返す。
+    /// 実材軸i端からの距離・全長 \[mm\] を指定して `[N,Qy,Qz,Mx,My,Mz]` を返す。
     /// `right` が真ならj端側。材軸長が不一致または位置が範囲外なら全体が失敗。
     pub fn at_section_face_mm(
         &self,
@@ -1083,7 +1083,7 @@ fn comp_resultant(comp: &Comp, lo: f64, hi: f64) -> f64 {
     }
 }
 
-/// 分布荷重と区間の共通部分の両端位置 [mm] と強度 [N/mm]。幅がなければ None。
+/// 分布荷重と区間の共通部分の両端位置 \[mm\] と強度 [N/mm]。幅がなければ None。
 pub fn clip_distributed(a: f64, b: f64, w1: f64, w2: f64, lo: f64, hi: f64) -> Option<[f64; 4]> {
     let start = lo.max(a);
     let end = hi.min(b);

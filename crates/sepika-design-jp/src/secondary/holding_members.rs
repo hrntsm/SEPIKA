@@ -9,7 +9,7 @@ pub struct RcWallDsGeometry {
     pub plate: sepika_core::ids::WallPlateId,
     pub clear_length_mm: f64,
     pub clear_height_mm: f64,
-    /// 各側柱の要素 ID、面積 [mm²]、最小断面寸法 [mm]。
+    /// 各側柱の要素 ID、面積 \[mm²\]、最小断面寸法 \[mm\]。
     pub columns: [(ElemId, f64, f64); 2],
 }
 
@@ -287,7 +287,7 @@ pub fn holding_group_for_member(
     Some(cut_group.unwrap_or(ForceGroup::Frame))
 }
 
-/// 部材の内法長さ [mm] を返す。判定不能時は部材と断面を示す。
+/// 部材の内法長さ \[mm\] を返す。判定不能時は部材と断面を示す。
 pub fn rc_rank_clear_span(
     model: &sepika_core::model::Model,
     elem: &sepika_core::model::ElementData,
@@ -331,7 +331,7 @@ fn rank_beam_sections([i, center, j]: [[BeamRankSide; 2]; 3], clear_span_mm: f64
     worst_rc_beam_rank(rank(0), rank(1))
 }
 
-/// 矩形 RC 大梁の内法長さ [mm] と確定応答から、両載荷方向の厳しい種別を返す。
+/// 矩形 RC 大梁の内法長さ \[mm\] と確定応答から、両載荷方向の厳しい種別を返す。
 pub fn rank_new_rc_beam(
     model: &sepika_core::model::Model,
     elem: &sepika_core::model::ElementData,

@@ -52,7 +52,7 @@ impl SecondaryParent {
         }
     }
 
-    /// 点 `p` [mm] が親領域（床領域・壁領域）の内部または境界上にあるか。
+    /// 点 `p` \[mm\] が親領域（床領域・壁領域）の内部または境界上にあるか。
     /// 親を持たない [`SecondaryParent::Unassigned`] は常に `true`。
     pub fn contains_point(self, model: &Model, p: [f64; 3]) -> bool {
         match self {
@@ -124,7 +124,7 @@ pub enum EndSupport {
     Free,
 }
 
-/// 間柱の取付位置を支持材の i 端または j 端からの距離 [mm] で保持する。
+/// 間柱の取付位置を支持材の i 端または j 端からの距離 \[mm\] で保持する。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostDistance {
     pub from_j: bool,
@@ -506,7 +506,7 @@ impl Model {
         planes.next().is_none().then_some(direction)
     }
 
-    /// 二次部材と実材軸の両端 [mm] が一致する主架構曲げ線材。両端の順序と表示専用偏心は問わない。
+    /// 二次部材と実材軸の両端 \[mm\] が一致する主架構曲げ線材。両端の順序と表示専用偏心は問わない。
     pub fn secondary_primary_overlap(&self, sm: &SecondaryMember) -> Option<ElemId> {
         self.secondary_primary_overlap_where(sm, |_| true)
     }
@@ -1394,12 +1394,12 @@ pub struct PostLateralLoad {
 }
 
 impl PostLateralLoad {
-    /// 全体 X 軸から反時計回りの方向角 [度]。
+    /// 全体 X 軸から反時計回りの方向角 \[度\]。
     pub fn direction_deg(&self) -> f64 {
         self.direction[1].atan2(self.direction[0]).to_degrees()
     }
 
-    /// 全体 X 軸から反時計回りの方向角 [度] を指定する。
+    /// 全体 X 軸から反時計回りの方向角 \[度\] を指定する。
     pub fn set_direction_deg(&mut self, angle_deg: f64) {
         let rad = angle_deg.to_radians();
         self.direction = [rad.cos(), rad.sin()];

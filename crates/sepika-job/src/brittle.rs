@@ -3,7 +3,7 @@ use sepika_core::model::Model;
 use sepika_solver::nonlinear::pushover::PushoverResult;
 use sepika_solver::statics::analysis::SeismicDir;
 
-/// 同じ解析の指定部材の初到達と層せん断力 [N]。採用保留理由があれば参考値に限る。
+/// 同じ解析の指定部材の初到達と層せん断力 \[N\]。採用保留理由があれば参考値に限る。
 pub fn brittle_qu(
     model: &Model,
     run: &PushoverResult,

@@ -13,7 +13,7 @@ preferred-dark-theme = "ayu"
 git-repository-url = "https://github.com/hrntsm/SEPIKA"
 edit-url-template = "https://github.com/hrntsm/SEPIKA/edit/main/docs/design/{path}"
 mathjax-support = true
-additional-css = ["../theme/footer.css", "../theme/impl-ref.css"]
+additional-css = ["../theme/reading.css", "../theme/footer.css", "../theme/impl-ref.css"]
 additional-js = ["../theme/site.js"]
 
 [output.html.fold]

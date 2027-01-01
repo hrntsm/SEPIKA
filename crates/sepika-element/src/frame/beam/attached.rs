@@ -5,7 +5,7 @@ use sepika_core::{
     section_shape::{SectionShape, WallBar},
 };
 
-/// 本体中心からの局所 y・z 座標 [mm]。壁筋の向きは部材軸に対するもの。
+/// 本体中心からの局所 y・z 座標 \[mm\]。壁筋の向きは部材軸に対するもの。
 pub struct RcAttachedStrip<'a> {
     pub plate: WallPlateId,
     pub plane: usize,
@@ -21,7 +21,7 @@ pub struct RcAttachedStrip<'a> {
 #[derive(Default)]
 pub struct RcAttachments<'a> {
     pub strips: Vec<RcAttachedStrip<'a>>,
-    /// 壁が本体面まで開口して張出しがなくても、内法の照査には開口寸法 [mm] が必要。
+    /// 壁が本体面まで開口して張出しがなくても、内法の照査には開口寸法 \[mm\] が必要。
     pub openings: Vec<(WallPlateId, usize, Option<f64>)>,
 }
 

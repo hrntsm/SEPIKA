@@ -145,7 +145,7 @@ impl ResponseInterval {
     }
 }
 
-/// 指定断面の曲げ [N·mm]・せん断力と切断側までの累積荷重 [N]。
+/// 指定断面の曲げ [N·mm]・せん断力と切断側までの累積荷重 \[N\]。
 #[derive(Clone, Copy, Debug)]
 pub struct SectionForces {
     pub t: f64,
@@ -154,7 +154,7 @@ pub struct SectionForces {
     pub cumulative_load: f64,
 }
 
-/// 単純支持・片持ちの区間応答。反力は端番号順 [N]、固定端モーメント [N·mm]。
+/// 単純支持・片持ちの区間応答。反力は端番号順 \[N\]、固定端モーメント [N·mm]。
 #[derive(Clone, Debug)]
 pub struct BeamResponse {
     pub intervals: Vec<ResponseInterval>,
@@ -211,7 +211,7 @@ impl BeamResponse {
         }
     }
 
-    /// 材軸全体の最大絶対変位 [mm]。変位を有限値で評価できない場合はエラー。
+    /// 材軸全体の最大絶対変位 \[mm\]。変位を有限値で評価できない場合はエラー。
     pub fn maximum_abs_displacement_mm(&self) -> Result<f64, &'static str> {
         if let Some(delta) = self.uniform_deflection_mm {
             // 方向別の最大値だけを返すと、同位置の合成に使う変位が非有限でも算定済みになる。
@@ -324,7 +324,7 @@ fn load_changes(loads: &[MemberLoadKind], span_mm: f64) -> Result<LoadChanges, &
     })
 }
 
-/// 荷重位置は [0,L]、分布荷重は a < b、L [mm] と EI [N·mm²] は正の有限値が必要。
+/// 荷重位置は \[0,L\]、分布荷重は a < b、L \[mm\] と EI [N·mm²] は正の有限値が必要。
 pub fn beam_response(
     loads: &[MemberLoadKind],
     span_mm: f64,

@@ -22,12 +22,12 @@ pub fn elastic_limit() -> f64 {
     1.0 / 0.6_f64.sqrt()
 }
 
-/// 上下対称H形鋼の弱軸断面二次モーメント [mm⁴] とフランジ重心間距離 [mm] に対する曲げねじり定数 [mm⁶]。
+/// 上下対称H形鋼の弱軸断面二次モーメント \[mm⁴\] とフランジ重心間距離 \[mm\] に対する曲げねじり定数 \[mm⁶\]。
 pub fn warping_mm6(iz_mm4: f64, flange_spacing_mm: f64) -> f64 {
     iz_mm4 * flange_spacing_mm.powi(2) / 4.0
 }
 
-/// 弾性横座屈モーメント [N·mm]。補剛間長さ [mm]、弱軸曲げ剛性・ねじり剛性 [N·mm²]、
+/// 弾性横座屈モーメント [N·mm]。補剛間長さ \[mm\]、弱軸曲げ剛性・ねじり剛性 [N·mm²]、
 /// 曲げねじり剛性 [N·mm⁴] と正の修正係数を用いる。
 pub fn elastic_lateral_moment_nmm(
     length_mm: f64,

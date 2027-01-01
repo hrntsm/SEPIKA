@@ -30,26 +30,30 @@
 
 <div class="impl-ref">
 
-**実装参照**：基準強度 F の板厚区分込みの解決は `sepika_core::material_grade::{steel_f_value, steel_f_value_prefix}`（`crates/sepika-core/src/material_grade.rs`）が行います。
+**実装参照**　基準強度 F の板厚区分込みの解決は `sepika_core::material_grade::{steel_f_value, steel_f_value_prefix}`（`crates/sepika-core/src/material_grade.rs`）が行います。
 
 </div>
 
-### BCR295に含める認定製品
+## BCR295に含める認定製品
 
-#### 告示・製品資料による適用条件
+### 告示・製品資料による適用条件
 
-平成12年建設省告示第2464号第一第二号の認定鋼材は、種類と品質に応じて指定された許容応力度用の基準強度を用います。JFEスチールのBCR295とJBCR295は、次の板厚範囲でともに基準強度295 N/mm²です。JBCR295の設計上の扱いは、同社資料が示す日本建築センター評定（BCJ 評定-ST0216）によります。[告示第2464号](https://www.mlit.go.jp/notice/noticedata/pdf/201703/00006510.pdf)・[JFEスチールの製品・認定情報](https://www.jfe-steel.co.jp/products/building/square/bcr295_jbcr295.html)
+平成12年建設省告示第2464号第一第二号の認定鋼材は、種類と品質に応じて指定された許容応力度用の基準強度を用います。JFEスチールのBCR295とJBCR295は、次の板厚範囲でともに基準強度295 N/mm²です。
+
+JBCR295の設計上の扱いは、同社資料が示す日本建築センター評定（BCJ 評定-ST0216）によります。[告示第2464号](https://www.mlit.go.jp/notice/noticedata/pdf/201703/00006510.pdf)・[JFEスチールの製品・認定情報](https://www.jfe-steel.co.jp/products/building/square/bcr295_jbcr295.html)
 
 | 認定製品の種類の記号 | JFEスチールが公表する板厚範囲 |
 | --- | --- |
 | BCR295 | 6 mm以上22 mm以下 |
 | JBCR295 | 22 mm超28 mm以下 |
 
-#### SEPIKAの算定・適用条件
+### SEPIKAの算定・適用条件
 
-鋼材リストでは、上表のBCR295とJBCR295を共通の **BCR295** として選び、板厚6〜28 mmに基準強度295 N/mm²を用います。材料名をJBCR295とした場合も、同じ分類で算定します。設計者は、実際に使用する製品の認定書で板厚、断面寸法、用途などの適用条件を確認します。
+鋼材リストでは、上表のBCR295とJBCR295を共通の **BCR295** として選び、板厚6〜28 mmに基準強度295 N/mm²を用います。
 
-### SM520 系列の基準強度と適用限界
+材料名をJBCR295とした場合も、同じ分類で算定します。設計者は、実際に使用する製品の認定書で板厚、断面寸法、用途などの適用条件を確認します。
+
+## SM520 系列の基準強度と適用限界
 
 SM520B・SM520C の基準強度 F は、平成12年建設省告示第2464号第一一の表を採用します。
 種類記号を伴わないSM520はアプリ内の系列名であり、告示の完全な種類記号 B/C と区別します。
@@ -63,38 +67,49 @@ SM520B・SM520C の基準強度 F は、平成12年建設省告示第2464号第�
 | t > 100 | 未算定 |
 
 0・負値・非有限値は有効厚さではありません。100 mm超を最終区分へ外挿せず、材料の明示 fy、主材料の fy、235 N/mm²等の既定値でも補完しません。
+
 対象の通常S検定、接合部のH梁/壁側柱鋼材、部材ランク・保有水平耐力、複合断面ファイバー材料は、範囲外を理由付き未算定または入力エラーとして扱います。
+
 全対象の鋼材について、材料名と実板厚から設計用基準強度を確定できることを確認します。
 準備計算の部材ランクは判定不可と理由を示します。通常検定の未算定は検定比0の合格ではなく、帳票でも理由と未算定件数を保持します。
 
 出典は[発出省の告示2464本文](https://www.mlit.go.jp/notice/noticedata/pdf/201703/00006510.pdf#page=3)のPDF3頁の表とPDF6頁の表注（JIS G3106-1999の種類記号）です。
-この統合本文の改正記載は平成19年告示623までです。[令和元年国土交通省告示203第18条](https://www.mlit.go.jp/common/001294787.pdf#page=43)のPDF43–45頁は日本工業規格から日本産業規格への用語改正であり、この数値欄を変更していません。
+この統合本文の改正記載は平成19年告示623までです。
+
+[令和元年国土交通省告示203第18条](https://www.mlit.go.jp/common/001294787.pdf#page=43)のPDF43–45頁は日本工業規格から日本産業規格への用語改正であり、この数値欄を変更していません。
 [日本法令索引の沿革](https://hourei.ndl.go.jp/simple/detail?current=-1&lawId=0000088677)と合わせて照合しています。
 
 355/335の2区分で扱う方式に対し、現在の標準Fには告示の3区分を採用します。75 mm超335を採用する認定・製品限定条件や上限は未確認です。
-鋼板・圧延H/極厚H・溶接組立材の素材は完全な種類記号と適用規格を確認してください。認定TMCP等の個別指定FをSM520B/Cへ一般化しません。
+鋼板・圧延H/極厚H・溶接組立材の素材は完全な種類記号と適用規格を確認してください。
+
+認定TMCP等の個別指定FをSM520B/Cへ一般化しません。
 正式な現行JIS原本の全製品・全厚みの確認は未実施であり、JIS最小降伏点の16 mm区分や365 N/mm²をこの法令Fに混入しません。
+
 小梁・仕口パネルで用いる板厚と柱の選択、材料強度割増係数の適用は、それぞれの計算条件に従います。この強度表だけから用途別の採用板厚を決めないでください。
 
-### SA440とTMCP440の材料強度
+## SA440とTMCP440の材料強度
 
-#### 告示・設計資料の要求
+### 告示・設計資料の要求
 
 平成12年建設省告示第2464号第三第一号は、第一の表に掲げるJIS適合の構造用炭素鋼等について、材料強度の基準値に表の1.1倍以下を使うことを認めています。第三第二号に該当する大臣認定鋼材には、種類と品質に応じて指定された数値を用います。[告示第2464号](https://www.mlit.go.jp/notice/noticedata/pdf/201703/00006510.pdf)
 
-SA440B・SA440Cは、設計指針2.2.2の表2.2.3・表2.2.4で、材料強度の基準値440 N/mm²の1.05倍以下を使えるとされています。TMCP440に該当するJFEスチールのHBL440B・HBL440Cも、同社の便覧4-1で1.05倍以下とされています。製品に適用する材料強度は指定書を確認してください。[日本鉄鋼連盟のSA440設計指針](https://www.jisf.or.jp/info/book/SA440.pdf#page=14)・[JFEスチールの鋼構造設計便覧](https://www.jfe-steel.co.jp/products/building/assets/pdf/binran/binran_chapter04.pdf#page=2)
+SA440B・SA440Cは、設計指針2.2.2の表2.2.3・表2.2.4で、材料強度の基準値440 N/mm²の1.05倍以下を使えるとされています。
 
-#### SEPIKAの算定・適用条件
+TMCP440に該当するJFEスチールのHBL440B・HBL440Cも、同社の便覧4-1で1.05倍以下とされています。製品に適用する材料強度は指定書を確認してください。[日本鉄鋼連盟のSA440設計指針](https://www.jisf.or.jp/info/book/SA440.pdf#page=14)・[JFEスチールの鋼構造設計便覧](https://www.jfe-steel.co.jp/products/building/assets/pdf/binran/binran_chapter04.pdf#page=2)
+
+### SEPIKAの算定・適用条件
 
 SA440・TMCP440の基準強度は440 N/mm²です。保有水平耐力計算の材料強度には、その1.05倍の462 N/mm²を用います。 [材料強度の割増と入力条件](../../analysis/pushover/input-checks.md#材料強度割増)
 
 自動算定はSA440・TMCP440の鋼板厚19〜100 mmを対象とします。これらの鋼材名を割り当てた円形鋼管は理由付きで未算定とします。 [JFEスチールの認定製品一覧](https://www.jfe-steel.co.jp/products/building/assets/pdf/binran/binran_chapter01.pdf#page=3)
 
-### 認定鋼材の材料強度
+## 認定鋼材の材料強度
 
-#### 指定書・製品資料の適用条件
+### 指定書・製品資料の適用条件
 
-平成12年建設省告示第2464号第三第二号に基づき、認定鋼材の材料強度には種類と品質に応じた指定値を用います。以下の製品資料・指定書では、表に示す基準強度の1.1倍以下を使用できます。実際に使用する製品の製造所、板厚・断面寸法、用途などは、その製品の認定書・指定書で確認してください。
+平成12年建設省告示第2464号第三第二号に基づき、認定鋼材の材料強度には種類と品質に応じた指定値を用います。以下の製品資料・指定書では、表に示す基準強度の1.1倍以下を使用できます。
+
+実際に使用する製品の製造所、板厚・断面寸法、用途などは、その製品の認定書・指定書で確認してください。
 
 | リストの一般名 | 出典で確認した製品と条件 | 基準強度 F [N/mm²] | 1.1F [N/mm²] | 根拠 |
 | --- | --- | ---: | ---: | --- |
@@ -109,15 +124,17 @@ SA440・TMCP440の基準強度は440 N/mm²です。保有水平耐力計算の�
 
 上表のLY225は鋼板に適用します。JFE-LY225S鋼管は、メーカー資料で1.1倍規定の適用外とされています。[JFEスチールの鋼構造設計便覧4-2](https://www.jfe-steel.co.jp/products/building/assets/pdf/binran/binran_chapter04.pdf#page=2)
 
-#### SEPIKAの算定・適用条件
+### SEPIKAの算定・適用条件
 
 上表の条件に該当する製品は、リストの一般名を選びます。一次設計の基準強度はF、保有水平耐力計算の材料強度は1.1Fです。 [材料強度の割増と入力条件](../../analysis/pushover/input-checks.md#材料強度割増)
 
 BCP235・BCP325は実板厚12〜40 mmの角形鋼管を対象とします。C種の適用には16 mm以上など製品固有の条件があるため、実製品の種類記号と認定範囲は設計者が確認します。 [セイケイのBCP235製品規格](https://www.seikeicolumn.co.jp/productinformation/bcp235/)・[神戸製鋼所のBCP325製品規格](https://www.kobelco.co.jp/products/steel-aluminum/plate/construction/pdf/bcp325.pdf)
 
-TMCP325・TMCP355は40 mm超100 mm以下、TMCP385は12〜100 mmの鋼板を対象とします。LY100・LY225は6〜40 mmの鋼板製品として扱います。これらの鋼材名を割り当てた円形鋼管は理由付きで未算定とします。 [JFEスチールのTMCP製品規格](https://www.jfe-steel.co.jp/products/building/assets/pdf/atsuita/355-kikaku.pdf)・[JFEスチールの低降伏点鋼板製品規格](https://www.jfe-steel.co.jp/products/building/assets/pdf/atsuita/ly100_225-kikaku.pdf)
+TMCP325・TMCP355は40 mm超100 mm以下、TMCP385は12〜100 mmの鋼板を対象とします。
 
-### 鋼材名の対応範囲
+LY100・LY225は6〜40 mmの鋼板製品として扱います。これらの鋼材名を割り当てた円形鋼管は理由付きで未算定とします。 [JFEスチールのTMCP製品規格](https://www.jfe-steel.co.jp/products/building/assets/pdf/atsuita/355-kikaku.pdf)・[JFEスチールの低降伏点鋼板製品規格](https://www.jfe-steel.co.jp/products/building/assets/pdf/atsuita/ly100_225-kikaku.pdf)
+
+## 鋼材名の対応範囲
 
 標準物性と基準強度Fは、対応する分類名または下表の種別記号を付けた名称だけから解決します。
 前後空白は除き、大文字小文字を区別します。内部空白や余分な文字は許可しません。
@@ -135,18 +152,27 @@ TMCP325・TMCP355は40 mm超100 mm以下、TMCP385は12〜100 mmの鋼板を対�
 | SNR490 | B |
 
 分類名だけのSM400・SM490等は、アプリ内の分類として使用できます。
+
 SS400/490、STK400/490、STKR400/490、SSC400、SWH400、BCR295（共通名）、BCP235/325、
 TMCP325/355/385/440、SA440、LY100/225は分類名だけを認識します。
+
 これは全JIS鋼種の一覧ではありません。SM400YA・SM400YB・SM400XYZ・SN400XYZは未対応です。
 SM400とSM490では、上表に示す種類記号を区別して認識します。
+
 上表の名称認識は、SM490YA/YB等の種類別・全厚みのF値を保証するものではありません。
-F値は分類名ごとの表を使用します。通常鋼部材・鋼小梁・S接合部の検定では、SM520系列、およびSS・SM・SN・STK・STKN・STKR・SNRの400/490系列、SSC400・SWH400の100 mm超を入力エラーとします。その他の材料や計算経路を含む全製品・全厚みの適用を保証するものではありません。表の最終区分値を用いる計算での100 mm超への適用は非保守的になり得るため、実運用では別途確認が必要です。
+F値は分類名ごとの表を使用します。
+
+通常鋼部材・鋼小梁・S接合部の検定では、SM520系列、およびSS・SM・SN・STK・STKN・STKR・SNRの400/490系列、SSC400・SWH400の100 mm超を入力エラーとします。
+
+その他の材料や計算経路を含む全製品・全厚みの適用を保証するものではありません。この計算では 100 mm を超えても表の最終区分値を使います。100 mm 超の適用根拠は別途確認が必要です。
 
 通常鋼部材・鋼小梁・S柱梁接合部の検定は、[F値の選択と入力条件](../../../design/allowable/01_03_鋼材の許容応力度.md#鋼材のf値と入力条件)に従い、材料不備を235 N/mm²で補完しません。解析用終局耐力は各経路の条件に従います。
-保有水平耐力計算でも、対応済み名称から基準強度と固定係数を決めます。対応リスト外の鋼材は、材料名と理由を示します。材料欄の公称Fyは時刻歴応答解析などの材料物性です。対応リスト外の鋼材は、その公称Fyで[増分応答の確認](../../analysis/pushover/input-checks.md#材料強度割増)ができます。
+保有水平耐力計算でも、対応済み名称から基準強度と固定係数を決めます。
+
+対応リスト外の鋼材は、材料名と理由を示します。材料欄の公称Fyは時刻歴応答解析などの材料物性です。対応リスト外の鋼材は、その公称Fyで[増分応答の確認](../../analysis/pushover/input-checks.md#材料強度割増)ができます。
 
 <div class="impl-ref">
 
-**実装参照**：鋼材名の対応判定は `sepika_core::material_grade::steel_grade_base`（`crates/sepika-core/src/material_grade.rs`）、標準物性は `sepika_core::standard_material::standard_material_properties`（`crates/sepika-core/src/standard_material.rs`）が解決します。
+**実装参照**　鋼材名の対応判定は `sepika_core::material_grade::steel_grade_base`（`crates/sepika-core/src/material_grade.rs`）、標準物性は `sepika_core::standard_material::standard_material_properties`（`crates/sepika-core/src/standard_material.rs`）が解決します。
 
 </div>

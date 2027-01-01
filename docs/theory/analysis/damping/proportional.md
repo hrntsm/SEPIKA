@@ -9,3 +9,9 @@
 初期剛性比例は次となります。
 
 \\[ a_1=\frac{2h_1}{\omega_{1e}}, \qquad C=a_1 K_e, \qquad h(\omega)=h_1\frac{\omega}{\omega_{1e}} \\]
+
+<div class="impl-ref">
+
+**実装参照**　`crates/sepika-solver/src/dynamic/damping.rs`。
+
+</div>

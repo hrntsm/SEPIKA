@@ -132,7 +132,7 @@ impl StaticStiffness {
 /// 線形弾性の剛床応答から求めた層剛性。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigidFloorStoryRigidity {
-    /// 純ねじり時の面内変位がゼロとなる位置 [mm]。
+    /// 純ねじり時の面内変位がゼロとなる位置 \[mm\]。
     pub center_xy_mm: [f64; 2],
     /// 純ねじり荷重を回転角で除したねじり剛性 [N·mm/rad]。
     pub torsional_stiffness_nmm: f64,
@@ -144,10 +144,10 @@ pub type StoryRigidityEvaluation = (StoryId, Result<Option<RigidFloorStoryRigidi
 
 pub type StoryElementForces = (StoryId, Result<Vec<(ElemId, [f64; 2])>, String>);
 
-/// 標準地震ケースの層切断力と、二節点要素の i/j 端に作用する全体 Z 方向の端力 [N]。
+/// 標準地震ケースの層切断力と、二節点要素の i/j 端に作用する全体 Z 方向の端力 \[N\]。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SeismicForces {
-    /// 長期柱軸力による層別重心 [mm]。選択時のみ標準地震ケースに記録する。
+    /// 長期柱軸力による層別重心 \[mm\]。選択時のみ標準地震ケースに記録する。
     #[serde(default)]
     pub gravity_centers: Vec<(StoryId, Result<[f64; 2], String>)>,
     pub story_cuts: Vec<StoryElementForces>,
@@ -156,9 +156,9 @@ pub struct SeismicForces {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ParallelSeismicResponse {
-    /// 上端階 ID と加力方向の層間変位 [mm]。上端変位から下端変位を引いた符号付きの値。
+    /// 上端階 ID と加力方向の層間変位 \[mm\]。上端変位から下端変位を引いた符号付きの値。
     pub story_drifts: Vec<(StoryId, f64)>,
-    /// 上端階 ID と層下端を横切る要素の上側節点力 [N]（正方向は全体 X・Y 軸と同じ）。
+    /// 上端階 ID と層下端を横切る要素の上側節点力 \[N\]（正方向は全体 X・Y 軸と同じ）。
     pub story_element_forces: Vec<StoryElementForces>,
 }
 
@@ -166,7 +166,7 @@ pub struct ParallelSeismicResponse {
 pub struct SupportReactions {
     /// 節点ごとの全体座標系 [Fx, Fy, Fz, Mx, My, Mz] [N, N·mm]。構造物に作用する向き。
     pub nodes: Vec<(sepika_core::ids::NodeId, [f64; 6])>,
-    /// 全支点の並進反力の合計 [N]。全体 X, Y, Z 順。
+    /// 全支点の並進反力の合計 \[N\]。全体 X, Y, Z 順。
     pub total_n: [f64; 3],
 }
 
@@ -243,11 +243,11 @@ pub struct StaticOnce {
     pub parallel_seismic: Option<Result<ParallelSeismicResponse, String>>,
     pub disp: Vec<[f64; 6]>,
     pub member_forces: Vec<(sepika_core::ids::ElemId, MemberForces)>,
-    /// 通常柱のi/j各端直内側で、端側から部材内部に作用する全体水平力 [N]（X/Y順）。
+    /// 通常柱のi/j各端直内側で、端側から部材内部に作用する全体水平力 \[N\]（X/Y順）。
     /// 対象の応答がない場合は空。算定不能な柱は理由付きエラーを保持する。
     #[serde(default)]
     pub column_end_horizontal_forces: Vec<(ElemId, ColumnEndHorizontalForces)>,
-    /// 柱のi/j各端直内側の材軸力 [N]（圧縮が正）。算定不能な柱は理由付きエラーを保持する。
+    /// 柱のi/j各端直内側の材軸力 \[N\]（圧縮が正）。算定不能な柱は理由付きエラーを保持する。
     #[serde(default)]
     pub column_end_axial_forces: Vec<(ElemId, ColumnEndAxialForces)>,
     /// 全体 X・Y 軸まわりの仕口パネルせん断モーメント `[MSX, MSY]` [N·mm] を節点ごとに保持する。

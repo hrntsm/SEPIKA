@@ -1,7 +1,7 @@
 use super::super::*;
 
 impl App {
-    /// 設計用固有周期 [s]。精算では現入力に一致する固有値解析結果を要求する。
+    /// 設計用固有周期 \[s\]。精算では現入力に一致する固有値解析結果を要求する。
     pub fn design_seismic_period(&self) -> Result<f64, String> {
         if self.core.analysis_cfg.ai_mode == AiMode::SemiPrecise {
             self.require_result_input(ResultInputKey::Modal)?;

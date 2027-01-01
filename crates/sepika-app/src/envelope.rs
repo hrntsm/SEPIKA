@@ -153,7 +153,7 @@ impl Envelope {
         Ok(Self { cases, traces })
     }
 
-    /// 元材 i 端からの距離 [mm]。各成分の最大・最小の順。分割点・集中荷重点は両側を返す。
+    /// 元材 i 端からの距離 \[mm\]。各成分の最大・最小の順。分割点・集中荷重点は両側を返す。
     pub fn cut_mm(&self, member: ElemId, mm: f64) -> Result<[EnvelopeCut<'_>; 6], String> {
         let cuts = Cuts::at(&self.cases, member, mm)?;
         let read = |side: &[Forces]| {

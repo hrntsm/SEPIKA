@@ -113,7 +113,7 @@ pub mod to_internal {
     pub fn weight_n_to_mass(w_n: f64) -> f64 {
         w_n / super::GRAVITY_MM_S2
     }
-    /// 質量 [t] を重量 [N] に換算する。
+    /// 質量 \[t\] を重量 \[N\] に換算する。
     pub fn mass_to_weight_n(mass_t: f64) -> f64 {
         mass_t * super::GRAVITY_MM_S2
     }

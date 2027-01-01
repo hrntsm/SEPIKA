@@ -1,9 +1,10 @@
 # 部分面積の合成と図心
 
-## 部分面積の合成と図心
+<a id="部分面積の合成と図心-1"></a>
 
 同一の均質材料からなる断面を、重なりのない部分領域に分けます。
 断面内の座標はせい方向を \\(y\\)、幅方向を \\(z\\) とし、任意の共通基準から測ります。
+
 部分領域 \\(i\\) の面積を \\(A\_i\\) [mm²]、その図心を \\((y\_i,z\_i)\\) [mm] とすると、全体の面積と図心は次式です。
 空洞を差し引く分解では、除去領域の面積・一次モーメント・二次モーメントを同じ符号で差し引きます。
 
@@ -21,3 +22,9 @@
 \\[ I\_y=\sum\_i\left[I\_{y,i}^{(c)}+A\_i(y\_i-y\_G)^2\right] \\]
 
 \\[ I\_z=\sum\_i\left[I\_{z,i}^{(c)}+A\_i(z\_i-z\_G)^2\right] \\]
+
+<div class="impl-ref">
+
+**実装参照**　`crates/sepika-core/src/section_shape/geometry.rs`、`crates/sepika-core/src/section_shape/properties.rs`。
+
+</div>

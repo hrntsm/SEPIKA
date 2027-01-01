@@ -10,7 +10,7 @@ use sepika_element::wall::static_face::{StaticWallFace, WallFaceForces};
 use sepika_element::wall::wall_element::{RcWallShearParameters, WallElement};
 use sepika_section::rc_wall_capacity::wall_shear_ultimate_pushover;
 
-/// 同じ壁脚共通faceの確定応力と耐力。力は [N]、曲げは [Nmm]。
+/// 同じ壁脚共通faceの確定応力と耐力。力は \[N\]、曲げは \[Nmm\]。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RcWallShearCheck {
     pub wall: ElemId,
@@ -138,7 +138,7 @@ pub struct RcWallShearUpper {
     pub(super) cuts: Vec<StoryCut>,
 }
 
-/// 指定RC梁・柱の終局せん断耐力への初到達。層番号は下から0始まり、水平力は加力軸の符号付き [N]。
+/// 指定RC梁・柱の終局せん断耐力への初到達。層番号は下から0始まり、水平力は加力軸の符号付き \[N\]。
 #[derive(Debug)]
 pub struct BrittleQu {
     pub step: u32,

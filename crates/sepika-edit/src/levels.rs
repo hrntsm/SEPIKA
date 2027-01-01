@@ -171,7 +171,7 @@ impl EditLevels {
         }
         Ok(m)
     }
-    /// 確定後の階定義と移動する節点の新座標 [mm]。
+    /// 確定後の階定義と移動する節点の新座標 \[mm\]。
     pub fn preview(&self, m: &Model) -> Result<LevelPreview, String> {
         let next = self.candidate(m)?;
         let moved = next

@@ -79,7 +79,7 @@ fn checked_girder_faces(
     faces
 }
 
-/// 一般RC大梁の実材軸i端から両端の実柱面までの距離 [mm]。内法を確認できない場合は None。
+/// 一般RC大梁の実材軸i端から両端の実柱面までの距離 \[mm\]。内法を確認できない場合は None。
 pub fn rc_girder_faces_mm(
     model: &Model,
     elem: &ElementData,
@@ -92,7 +92,7 @@ pub fn rc_girder_faces_mm(
     Some([i.ok()?.position_mm, j.ok()?.position_mm])
 }
 
-/// 実柱面 [mm] と実材軸長 [mm] から、i端・内法中央・j端の全長比 ξ を返す。
+/// 実柱面 \[mm\] と実材軸長 \[mm\] から、i端・内法中央・j端の全長比 ξ を返す。
 pub fn rc_girder_positions(ends_mm: [f64; 2], length_mm: f64) -> [f64; 3] {
     rc_girder_positions_mm(ends_mm).map(|x_mm| x_mm / length_mm)
 }
@@ -101,7 +101,7 @@ fn rc_girder_positions_mm([i_mm, j_mm]: [f64; 2]) -> [f64; 3] {
     [i_mm, (i_mm + j_mm) * 0.5, j_mm]
 }
 
-/// 端部断面指定のあるRC柱・梁の検定位置 [mm]。実材軸i端から測り、i端・中央・j端の順。
+/// 端部断面指定のあるRC柱・梁の検定位置 \[mm\]。実材軸i端から測り、i端・中央・j端の順。
 /// 対象外や3位置を区別できない場合、必要な実フェースを確認できない場合は None。
 pub fn rc_member_check_positions_mm(
     model: &Model,
@@ -139,13 +139,13 @@ pub fn rc_member_check_positions_mm(
     (0.0 <= i && i < mid && mid < j && j <= length_mm).then_some([i, mid, j])
 }
 
-/// 一般RC大梁の配筋切替位置 [mm]。実柱面と同じく実材軸i端が原点。
+/// 一般RC大梁の配筋切替位置 \[mm\]。実柱面と同じく実材軸i端が原点。
 pub fn rc_girder_rebar_boundaries_mm([i_mm, j_mm]: [f64; 2]) -> [f64; 2] {
     let quarter_mm = (j_mm - i_mm) * 0.25;
     [i_mm + quarter_mm, j_mm - quarter_mm]
 }
 
-/// 一般RC大梁の配筋区間。入力はいずれも実材軸i端からの距離 [mm]。切替位置は中央区間に含む。
+/// 一般RC大梁の配筋区間。入力はいずれも実材軸i端からの距離 \[mm\]。切替位置は中央区間に含む。
 pub fn rc_girder_position(ends_mm: [f64; 2], x_mm: f64) -> crate::model::MemberPosition {
     use crate::model::MemberPosition;
     let [first_mm, last_mm] = rc_girder_rebar_boundaries_mm(ends_mm);
@@ -201,7 +201,7 @@ pub fn is_lower_column_at(model: &Model, column: &ElementData, node: crate::ids:
             })
 }
 
-/// 内法用に各端の下柱を優先した実柱面位置 [mm]。側面の延長は行わない。
+/// 内法用に各端の下柱を優先した実柱面位置 \[mm\]。側面の延長は行わない。
 pub fn girder_support_column_faces(
     model: &Model,
     elem: &ElementData,
@@ -217,7 +217,7 @@ pub fn girder_support_column_faces(
     Some(checked_girder_faces(elem.id, faces))
 }
 
-/// 内法用の各端の柱面位置 [mm]。下柱があれば下柱だけを使い、交差しない端のみ鉛直柱の側面を延長する。
+/// 内法用の各端の柱面位置 \[mm\]。下柱があれば下柱だけを使い、交差しない端のみ鉛直柱の側面を延長する。
 /// i/j順で、延長の有無を併記する。応力の評価位置には使用しない。
 pub fn girder_clear_span_faces(
     model: &Model,
@@ -471,7 +471,7 @@ fn section_geometry(sec: &Section) -> Result<SectionGeometry, String> {
     SectionGeometry::of(shape)
 }
 
-/// 大梁の指定端の実材軸から断面下面までの鉛直距離 [mm]。端番号は i=0、j=1。
+/// 大梁の指定端の実材軸から断面下面までの鉛直距離 \[mm\]。端番号は i=0、j=1。
 pub fn girder_bottom_distance_mm(
     model: &Model,
     beam: &ElementData,
@@ -547,7 +547,7 @@ pub fn girder_self_weight_interval(model: &Model, elem: &ElementData) -> Result<
     })
 }
 
-/// 大梁自重専用の柱面間区間 [mm]。同じモデルの `NodeAdjacency::self_weight` を使う。
+/// 大梁自重専用の柱面間区間 \[mm\]。同じモデルの `NodeAdjacency::self_weight` を使う。
 pub fn girder_self_weight_interval_with_adjacency(
     model: &Model,
     elem: &ElementData,
@@ -890,7 +890,7 @@ pub fn try_face_distances(model: &Model) -> Result<Vec<[f64; 2]>, String> {
     try_face_distances_and_adjacency(model).map(|(faces, _)| faces)
 }
 
-/// 実接合面距離 [mm] と算定に使った線材の接続を返す。距離は要素順で、偏心柱の実形状が未解決ならエラー。
+/// 実接合面距離 \[mm\] と算定に使った線材の接続を返す。距離は要素順で、偏心柱の実形状が未解決ならエラー。
 pub fn try_face_distances_and_adjacency(
     model: &Model,
 ) -> Result<(Vec<[f64; 2]>, NodeAdjacency), String> {

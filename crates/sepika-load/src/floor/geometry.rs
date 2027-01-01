@@ -24,7 +24,7 @@ pub(super) fn plan_coords(segments: Vec<([f64; 3], [f64; 3])>) -> Option<Vec<[f6
     Some(coords)
 }
 
-/// 矩形床の梁芯間または内法 [mm] を境界頂点 0→1、0→3 の順で返す。
+/// 矩形床の梁芯間または内法 \[mm\] を境界頂点 0→1、0→3 の順で返す。
 /// どちらも支持材の配置と正の内法を確認できる場合に限る。
 pub fn slab_design_spans_mm(
     model: &Model,

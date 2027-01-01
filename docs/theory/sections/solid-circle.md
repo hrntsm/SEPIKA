@@ -10,6 +10,6 @@ A=\frac{\pi D^2}{4},\qquad I=\frac{\pi D^4}{64},\qquad J=\frac{\pi D^4}{32}
 
 <div class="impl-ref">
 
-**実装参照**：`SectionShape::SteelRoundBar` と `SectionShape::RcColumnCircle` の断面諸量（`crates/sepika-core/src/section_shape/properties.rs`）。
+**実装参照**　`SectionShape::SteelRoundBar` と `SectionShape::RcColumnCircle` の断面諸量（`crates/sepika-core/src/section_shape/properties.rs`）。
 
 </div>

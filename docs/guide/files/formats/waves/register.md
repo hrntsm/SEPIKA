@@ -1,11 +1,13 @@
 # 波形の登録
 
-[波形ライブラリ](../04_波形ライブラリ.md)の項目一覧
+[波形ライブラリ](../04_波形ライブラリ.md)への登録は、入力ファイルをユーザーごとの保存先にコピーする操作です。同じユーザーの別の物件からも参照できます。
 
-ファイルメニューの「🌊 波形を保存…」から、波形 CSV を選んでライブラリへコピーします（この操作では解析は実行しません）。ライブラリに同名の波形が既にある場合は、上書き確認ダイアログを表示します。
+- 同名の波形があり、上書きを指定しなかった場合は、確認が必要なファイルを返し、コピーを保留します。
+- 同名ファイルを上書きすると、ほかの物件でも[保存時の内容と異なる](../project/waveforms.md)場合があります。
+- 登録だけでは解析を実行しません。入力条件は[CSV入力仕様](csv.md)を確認してください。
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_app::app::App::{register_wave_to_library_dialog, confirm_register_wave}`（`crates/sepika-app/src/app/actions/wave_library.rs`）が受け付け、コピーは `sepika_io::wave_library::register_wave` が行います。
+**実装参照**　`crates/sepika-app/src/app/actions/wave_library.rs`、`crates/sepika-io/src/wave_library.rs`。
 
 </div>

@@ -320,14 +320,14 @@ fn beam_section(
     })
 }
 
-/// 梁の断面中心に対する主筋位置 [mm] と鉄筋応力度 [N/mm²]。引張正・圧縮負。
+/// 梁の断面中心に対する主筋位置 \[mm\] と鉄筋応力度 [N/mm²]。引張正・圧縮負。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcBeamBarStress {
     pub position_mm: RebarPoint,
     pub stress_mpa: f64,
 }
 
-/// 矩形梁本体の軸力（引張正）[N] と強軸曲げ（下端引張正）[N·mm] による主筋応力度を配筋座標順に返す。
+/// 矩形梁本体の軸力（引張正）\[N\] と強軸曲げ（下端引張正）[N·mm] による主筋応力度を配筋座標順に返す。
 /// Fc [N/mm²] を用い、弱軸曲げ、断面力の欠落、全断面引張・全断面圧縮はエラーとする。
 pub fn rc_beam_bar_stresses(
     shape: &SectionShape,

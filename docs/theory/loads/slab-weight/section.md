@@ -4,6 +4,7 @@
 
 床の板厚は、割り当てた断面の板厚をそのまま用います。
 RC スラブ形状の断面のほか、形状を持たず板厚を数値入力し主材料を割り当てた断面も扱います。
+
 RC 梁・柱の専用型は床板へ割り当てられません（[断面用途](../../../guide/model/08_断面用途.md)）。
 設計自重は板厚 \\( t \\) と断面の主材料の単位体積重量 \\( \gamma \\) から、
 使うたびに算定します。
@@ -20,6 +21,6 @@ RC 梁・柱の専用型は床板へ割り当てられません（[断面用途]
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-core/src/section_shape/mod.rs`、`crates/sepika-core/src/model/slab.rs`。
+**実装参照**　`crates/sepika-core/src/section_shape/mod.rs`、`crates/sepika-core/src/model/slab.rs`。
 
 </div>

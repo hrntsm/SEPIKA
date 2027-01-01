@@ -915,8 +915,8 @@ impl App {
         reasons
     }
 
-    /// 現在の加力方向・符号で最初の崩壊時の非崩壊階を下階から返す。共通の解析状態が不正なら全体をエラーとする。
-    /// 部分・局部崩壊後の追加水平力を仮定しないため、Ds・Qunを過小評価する場合がある。
+    /// 現在の加力方向・符号で、最初の崩壊時の非崩壊階を下階から順に返す。
+    /// 部分崩壊・局部崩壊後の追加水平力は仮定しない。共通の解析状態が不正な場合は `Err`。
     pub fn noncollapsed_story_design_ds(&self) -> Result<Vec<NoncollapsedStoryDs>, String> {
         let mut report = HoldingReport::default();
         let candidate = self.evaluate_holding(&mut report, false);

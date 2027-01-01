@@ -27,7 +27,7 @@ pub struct OpeningBar {
 }
 
 impl OpeningBar {
-    /// 短期許容引張力 [N]。本数または材種が不正なら None。
+    /// 短期許容引張力 \[N\]。本数または材種が不正なら None。
     pub fn tension_n(&self) -> Option<f64> {
         if self.count == 0 || !self.grade.starts_with("SD") {
             return None;
@@ -72,7 +72,7 @@ pub struct WallOpening {
 }
 
 impl WallOpening {
-    /// 個別開口の面積和 [mm²]。重複部分も開口ごとに数える。
+    /// 個別開口の面積和 \[mm²\]。重複部分も開口ごとに数える。
     pub fn total_area_mm2(openings: &[Self]) -> f64 {
         openings.iter().map(Self::area).sum()
     }
@@ -205,7 +205,7 @@ pub struct SteelDesignAttr {
     /// 弱軸まわり座屈長さの直接入力 lk_z `[mm]`（正の有限値。None は未指定）
     #[serde(default)]
     pub lk_z_direct: Option<f64>,
-    /// 一般断面の検定用面積 [mm²]。局所y・z順で、未指定方向には剛性用面積を使う。
+    /// 一般断面の検定用面積 \[mm²\]。局所y・z順で、未指定方向には剛性用面積を使う。
     #[serde(default)]
     pub shear_areas_mm2: [Option<f64>; 2],
     /// 一般H形鋼柱の両実材端支持と中間横補剛なしを確認したときの入力条件。

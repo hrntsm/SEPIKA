@@ -29,7 +29,7 @@ pub struct ColumnRankShape {
     pub method: RcColumnRankMethod,
 }
 
-/// 柱面からの張出し、壁厚 [mm] と縦・横の配筋比（小数）。長さ0は袖壁なし。
+/// 柱面からの張出し、壁厚 \[mm\] と縦・横の配筋比（小数）。長さ0は袖壁なし。
 #[derive(Clone, Copy, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ColumnWing {
     pub length_mm: f64,

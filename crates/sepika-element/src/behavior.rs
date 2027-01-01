@@ -125,7 +125,7 @@ pub struct LoadedFrameResponse {
     pub section: crate::frame::member_load::LoadedFrameSection,
 }
 
-/// 可撓端のせん断力 [N]、同じ加力方向の初降伏耐力 [N] と到達状況。
+/// 可撓端のせん断力 \[N\]、同じ加力方向の初降伏耐力 \[N\] と到達状況。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MemberShearEnd {
     pub shear_n: [f64; 2],
@@ -151,7 +151,7 @@ pub struct MemberShearStatus {
     pub span_issue: Option<String>,
 }
 
-/// 可撓端の塑性変形。各配列は軸伸縮 [mm]、局所 z・y 軸回転 [rad] の順。
+/// 可撓端の塑性変形。各配列は軸伸縮 \[mm\]、局所 z・y 軸回転 \[rad\] の順。
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SteelEndPlasticState {
     /// 試行状態までの符号付き塑性変形。
@@ -184,7 +184,7 @@ impl SteelFiberEnd {
 impl SteelEndPlasticState {
     pub const ROTATION_TOLERANCE_RAD: f64 = 1e-12;
 
-    /// 今回の回転増分の二軸合成値が 10⁻¹² [rad] を超えたかを返す。
+    /// 今回の回転増分の二軸合成値が 10⁻¹² \[rad\] を超えたかを返す。
     pub fn has_plastic_rotation_increment(&self) -> bool {
         self.increment[1].hypot(self.increment[2]) > Self::ROTATION_TOLERANCE_RAD
     }
@@ -653,12 +653,12 @@ pub trait ElementBehavior: Send + Sync {
         }
     }
 
-    /// 増分解析用の無開口RC壁に、ひび割れ強度 [N] と終局割線剛性比を設定する。
+    /// 増分解析用の無開口RC壁に、ひび割れ強度 \[N\] と終局割線剛性比を設定する。
     fn enable_coupled_rc_wall_shear(&mut self, _crack_n: f64, _beta_s: f64) -> Result<(), String> {
         Err("RC壁せん断復元力の連成に対応しない要素です".into())
     }
 
-    /// 壁柱梁心の局所6成分から終局強度 [N] を評価し、同じ trial 状態のせん断復元力と整合させる。
+    /// 壁柱梁心の局所6成分から終局強度 \[N\] を評価し、同じ trial 状態のせん断復元力と整合させる。
     fn update_coupled_rc_wall_shear(
         &mut self,
         _ctx: &Ctx,
@@ -753,7 +753,7 @@ pub trait ElementBehavior: Send + Sync {
     fn fiber_section_states(&self) -> Option<Vec<FiberSectionState>> {
         None
     }
-    /// RC矩形梁の断面幅・せい [mm] に対応する i・j 端の現在の応答。断面を持たない要素は取得不能。
+    /// RC矩形梁の断面幅・せい \[mm\] に対応する i・j 端の現在の応答。断面を持たない要素は取得不能。
     fn rc_beam_end_states(&self, _width_mm: f64, _depth_mm: f64) -> [RcBeamEndState; 2] {
         [RcBeamEndState::Unavailable; 2]
     }
@@ -767,7 +767,7 @@ pub trait ElementBehavior: Send + Sync {
     fn end_spring_rotations(&self) -> Option<[f64; 2]> {
         None
     }
-    /// 一軸集中ばねの符号付き塑性回転 [rad]。i端、j端の順。
+    /// 一軸集中ばねの符号付き塑性回転 \[rad\]。i端、j端の順。
     fn spring_plastic_rotations_rad(&self) -> Option<[f64; 2]> {
         None
     }

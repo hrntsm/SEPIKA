@@ -33,7 +33,7 @@ pub struct BeamBendingSteel {
     pub compression: SteelSide,
 }
 
-/// せん断補強筋比 pw。補強筋 1 組の断面積 [mm²]、検討方向の幅と間隔 [mm] から求める。
+/// せん断補強筋比 pw。補強筋 1 組の断面積 \[mm²\]、検討方向の幅と間隔 \[mm\] から求める。
 /// 幅・間隔は正の有限値を前提とし、入力の判定や補正は行わない。
 pub fn shear_reinforcement_ratio(aw_mm2: f64, width_mm: f64, pitch_mm: f64) -> f64 {
     aw_mm2 / (width_mm * pitch_mm)
@@ -386,7 +386,7 @@ impl RcBeamRebar {
 }
 
 impl RcRectColumnRebar {
-    /// 断面縁から最外段の主筋中心までの距離 [mm]。
+    /// 断面縁から最外段の主筋中心までの距離 \[mm\]。
     pub fn first_layer_mm(&self) -> f64 {
         first_layer_mm(self.cover, self.hoop.dia, self.main_dia)
     }
@@ -502,7 +502,7 @@ impl RcRectColumnRebar {
         (2 * sx + 2 * sy).saturating_sub(4 * nx * ny)
     }
 
-    /// 重複のない主筋総面積 [mm²]。未入力なら 0。
+    /// 重複のない主筋総面積 \[mm²\]。未入力なら 0。
     pub fn total_main_area(&self) -> f64 {
         self.main_count() as f64 * self.main_dia.area_mm2()
     }
@@ -554,7 +554,7 @@ impl RcRectColumnRebar {
         }
     }
 
-    /// 指定した辺の全段の主筋諸元。寸法は [mm]。重心は各段の主筋面積で重み付けする。
+    /// 指定した辺の全段の主筋諸元。寸法は \[mm\]。重心は各段の主筋面積で重み付けする。
     /// 配筋全体が未入力（`is_unset`）の場合は全項目0。
     pub fn edge_steel_all_layers(&self, edge: RectEdge, b: f64, d: f64) -> SteelSide {
         if self.is_unset() {
@@ -575,7 +575,7 @@ impl RcRectColumnRebar {
 }
 
 impl RcCircleColumnRebar {
-    /// 断面縁から最外段の主筋中心までの距離 [mm]。
+    /// 断面縁から最外段の主筋中心までの距離 \[mm\]。
     pub fn first_layer_mm(&self) -> f64 {
         first_layer_mm(self.cover, self.hoop.dia, self.main_dia)
     }

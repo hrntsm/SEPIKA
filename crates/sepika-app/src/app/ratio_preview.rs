@@ -50,7 +50,7 @@ pub struct Reading {
     pub xi: Option<f64>,
     /// 取付点の組合せ別の局所 [Mx, My, Mz] [N·mm]。i 端側、j 端側の順。
     pub moment_sides_nmm: Option<[[f64; 3]; 2]>,
-    /// 取付点の組合せ別の局所 [N,Qy,Qz] [N]。i 端側、j 端側の順。
+    /// 取付点の組合せ別の局所 \[N,Qy,Qz\] \[N\]。i 端側、j 端側の順。
     pub force_sides_n: Option<[[f64; 3]; 2]>,
 }
 

@@ -28,17 +28,20 @@ Z\_p=\frac{BH^2-bh^2}{4}
 
 鋼BOXの強軸塑性断面係数は、中心を境にした半断面の一次モーメントから求めます。
 鋼材の質量・重量には実鋼材断面積と鋼材密度を用います。
+
 通常鋼部材・小梁の基準強度Fには \\(\max(t\_1,t\_2)\\) を供給します。
 接合部の抵抗板厚は強軸側で \\(t\_1\\)、弱軸側で \\(t\_2\\) とし、明示した仕口パネル板厚の優先規則は維持します。
 
 異厚BOXのねじり定数Jとせん断性能は、採用式・適用条件を確認できていないため未算定です。
 同厚式への代表板厚の代入や0による計算継続は行いません。
+
 形状・A/I/Z/Zp・重量の作成、編集と保存は可能ですが、未確認性能を必要とする解析・部材検定は理由を示して実行を拒否します。
+
 左右・上下の板厚と角RはOVIKAで保存・再読込できます。
 同厚の鋭角BOX、圧延BOXの角R・採用式の適用条件は[ねじり定数](torsion.md)に示します。
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_core::section_shape::SectionShape::{rounded_steel_properties, input_section}`（`crates/sepika-core/src/section_shape/rounded.rs`、`crates/sepika-core/src/section_shape/builder.rs`）が材料領域と未算定性能を扱います。
+**実装参照**　`sepika_core::section_shape::SectionShape::{rounded_steel_properties, input_section}`（`crates/sepika-core/src/section_shape/rounded.rs`、`crates/sepika-core/src/section_shape/builder.rs`）が材料領域と未算定性能を扱います。
 
 </div>

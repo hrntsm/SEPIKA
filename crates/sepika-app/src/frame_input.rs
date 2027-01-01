@@ -7,7 +7,7 @@ use sepika_core::{
 use sepika_element::frame::beam;
 use sepika_element::frame::beam::TorsionReleaseSkip;
 
-/// 一本材の軸圧縮座屈長さ [mm]。強軸・弱軸の順で検定時の採用値を返す。
+/// 一本材の軸圧縮座屈長さ \[mm\]。強軸・弱軸の順で検定時の採用値を返す。
 pub fn girder_run_lengths_mm(model: &Model, id: ElemId) -> Option<(f64, f64)> {
     model.girder_run(id)?;
     Some(sepika_design_jp::steel::frame_buckling_lengths(

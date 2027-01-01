@@ -139,7 +139,7 @@ pub struct SignedForcePeaks<const COMPONENT: usize> {
 /// 極値が生じた時刻の分布と、その時刻を採用する評価位置。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ForcePeakSnapshot {
-    /// 確定時刻 [s]。
+    /// 確定時刻 \[s\]。
     pub time: f64,
     /// 同時刻の全評価位置の内力分布。
     pub forces: MemberForces,

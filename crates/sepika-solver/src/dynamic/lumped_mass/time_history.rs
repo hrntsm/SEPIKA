@@ -303,7 +303,7 @@ pub(crate) fn story_spring(sk: &StoryTrilinear) -> HysteresisMaterial {
     })
 }
 
-/// せん断型の時刻歴（平均加速度法）。地動加速度 [mm/s²]、刻み [s]。減衰比だけの指定は初期剛性比例。
+/// せん断型の時刻歴（平均加速度法）。地動加速度 [mm/s²]、刻み \[s\]。減衰比だけの指定は初期剛性比例。
 pub fn lumped_mass_time_history(
     lm: &LumpedMassModel,
     accel: &[f64],
@@ -319,7 +319,7 @@ pub fn lumped_mass_time_history(
         .map(|(_, response)| response)
 }
 
-/// 地動加速度 [mm/s²] と刻み [s] から時刻歴と減衰算定に使う固有モード（最低1次）を返す。
+/// 地動加速度 [mm/s²] と刻み \[s\] から時刻歴と減衰算定に使う固有モード（最低1次）を返す。
 pub fn lumped_mass_response_with_modes(
     lm: &LumpedMassModel,
     n_modes: usize,

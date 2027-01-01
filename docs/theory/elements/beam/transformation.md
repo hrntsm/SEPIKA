@@ -10,6 +10,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_element::transform`（`crates/sepika-element/src/transform.rs`）です。
+**実装参照**　`sepika_element::transform`（`crates/sepika-element/src/transform.rs`）です。
 
 </div>

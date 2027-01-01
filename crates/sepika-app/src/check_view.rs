@@ -340,7 +340,7 @@ pub enum RowVerdict {
 
 /// ホバー詳細ツールチップの1行分（1検定位置）のデータ。
 pub struct TooltipRow {
-    /// 検定位置 xi ∈ [0,1]
+    /// 検定位置 xi ∈ \[0,1\]
     pub xi: f64,
     /// 列（`kinds`）に対応する検定比。該当式がない列・検定不能の行は `None`。
     pub values: Vec<Option<f64>>,
@@ -440,7 +440,7 @@ pub fn web_shear(row: &BeamDesignResult) -> Option<(&str, RatioView)> {
     })
 }
 
-/// 床配筋の入力位置。境界の始点、X・Y方向の終点を全体座標の平面位置 [mm] で示す。
+/// 床配筋の入力位置。境界の始点、X・Y方向の終点を全体座標の平面位置 \[mm\] で示す。
 pub fn slab_bar_axes(model: &sepika_core::model::Model, slab: &sepika_core::model::Slab) -> String {
     let Some(points) = slab.boundary_coords(model).filter(|p| p.len() == 4) else {
         return "四辺の支持境界を確認してください".into();

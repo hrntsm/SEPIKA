@@ -4,7 +4,7 @@ use sepika_core::section_shape::RebarSize;
 use sepika_core::units::ConcreteClass;
 use sepika_solver::statics::analysis::SeismicDir;
 
-/// 大地震時の配筋区分。付着長さと不要断面までの距離 [mm] は付着検定断面から測る。
+/// 大地震時の配筋区分。付着長さと不要断面までの距離 \[mm\] は付着検定断面から測る。
 #[derive(Clone, Copy, Debug)]
 pub enum RcUltimateBondBar {
     Through {
@@ -71,7 +71,7 @@ pub enum RcUltimateBondPlacement {
     Unverified,
 }
 
-/// 想定付着割裂面で確認したあき・かぶり [mm] と横補強筋。
+/// 想定付着割裂面で確認したあき・かぶり \[mm\] と横補強筋。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RcUltimateBondConfinement {
     pub clear_spacing_mm: f64,
@@ -81,7 +81,7 @@ pub struct RcUltimateBondConfinement {
     pub transverse_rebar: Option<RcUltimateBondTransverseRebar>,
 }
 
-/// 想定付着割裂面を横切る一組の横補強筋の全断面積 [mm²] とその間隔 [mm]。
+/// 想定付着割裂面を横切る一組の横補強筋の全断面積 \[mm²\] とその間隔 \[mm\]。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RcUltimateBondTransverseRebar {
     pub area_mm2: f64,
@@ -92,7 +92,7 @@ pub struct RcUltimateBondTransverseRebar {
 #[derive(Clone, Copy, Debug)]
 pub struct RcUltimateBondRow {
     pub edge: RectEdge,
-    /// i端内法面から検定断面までの距離 [mm]。
+    /// i端内法面から検定断面までの距離 \[mm\]。
     pub distance_from_i_face_mm: f64,
     /// 検定断面から不要断面・打切り位置を測る向き。j端側なら true、i端側なら false。
     pub cutoff_toward_j: bool,
@@ -356,7 +356,7 @@ pub struct RcUltimateBeamBondDirectionDemand {
 /// 単軸曲げで採用主筋が引張となり、軸力・弱軸曲げで応力度が変わらない範囲を対象とする。
 #[derive(Clone, Copy, Debug)]
 pub struct RcUltimateBeamBondSection {
-    /// i端内法面からの距離 [mm]。
+    /// i端内法面からの距離 \[mm\]。
     pub distance_from_i_face_mm: f64,
     /// 同断面の長期荷重時、水平荷重時それぞれの強軸曲げ [N·mm]。正は下端引張。
     pub long_term_mz_nmm: f64,
@@ -692,7 +692,7 @@ impl RcUltimateBeamBondSection {
 }
 
 /// 検討対象を代表する異形鉄筋一組の付着照査入力。
-/// 応力度と付着割裂の基準強度は [N/mm²]、呼び径と有効せいは [mm]。
+/// 応力度と付着割裂の基準強度は [N/mm²]、呼び径と有効せいは \[mm\]。
 #[derive(Clone, Copy, Debug)]
 pub struct RcUltimateBondInput {
     pub bar: RcUltimateBondBar,

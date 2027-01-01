@@ -78,7 +78,7 @@ impl EditCommand for SetMemberEndSections {
     }
 }
 
-/// 柱・大梁の打切り実長 [mm] の変更。未指定に戻すと明示入力を解除する。
+/// 柱・大梁の打切り実長 \[mm\] の変更。未指定に戻すと明示入力を解除する。
 pub struct SetRcMemberCutoff {
     pub elem: ElemId,
     pub lengths_mm: Option<RcCutoffLengths>,

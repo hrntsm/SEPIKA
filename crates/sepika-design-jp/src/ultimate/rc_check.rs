@@ -53,11 +53,11 @@ pub struct RcUltimateSectionCheck {
     pub forces: [f64; 6],
     /// 強軸の曲げ終局耐力 [N·mm]。
     pub mu_nmm: f64,
-    /// 内法区間の確定総応答による強軸の終局せん断耐力 [N]。
+    /// 内法区間の確定総応答による強軸の終局せん断耐力 \[N\]。
     pub qsu_n: f64,
     /// 配筋が一様でなく、強軸・弱軸の断面耐力を部材の適否に使えない場合に true。
     pub shear_reference_only: bool,
-    /// 同じ内法区間による弱軸の終局せん断耐力 [N]。
+    /// 同じ内法区間による弱軸の終局せん断耐力 \[N\]。
     pub weak_qsu_n: Option<f64>,
     pub biaxial_bending_margin: Option<f64>,
     pub axial: Option<RcAxialUltimate>,
@@ -75,12 +75,12 @@ pub struct UltimateCheck {
     pub kind: MemberKind,
     /// 曲げ終局強度 Mu [N·mm]。RC梁は適用未確認の参考値で、方向と理由は `detail` に示す。
     pub mu: f64,
-    /// 比較用せん断需要 [N]。静的RC柱は Qmu（上限強度倍率·(Mu_i+Mu_j)/内法）、確定総応答は |Qtotal|。
+    /// 比較用せん断需要 \[N\]。静的RC柱は Qmu（上限強度倍率·(Mu_i+Mu_j)/内法）、確定総応答は |Qtotal|。
     /// 静的RC梁および数値の表現範囲を超える静的RC柱の需要は未算定のため NaN。
     pub qmu: f64,
-    /// 終局せん断強度 Qsu [N]。算定条件を確認できない場合は、他項目の不適合にかかわらず NaN。
+    /// 終局せん断強度 Qsu \[N\]。算定条件を確認できない場合は、他項目の不適合にかかわらず NaN。
     pub qsu: f64,
-    /// 弱軸単独の確定総せん断需要と終局せん断耐力 [N]。弱軸を算定できる場合だけ需要・耐力の順で返す。
+    /// 弱軸単独の確定総せん断需要と終局せん断耐力 \[N\]。弱軸を算定できる場合だけ需要・耐力の順で返す。
     pub weak_shear_n: Option<(f64, f64)>,
     /// 確認できた組のうち付着余裕度が最小の応力度と許容値 [N/mm²]。他の組の未算定時も保持する。
     /// 無効、併用条件の不整合、または算定できる組がない場合は None。

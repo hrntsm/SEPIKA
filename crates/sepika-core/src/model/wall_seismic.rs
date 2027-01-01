@@ -149,7 +149,7 @@ pub fn wall_is_seismic(data: &ElementData, model: &Model) -> bool {
     }
 }
 
-/// 告示の開口周比に用いる開口と周辺架構の寸法 [mm]。
+/// 告示の開口周比に用いる開口と周辺架構の寸法 \[mm\]。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcWallOpeningGeometry {
     pub opening_width_mm: f64,
@@ -169,7 +169,7 @@ impl RcWallOpeningGeometry {
         )
     }
 
-    /// せん断耐力の開口低減に渡す寸法 (l0, h0, h, l) [mm]。
+    /// せん断耐力の開口低減に渡す寸法 (l0, h0, h, l) \[mm\]。
     pub fn strength_dimensions(self) -> (f64, f64, f64, f64) {
         (
             self.opening_width_mm,
@@ -180,7 +180,7 @@ impl RcWallOpeningGeometry {
     }
 }
 
-/// RC規準19条4項の開口投影長さ・投影高さ、側柱を含む全せいおよび上下階FL差 [mm]。
+/// RC規準19条4項の開口投影長さ・投影高さ、側柱を含む全せいおよび上下階FL差 \[mm\]。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcWallOpeningProjection {
     pub opening_width_mm: f64,
@@ -198,7 +198,7 @@ impl RcWallOpeningProjection {
     }
 }
 
-/// 開口付きRC壁の成立判定に用いる、告示とRC規準それぞれの幾何 [mm]。
+/// 開口付きRC壁の成立判定に用いる、告示とRC規準それぞれの幾何 \[mm\]。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcWallOpeningAssessment {
     pub notification: RcWallOpeningGeometry,
@@ -221,7 +221,7 @@ impl RcWallOpeningAssessment {
         self.r0() <= 0.4 && self.r2() >= 0.6
     }
 
-    /// 各規定に用いた開口寸法・壁寸法 [mm] と判定値を表示する。
+    /// 各規定に用いた開口寸法・壁寸法 \[mm\] と判定値を表示する。
     pub fn description(self) -> String {
         let law = self.notification;
         let rc = self.standard;
@@ -332,7 +332,7 @@ pub fn rc_wall_opening_unresolved_reason(data: &ElementData, model: &Model) -> O
     .map(|reason| format!("壁 ID {} の耐震壁成立判定: {reason}", data.id.0))
 }
 
-/// 告示の開口周比とせん断剛性の開口低減に用いる幾何 [mm]。
+/// 告示の開口周比とせん断剛性の開口低減に用いる幾何 \[mm\]。
 /// 無開口または周辺架構・開口配置が告示の計算に適さないときは None。
 pub fn rc_wall_opening_geometry(
     data: &ElementData,
@@ -586,7 +586,7 @@ fn rc_wall_opening_projection(
     })
 }
 
-/// 個別開口 [左, 下, 右, 上] の水平方向（0）または鉛直方向（1）の投影の和集合長 [mm]。
+/// 個別開口 [左, 下, 右, 上] の水平方向（0）または鉛直方向（1）の投影の和集合長 \[mm\]。
 pub fn combined_opening_projection_mm(rectangles: &[[f64; 4]], direction: usize) -> f64 {
     opening_intervals_mm(rectangles, direction)
         .iter()
@@ -594,7 +594,7 @@ pub fn combined_opening_projection_mm(rectangles: &[[f64; 4]], direction: usize)
         .sum()
 }
 
-/// 開口の水平投影の間で上下に連続する区間 [mm]。両外側の袖壁を除く。
+/// 開口の水平投影の間で上下に連続する区間 \[mm\]。両外側の袖壁を除く。
 pub fn opening_pier_ranges_mm(rectangles: &[[f64; 4]]) -> Vec<[f64; 2]> {
     opening_intervals_mm(rectangles, 0)
         .windows(2)

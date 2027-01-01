@@ -82,7 +82,7 @@ impl Model {
         self.resolve_beam_placement(SupportMemberId::Primary(elem.id), true, Some(node))
     }
 
-    /// 節点間に置いた主架構線材と指定点から単位方向へ延ばした直線の交点範囲 [mm]。
+    /// 節点間に置いた主架構線材と指定点から単位方向へ延ばした直線の交点範囲 \[mm\]。
     /// 形状指定のない断面は入力幅・せいの外形を使う。
     pub fn primary_frame_nominal_section_line_range_mm(
         &self,
@@ -618,7 +618,7 @@ impl Model {
         resolve().map_err(|reason| format!("{} の実配置: {reason}", beam_label(member)))
     }
 
-    /// 2節点部材の解析用両端座標 [mm] を i, j の順に返す。材軸の指定がないときは節点位置を使う。
+    /// 2節点部材の解析用両端座標 \[mm\] を i, j の順に返す。材軸の指定がないときは節点位置を使う。
     pub fn member_axis_coords(&self, data: &ElementData) -> Result<[[f64; 3]; 2], String> {
         let [i, j] = data.nodes.as_slice() else {
             return Err(format!("部材 ID {} は2節点ではありません", data.id.0));
@@ -924,7 +924,7 @@ impl BeamPlacement {
         Ok(range[1] - range[0])
     }
 
-    /// 実断面を全体座標の単位方向へ投影した材軸基準の範囲 [mm]。
+    /// 実断面を全体座標の単位方向へ投影した材軸基準の範囲 \[mm\]。
     pub fn section_projection_range_mm(&self, direction: [f64; 3]) -> Result<[f64; 2], String> {
         self.geometry
             .projected_range([dot(self.axes[1], direction), dot(self.axes[2], direction)])

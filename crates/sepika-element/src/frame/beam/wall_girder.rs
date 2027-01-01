@@ -18,7 +18,7 @@ pub enum WallGirderMomentAxis {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WallGirderBending {
     pub axis: WallGirderMomentAxis,
-    /// 梁のヤング係数を基準に換算した面内曲げ用 I [mm⁴]。
+    /// 梁のヤング係数を基準に換算した面内曲げ用 I \[mm⁴\]。
     pub inertia_mm4: f64,
     pub(crate) area_mm2: f64,
     /// 梁芯を原点として、上向きを正に取った換算断面の図心距離 [mm]。

@@ -90,7 +90,7 @@ pub struct FrameTopology {
     pub segments: BTreeMap<ElemId, Vec<FrameSegment>>,
     /// 接続するX形の交差節点と構面の単位法線。
     pub brace_normals: BTreeMap<NodeId, [f64; 3]>,
-    /// 全幅にわたって梁だけに取り付く矩形の腰壁・垂れ壁の軸基準高さ [mm]。
+    /// 全幅にわたって梁だけに取り付く矩形の腰壁・垂れ壁の軸基準高さ \[mm\]。
     pub full_strips_mm: BTreeMap<ElemId, [f64; 2]>,
 }
 

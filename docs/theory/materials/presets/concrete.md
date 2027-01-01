@@ -21,12 +21,30 @@
 | Fc55 | 55 | 24.0 | 32,542 | 25.0 |
 | Fc60 | 60 | 24.0 | 33,500 | 25.0 |
 
-- `Fc` に続く数値を設計基準強度として解釈するため、プリセット外の
-  `Fc38` 等も材料名から解決できます。
-- コンクリートの許容応力度は [コンクリート](../../../design/allowable/01_01_コンクリートの許容応力度.md#コンクリート) によります。
+- 表の \\( E_c \\) は整数に丸めた表示です。[ヤング係数の算定例](../../sections/04_コンクリートのヤング係数_Ec.md#sepikaの標準材料の例)でFc40の計算を確認できます。
+- 標準名を解釈する処理では `Fc`、`FC`、`fc` の後に正の有限な数値が続くと、表にない `Fc38` などからも設計基準強度を読み取ります。上表は標準材料として列挙される13種類です。
+- 許容応力度は[コンクリートの許容応力度](../../../design/allowable/01_01_コンクリートの許容応力度.md)を参照してください。
+
+## SEPIKAの単位体積重量の選択
+
+RC規準7条・表7.1の重量と、SEPIKAが強度から選ぶ値の関係を示します。[原典と照合する強度範囲](../../sections/04_コンクリートのヤング係数_Ec.md#sepikaの材料区分と確認範囲)を超えて計算上の分岐がある区分もあります。
+
+| 材料区分 | \\( F_c \\) [N/mm²] | コンクリート [kN/m³] | 鉄筋コンクリート [kN/m³] |
+|---|---|---:|---:|
+| 普通 | 36以下 | 23.0 | 24.0 |
+| 普通 | 36超、48以下 | 23.5 | 24.5 |
+| 普通 | 48超、120以下 | 24.0 | 25.0 |
+| 普通 | 120超 | 24.5 | 25.5 |
+| 軽量1種 | 27以下 | 19.0 | 20.0 |
+| 軽量1種 | 27超 | 20.0 | 22.0 |
+| 軽量2種 | 全区分 | 17.0 | 18.0 |
+
+正の \\( F_c \\) を持つRC梁・柱・壁・床の断面質量には、鉄筋コンクリートの列を使います。コンクリート種類がユーザー定義の場合、重量の区分は普通コンクリートと同じです。
+
+軽量1種で \\( F_c>27 \\) N/mm² のとき、鉄筋コンクリートとコンクリートの単位体積重量の差は **2.0 kN/m³** です。それ以外の表の区分では1.0 kN/m³です。
 
 <div class="impl-ref">
 
-**実装参照**：設計基準強度の名称解決は `sepika_core::material_grade::parse_concrete_fc`（`crates/sepika-core/src/material_grade.rs`）が行い、プリセットの γC・γRC は `sepika_core::units::concrete_unit_weight_kn_m3`（`crates/sepika-core/src/units.rs`）、Ec は `sepika_core::section_shape::concrete_young_modulus_gamma`（`crates/sepika-core/src/section_shape/material.rs`）を用いて算定します。
+**実装参照**　名称の判定は `crates/sepika-core/src/standard_material.rs`、標準材料の登録値は `crates/sepika-core/src/material_grade.rs`、断面の質量密度は `crates/sepika-core/src/model/mass.rs` を参照。プリセットの γC・γRC は `sepika_core::units::concrete_unit_weight_kn_m3`（`crates/sepika-core/src/units.rs`）、Ec は `sepika_core::section_shape::concrete_young_modulus_gamma`（`crates/sepika-core/src/section_shape/material.rs`）を用いて算定します。
 
 </div>

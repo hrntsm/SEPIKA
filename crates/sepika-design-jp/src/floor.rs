@@ -114,7 +114,7 @@ impl BeamDesignResult {
     }
 }
 
-/// 鋼小梁の長期検定。スパン [mm]、指定断面力・最大たわみ [N, mm]、始端・終端の反力 [N] を用いる。
+/// 鋼小梁の長期検定。スパン \[mm\]、指定断面力・最大たわみ [N, mm]、始端・終端の反力 \[N\] を用いる。
 /// 端部ボルトが未設定・片端0本の場合は入力エラー。接合や断面の適用条件を確認できない場合は総合未検定。
 pub fn design_beam_from_forces(
     sec: &Section,
@@ -412,7 +412,7 @@ pub fn joist_deflection_limit_denom(support: BeamSupport) -> f64 {
     }
 }
 
-/// 床板の引張縁から外側鉄筋中心までの距離 [mm]。
+/// 床板の引張縁から外側鉄筋中心までの距離 \[mm\]。
 pub const SLAB_DEFAULT_COVER: f64 = 30.0;
 /// スラブ設計の既定 j 比（応力中心距離 / 有効せい）。
 pub const SLAB_J_RATIO: f64 = 7.0 / 8.0;

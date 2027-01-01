@@ -1,7 +1,7 @@
 use crate::LoadTerm;
 use sepika_core::model::{HighStrengthBolt, SecondaryBoltConnection};
 
-/// 支持端の面内せん断伝達。軸力・せん断力は始端、終端の順 [N]。
+/// 支持端の面内せん断伝達。軸力・せん断力は始端、終端の順 \[N\]。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BeamBoltResult {
     pub symbol: String,

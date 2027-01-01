@@ -15,7 +15,7 @@ use super::{
 };
 use crate::rc::bond::{beam_cast_down, bond_beam_shape, casting_depth_mm, BeamBondStations};
 
-/// 配筋図で確認した一段の全本数、引張縁から主筋中心までの距離 [mm] と最不利な割裂面。
+/// 配筋図で確認した一段の全本数、引張縁から主筋中心までの距離 \[mm\] と最不利な割裂面。
 #[derive(Clone, Copy, Debug)]
 pub struct RcUltimateBeamBondLayer {
     pub bar_count: u32,
@@ -26,18 +26,18 @@ pub struct RcUltimateBeamBondLayer {
 /// 矩形梁の強軸曲げ降伏を確認した最大曲げ断面。二段目の打切りは配筋詳細を別途指定する。
 #[derive(Clone, Copy, Debug)]
 pub struct RcUltimateBeamThroughBond {
-    /// i端内法面からの距離 [mm]。
+    /// i端内法面からの距離 \[mm\]。
     pub distance_from_i_face_mm: f64,
     /// 検定断面の符号付き強軸曲げ [N·mm]。正は下端引張。
     pub mz_nmm: f64,
     pub tension_side: RcUltimateBeamBondTensionSide,
     /// 両端曲げ降伏または一端曲げ降伏・他端弾性のみ。
     pub yielding: RcUltimateThroughBarYield,
-    /// 内法長さ [mm]。
+    /// 内法長さ \[mm\]。
     pub clear_span_mm: f64,
-    /// 引張側の全段に共通の有効せい [mm]。
+    /// 引張側の全段に共通の有効せい \[mm\]。
     pub effective_depth_mm: f64,
-    /// 鉄筋呼び名の数値 [mm]。
+    /// 鉄筋呼び名の数値 \[mm\]。
     pub bar_designation_mm: f64,
     /// 確認した実降伏強度または強度上昇を考慮した設計用降伏応力度 [N/mm²]。
     pub design_yield_stress_mpa: f64,
@@ -47,7 +47,7 @@ pub struct RcUltimateBeamThroughBond {
     pub represents_all_bond_checks: bool,
 }
 
-/// 引張側の一段の照査結果。位置は引張縁から主筋中心までの距離 [mm]。
+/// 引張側の一段の照査結果。位置は引張縁から主筋中心までの距離 \[mm\]。
 #[derive(Clone, Copy, Debug)]
 pub struct RcUltimateBeamBondLayerCheck {
     pub bar_count: u32,
@@ -62,7 +62,7 @@ pub struct RcUltimateBeamThroughBondCheck {
     /// 二段目を打ち切る場合の各組の内訳。各段の stress には算定できた最小余裕度の組を示す。
     pub cutoff: Option<RcBeamCutoffCheck>,
     pub(super) cutoff_absent: bool,
-    /// i端内法面からの距離 [mm]。
+    /// i端内法面からの距離 \[mm\]。
     pub distance_from_i_face_mm: f64,
     pub tension_side: RcUltimateBeamBondTensionSide,
     pub layers: Vec<RcUltimateBeamBondLayerCheck>,

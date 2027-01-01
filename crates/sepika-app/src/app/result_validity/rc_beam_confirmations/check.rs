@@ -373,12 +373,12 @@ impl App {
 }
 
 impl RcBeamConfirmation {
-    /// i・j 端の常時せん断力 [kN] と包絡の確認状態。
+    /// i・j 端の常時せん断力 \[kN\] と包絡の確認状態。
     pub fn common_input(&self) -> (&[String; 2], bool) {
         (&self.q0_kn, self.envelope)
     }
 
-    /// 常時せん断力 [kN] または包絡の変更時は、全方向を再確認の対象にする。
+    /// 常時せん断力 \[kN\] または包絡の変更時は、全方向を再確認の対象にする。
     pub fn set_common_input(&mut self, q0_kn: [String; 2], envelope: bool) {
         if self.q0_kn != q0_kn || self.envelope != envelope {
             self.q0_kn = q0_kn;

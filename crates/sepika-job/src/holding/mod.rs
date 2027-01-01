@@ -215,7 +215,7 @@ pub struct HoldingModel<'a> {
     wall_index: Option<WallExpansionIndex>,
 }
 
-/// 必要保有水平耐力の算定用地震力 [N] と加力条件。
+/// 必要保有水平耐力の算定用地震力 \[N\] と加力条件。
 pub struct HoldingDemand<'a> {
     model: HoldingModel<'a>,
     qud: Vec<f64>,

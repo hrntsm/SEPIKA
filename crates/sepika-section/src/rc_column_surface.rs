@@ -213,12 +213,12 @@ impl ColumnSurface {
         })
     }
 
-    /// 圧縮正の軸力 [N] における第1象限の境界。局所 My 軸から Mz 軸の順。純軸限界を含む範囲外は返さない。
+    /// 圧縮正の軸力 \[N\] における第1象限の境界。局所 My 軸から Mz 軸の順。純軸限界を含む範囲外は返さない。
     pub fn slice(&self, compression_n: f64) -> Option<[Limit; QUADRANT + 1]> {
         self.interpolate(compression_n).map(|(limits, _)| limits)
     }
 
-    /// 圧縮軸力 [N] での限界面と、一軸限界時の曲げ部材角を半可撓長で除した値 [rad/mm]（My、Mz順）。
+    /// 圧縮軸力 \[N\] での限界面と、一軸限界時の曲げ部材角を半可撓長で除した値 [rad/mm]（My、Mz順）。
     /// 回転角の評価用に軸応力度0～10 N/mm²の範囲で使う。
     pub fn slice_with_rotation(
         &self,

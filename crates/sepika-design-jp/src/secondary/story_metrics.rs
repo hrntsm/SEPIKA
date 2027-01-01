@@ -505,7 +505,7 @@ pub fn compute_story_metrics(
         .collect()
 }
 
-/// X/Y の標準地震力の分布が一致し、有効な両方向の応答がある場合の主軸角 [rad]。
+/// X/Y の標準地震力の分布が一致し、有効な両方向の応答がある場合の主軸角 \[rad\]。
 pub fn seismic_principal_axis(model: &Model, ctx: &StoryMetricsCtx<'_>) -> Option<f64> {
     if ctx.re_error.is_some() {
         return None;

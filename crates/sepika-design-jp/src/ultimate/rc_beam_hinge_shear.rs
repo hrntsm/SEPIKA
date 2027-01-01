@@ -25,10 +25,10 @@ use super::options::{MemberDemand, StaticBeamHingeMechanism};
 pub struct RcUltimateBeamHingeShearDemand {
     /// 全体座標系の載荷軸。梁の局所曲げ軸・符号とは異なる。
     pub seismic_axis: SeismicDir,
-    /// 大梁の実材軸i端を原点とする実支持フェース位置 [mm]。i/j順で正の内法を取り、
+    /// 大梁の実材軸i端を原点とする実支持フェース位置 \[mm\]。i/j順で正の内法を取り、
     /// `sepika_core::face_distance::girder_column_faces` の位置とそれぞれ厳密に一致する値を指定する。
     pub face_positions_mm: [f64; 2],
-    /// 選択済み長期架構用組合せで、実フェース間を単純支持とした端別断面せん断力 [N]。局所Qyの符号、i/j順。
+    /// 選択済み長期架構用組合せで、実フェース間を単純支持とした端別断面せん断力 \[N\]。局所Qyの符号、i/j順。
     pub q0_n: [f64; 2],
     /// 内法内の各断面の符号付き常時せん断力が、端別の Q0 の最小と最大の間にあると確認した場合だけ true。
     pub end_envelope_confirmed: bool,
@@ -60,19 +60,19 @@ pub struct RcUltimateBeamHingeShearChecks {
 /// RC梁の両端曲げ降伏から確認できた設計用せん断力の一枝。耐力との適否判定ではない。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcUltimateBeamHingeShear {
-    /// 大梁の実材軸i端を原点とする実支持フェース位置 [mm]。i/j順。
+    /// 大梁の実材軸i端を原点とする実支持フェース位置 \[mm\]。i/j順。
     pub face_positions_mm: [f64; 2],
-    /// 実支持フェース間の内法 [mm]。
+    /// 実支持フェース間の内法 \[mm\]。
     pub clear_span_mm: f64,
     /// 両端の曲げ耐力上限を採用した符号付き強軸曲げ [N·mm]。正は下端引張、i/j順。
     pub yield_mz_at_upper_bound_nmm: [f64; 2],
-    /// 確認済みの端別常時せん断力 Q0 [N]。局所Qyの符号、i/j順。
+    /// 確認済みの端別常時せん断力 Q0 \[N\]。局所Qyの符号、i/j順。
     pub q0_n: [f64; 2],
-    /// 両端の曲げ耐力上限に対応する符号付き強軸せん断力 Qy [N]。
+    /// 両端の曲げ耐力上限に対応する符号付き強軸せん断力 Qy \[N\]。
     pub qy_at_upper_bound_n: f64,
-    /// 両端の曲げ耐力上限を用いた QD2 [N]。局所Qyの符号、i/j順。
+    /// 両端の曲げ耐力上限を用いた QD2 \[N\]。局所Qyの符号、i/j順。
     pub qd2_at_upper_bound_n: [f64; 2],
-    /// 両端降伏によるせん断成分が 0 から上限までの間にあるときの、方向別絶対需要の上限 [N]。
+    /// 両端降伏によるせん断成分が 0 から上限までの間にあるときの、方向別絶対需要の上限 \[N\]。
     /// 検討にはこの値を用い、丸めた詳細表示は用いない。
     pub max_abs_qd2_bound_n: f64,
 }
@@ -103,7 +103,7 @@ pub(super) const BOND_HINGE_CONFLICT: &str =
     "同じ地震荷重方向で梁の曲げ非降伏と両端曲げ降伏が指定され、矛盾します";
 
 impl RcUltimateBeamHingeShearDirectionDemand {
-    /// 確認済みの一方向を単独で照査する。実柱面位置 [mm] と単純支持常時せん断 [N] は i/j 順。
+    /// 確認済みの一方向を単独で照査する。実柱面位置 \[mm\] と単純支持常時せん断 \[N\] は i/j 順。
     /// 内法全体の符号付き常時せん断が両端値の範囲内と確認できない場合や直接支持の不成立時は理由を返す。
     pub fn check(
         self,

@@ -26,7 +26,7 @@ use sepika_solver::nonlinear::pushover::{
 };
 use std::time::SystemTime;
 
-/// パースの初期視点からの旋回・俯仰角 [rad] に対する画面右・下・手前方向の単位ベクトル。
+/// パースの初期視点からの旋回・俯仰角 \[rad\] に対する画面右・下・手前方向の単位ベクトル。
 pub fn orbit_axes(turn_rad: f64, tilt_rad: f64) -> [[f64; 3]; 3] {
     let (a, b) = (0.56 + turn_rad).sin_cos();
     let (d, e) = (0.48 + tilt_rad).sin_cos();
@@ -204,7 +204,7 @@ pub fn force_peaks(forces: &[(ElemId, MemberForces)]) -> [f64; 6] {
     maxes
 }
 
-/// 横軸は材軸比、縦軸は張り出し方向の力 [N] またはモーメント [N·mm]。
+/// 横軸は材軸比、縦軸は張り出し方向の力 \[N\] またはモーメント [N·mm]。
 pub struct ForceTrace {
     pub samples: Vec<(f64, f64)>,
     pub interpolated: bool,
@@ -212,7 +212,7 @@ pub struct ForceTrace {
 }
 
 impl ForceComponent {
-    /// 梁の曲げ成分だけを未変形長さ [mm] に基づいて補間する。
+    /// 梁の曲げ成分だけを未変形長さ \[mm\] に基づいて補間する。
     pub fn trace(self, member: &MemberForces, kind: ElementKind, length_mm: f64) -> ForceTrace {
         let interpolated = kind == ElementKind::Beam && matches!(self, Self::My | Self::Mz);
         let samples = if interpolated {
@@ -437,7 +437,7 @@ fn view_key(model: &Model, elem: &ElementData, step: usize, staleness: &Stalenes
     }
 }
 
-/// 壁を展開したモデルと選択ステップの軸力 [N] から骨格・曲面を更新する。
+/// 壁を展開したモデルと選択ステップの軸力 \[N\] から骨格・曲面を更新する。
 pub fn ensure_hinge_view(
     model: &Model,
     cache: &mut Option<HingeViewCache>,
@@ -677,7 +677,7 @@ pub enum MnCurves<'a> {
 }
 
 impl MnCache {
-    /// 断面を選び直したら塑性化領域長さ [mm] を初期化する。配筋不正時は旧曲面を残さない。
+    /// 断面を選び直したら塑性化領域長さ \[mm\] を初期化する。配筋不正時は旧曲面を残さない。
     pub fn prepare(
         cache: &mut Option<Self>,
         section_idx: usize,

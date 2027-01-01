@@ -165,7 +165,7 @@ fn no_subdivision(n: &std::num::NonZeroU16) -> bool {
 }
 
 impl AnalysisSettings {
-    /// 入力間隔 [s] に対応する積分刻み [s]。
+    /// 入力間隔 \[s\] に対応する積分刻み \[s\]。
     pub fn integration_dt_s(&self, sample_dt_s: f64) -> f64 {
         sample_dt_s / f64::from(self.th_substeps.get())
     }
@@ -214,7 +214,7 @@ pub enum ThDampingModel {
 }
 
 impl AnalysisSettings {
-    /// 設計用固有周期 [s]。精算では呼び出し元が確認した一次周期だけを使う。
+    /// 設計用固有周期 \[s\]。精算では呼び出し元が確認した一次周期だけを使う。
     pub fn seismic_period_s(
         &self,
         model: &sepika_core::model::Model,
@@ -245,7 +245,7 @@ impl AnalysisSettings {
         }
     }
 
-    /// 手動同定を開始するときの区間 [mm]。未指定の層の自動選定には使わない。
+    /// 手動同定を開始するときの区間 \[mm\]。未指定の層の自動選定には使わない。
     pub fn initial_lumped_interval_mm(&self, height_mm: f64) -> [f64; 2] {
         let target_mm = sepika_solver::dynamic::lumped_mass::reduction::target_drift_mm(
             self.lumped_target_drift_angle,

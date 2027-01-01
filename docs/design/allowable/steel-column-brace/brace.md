@@ -6,7 +6,7 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_design_jp::member_design_check::run_member_design_checks`、`crates/sepika-design-jp/src/member_design_check.rs`。
+**実装参照**　`sepika_design_jp::member_design_check::run_member_design_checks`、`crates/sepika-design-jp/src/member_design_check.rs`。
 
 </div>
 

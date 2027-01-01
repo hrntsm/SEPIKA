@@ -1,0 +1,81 @@
+.content main :is(p, ol, ul, dl) {
+    line-height: 1.8;
+    line-break: strict;
+}
+
+.content main :is(ol, ul) {
+    padding-inline-start: 1.65em;
+}
+
+.content main li + li {
+    margin-block-start: 0.35em;
+}
+
+.content main :is(h1, h2, h3, h4) {
+    line-height: 1.45;
+    text-wrap: pretty;
+}
+
+.content main h2 {
+    margin-block: 1.9em 0.65em;
+    padding-block-end: 0.25em;
+    border-block-end: 1px solid var(--table-border-color);
+}
+
+.content main h3 {
+    margin-block: 1.6em 0.55em;
+}
+
+main .table-wrapper {
+    margin-block: 1em;
+}
+
+main table {
+    width: 100%;
+    line-height: 1.6;
+    line-break: strict;
+    font-variant-numeric: tabular-nums;
+}
+
+main table :is(td, thead th) {
+    padding: 0.45em 0.75em;
+    vertical-align: top;
+}
+
+main table thead th {
+    text-wrap: balance;
+}
+
+/* 長い数式の左端を画面幅の外に押し出さず、数式単位でスクロールできるようにする。 */
+main .MathJax_Display {
+    max-width: 100%;
+    overflow-x: auto;
+    padding-block: 0.4em;
+}
+
+main .MathJax_Display > .MathJax {
+    min-width: max-content;
+}
+
+@media screen and (max-width: 640px) {
+    .content main h2 {
+        font-size: 1.32em;
+    }
+
+    .content main h1 {
+        font-size: 1.55em;
+    }
+
+    main table {
+        font-size: 0.94em;
+    }
+
+    main table :is(td, thead th) {
+        min-width: 4.5em;
+        padding: 0.4em 0.55em;
+    }
+
+    main table:has(th:nth-child(4)) {
+        min-width: 28em;
+    }
+}

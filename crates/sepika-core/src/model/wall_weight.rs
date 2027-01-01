@@ -498,7 +498,7 @@ struct WallBand {
     region: Vec<Vec<Vec<[f64; 2]>>>,
 }
 
-/// 支持材の i 端から j 端への全長比と、両端の壁の正味高さ [mm]。
+/// 支持材の i 端から j 端への全長比と、両端の壁の正味高さ \[mm\]。
 pub struct WallLoadStrip {
     pub span: [f64; 2],
     pub heights_mm: [f64; 2],
@@ -614,7 +614,7 @@ impl WallWeight {
         )
     }
 
-    /// 昇順の階高さ [mm] から各階の重量を下階順に返す。実領域を覆わない場合はエラー。
+    /// 昇順の階高さ \[mm\] から各階の重量を下階順に返す。実領域を覆わない場合はエラー。
     pub fn story_bands(&self, levels: &[f64]) -> Result<Vec<WallStoryWeight>, String> {
         self.bands_between(
             levels,

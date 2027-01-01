@@ -26,7 +26,7 @@ fn circle_outline(dia: f64) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// 局所 (y, z) [mm] の外形。形状未指定時はせい・幅の矩形を用い、寸法不明なら None。
+/// 局所 (y, z) \[mm\] の外形。形状未指定時はせい・幅の矩形を用い、寸法不明なら None。
 pub fn section_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
     let Some(shape) = &sec.shape else {
         return (sec.depth > 0.0 && sec.width > 0.0).then(|| rect_outline(sec.depth, sec.width));
@@ -120,7 +120,7 @@ pub fn section_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
     Some(outline)
 }
 
-/// 中空断面の内側輪郭 [mm]。中実または内寸が正でない場合は None。
+/// 中空断面の内側輪郭 \[mm\]。中実または内寸が正でない場合は None。
 pub fn section_inner_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
     let shape = sec.shape.as_ref()?;
     match shape {

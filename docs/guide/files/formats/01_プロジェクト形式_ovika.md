@@ -8,13 +8,13 @@ OVIKA（`.ovika`）は SEPIKA ネイティブの保存形式です。入力モ�
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_io::ovika::{save_ovika, load_ovika}`（`crates/sepika-io/src/ovika.rs`）が保存・読込します。
+**実装参照**　`sepika_io::ovika::{save_ovika, load_ovika}`（`crates/sepika-io/src/ovika.rs`）が保存・読込します。
 
 </div>
 
 ## 項目一覧
 
-- [GUI からの操作](project/gui.md)
+- [物件を開く・保存する](project/gui.md)
 - [保存対象と再読込](project/saved.md)
 - [外部波形と可搬性](project/waveforms.md)
 - [保存形式の構成](project/archive.md)
@@ -24,7 +24,7 @@ OVIKA（`.ovika`）は SEPIKA ネイティブの保存形式です。入力モ�
 - [廃止されたモデル入力](project/retired.md)
 - [未完成の入力と参照の整合性](project/incomplete.md)
 - [保存結果の計算契約と再実行](project/results.md)
-- [整合性・安全性](project/integrity.md)
+- [読込時の整合確認と保存方法](project/integrity.md)
 - [梁の偏心の保存](project/eccentricity.md)
 - [鉄骨部材の検定属性の保存](project/steel-check.md)
 - [RC壁の配筋の保存](project/wall-rebar.md)

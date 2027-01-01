@@ -28,10 +28,10 @@
 
 補正により補間は 2 次へ縮退し、集中荷重による折れ線を正しく表示します。補間後も評価断面の値は変わらず、図は断面検定に用いた値を通ります。
 
-この処理は M 図だけを対象とし、解析結果（節点変位・断面力）には影響しません。詳細な表示上の適用範囲と実装参照は[応力図（M 図）の曲線補間](../../../guide/results/08_応力図の曲線補間.md)を参照してください。
+この処理は M 図だけを対象とし、解析結果（節点変位・断面力）には影響しません。詳細な表示上の適用範囲と実装参照は[応力図の描画点と断面力の読取り](../../../guide/results/08_応力図の曲線補間.md)を参照してください。
 
 <div class="impl-ref">
 
-**実装参照**：断面力の分布は `sepika_element::frame::beam::BeamElement::recover_forces` と `sepika_element::frame::member_load::fixed_internal_local`（`crates/sepika-element/src/frame/member_load.rs`）です。
+**実装参照**　断面力の分布は `sepika_element::frame::beam::BeamElement::recover_forces` と `sepika_element::frame::member_load::fixed_internal_local`（`crates/sepika-element/src/frame/member_load.rs`）です。
 
 </div>

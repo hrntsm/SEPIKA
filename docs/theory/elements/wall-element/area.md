@@ -14,6 +14,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：開口低減前の剛性と低減後の面内・面外断面積は `wall_shear_rigidity` と `wall_shear_areas_mm2`（`crates/sepika-element/src/wall/shear_section.rs`）、開口の成立判定値は `sepika_core::model::rc_wall_opening_assessment`（`crates/sepika-core/src/model/wall_seismic.rs`）です。
+**実装参照**　開口低減前の剛性と低減後の面内・面外断面積は `wall_shear_rigidity` と `wall_shear_areas_mm2`（`crates/sepika-element/src/wall/shear_section.rs`）、開口の成立判定値は `sepika_core::model::rc_wall_opening_assessment`（`crates/sepika-core/src/model/wall_seismic.rs`）です。
 
 </div>

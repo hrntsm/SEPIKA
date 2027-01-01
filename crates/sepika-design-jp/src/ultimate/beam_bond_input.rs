@@ -49,7 +49,7 @@ pub struct BeamSection {
     pub rows: Vec<(u32, f64)>,
     pub clear_midpoint: bool,
     pub central_bottom: bool,
-    /// i・j 側の打切り位置までの符号付き距離 [mm]。検定断面に未到達なら負。
+    /// i・j 側の打切り位置までの符号付き距離 \[mm\]。検定断面に未到達なら負。
     pub cutoff_mm: [Option<f64>; 2],
 }
 

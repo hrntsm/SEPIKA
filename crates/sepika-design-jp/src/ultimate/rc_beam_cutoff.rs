@@ -3,7 +3,7 @@ use sepika_core::model::Material;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
-/// 引張側二段目の左から順に指定する。実長 [mm] は検定断面を起点とする。
+/// 引張側二段目の左から順に指定する。実長 \[mm\] は検定断面を起点とする。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum RcSecondLayerBar {
     #[default]
@@ -19,7 +19,7 @@ pub enum RcSecondLayerBar {
 /// 通し筋だけの許容曲げ（絶対値）と同じ符号側の曲げ分布との交点。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RcBondIntersection {
-    /// i端内法面からの位置 [mm]。
+    /// i端内法面からの位置 \[mm\]。
     pub position_mm: f64,
     /// 通し筋だけの許容曲げの絶対値 [kN·m]。
     pub allowable_kn_m: f64,
@@ -67,7 +67,7 @@ pub struct RcBeamCutoffBond {
 pub struct RcCutoffBarCheck {
     pub number: usize,
     pub toward_j: bool,
-    /// 検定断面から鉄筋端までの距離 [mm]。検定断面に未到達なら負。
+    /// 検定断面から鉄筋端までの距離 \[mm\]。検定断面に未到達なら負。
     pub length_mm: f64,
     pub unnecessary_mm: f64,
     pub required_mm: f64,

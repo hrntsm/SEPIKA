@@ -364,7 +364,7 @@ impl StaticWallFace {
         std::array::from_fn(|i| (self.columns[i], self.column_positions[i]))
     }
 
-    /// 下側梁心から壁脚共通faceまでの鉛直距離 [mm]。
+    /// 下側梁心から壁脚共通faceまでの鉛直距離 \[mm\]。
     pub fn height_above_lower_beam_center_mm(&self) -> f64 {
         self.face_mm
     }

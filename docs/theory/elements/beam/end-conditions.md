@@ -23,15 +23,17 @@
 
 ## 露出柱脚の回転ばね
 
-新画面の区間対応の線形解析では、鉄骨柱の下端に露出柱脚のばねが適用される場合、上式の回転ばねに局所 y・z 軸まわりの各指定値（N·mm/rad）を用います。両方に正の有限値が必要です。既存の下端の曲げ条件はこの2方向で置き換えます。局所 x 軸まわりのねじり、上端の条件、基礎の支点条件は維持します。ばねが未指定の場合や「詳細のみ割当」の場合は、曲げにも元の材端条件を用います。
+区間対応の線形解析では、鉄骨柱の下端に露出柱脚のばねが適用される場合、上式の回転ばねに局所 y・z 軸まわりの各指定値（N·mm/rad）を用います。両方に正の有限値が必要です。
 
-下端は節点の高さで決め、途中節点で分割しても下端に接する区間だけにばねを適用します。部材荷重の縮約と応力の復元にも同じ条件を用います。柱の自動座屈長さを求める場合は対象方向の回転剛性を用い、両端剛接の理想条件からは決めません。壁側柱の回転解放や間柱の個別拘束との併用、区間に対応しない解析はエラーになります。
+既存の下端の曲げ条件はこの2方向で置き換えます。局所 x 軸まわりのねじり、上端の条件、基礎の支点条件は維持します。ばねが未指定の場合や「詳細のみ割当」の場合は、曲げにも元の材端条件を用います。
 
-**実装参照**　[線形解析の区間](../../../../crates/sepika-solver/src/statics/linear/segments.rs)・[解放条件と静縮約](../../../../crates/sepika-element/src/frame/beam/stiffness.rs)・[柱の座屈長さ](../../../../crates/sepika-design-jp/src/steel/buckling_length.rs)
+下端は節点の高さで決め、途中節点で分割しても下端に接する区間だけにばねを適用します。部材荷重の縮約と応力の復元にも同じ条件を用います。
+
+柱の自動座屈長さを求める場合は対象方向の回転剛性を用い、両端剛接の理想条件からは決めません。壁側柱の回転解放や間柱の個別拘束との併用、区間に対応しない解析はエラーになります。
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_element::frame::beam::BeamElement::condense_end_springs`（`crates/sepika-element/src/frame/beam/stiffness.rs`）です。
+**実装参照**　線形解析の区間 `crates/sepika-solver/src/statics/linear/segments.rs`、解放条件と静縮約 `crates/sepika-element/src/frame/beam/stiffness.rs`、柱の座屈長さ `crates/sepika-design-jp/src/steel/buckling_length.rs`、`sepika_element::frame::beam::BeamElement::condense_end_springs`（`crates/sepika-element/src/frame/beam/stiffness.rs`）です。
 
 </div>
 

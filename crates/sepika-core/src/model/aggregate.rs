@@ -278,7 +278,7 @@ pub struct Model {
     pub edge_slabs: Vec<EdgeSlab>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beam_layouts: Vec<BeamLayout>,
-    /// RC柱・大梁の主筋打切り長さの明示指定 [mm]。
+    /// RC柱・大梁の主筋打切り長さの明示指定 \[mm\]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_member_cutoffs: Vec<RcMemberCutoff>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -300,8 +300,7 @@ pub struct Model {
     /// `DamperDef::props` の値コピー（`Model::damper_attrs` へ追加）で行う。
     #[serde(default)]
     pub damper_defs: Vec<DamperDef>,
-    /// 梁（水平材）のねじり剛性の扱い（建物一律。既定は i 端ねじれ解放）。
-    /// フィールド無しは既定＝`ReleaseIEnd` で補完される。
+    /// 線材の i 端ねじりに対する建物共通の設定。未保存時は [`GirderTorsionMode::ReleaseIEnd`]。
     #[serde(default)]
     pub girder_torsion: GirderTorsionMode,
     /// 仕口パネル（柱梁接合部パネル）のモデル化（建物一律。既定はモデル化する）。

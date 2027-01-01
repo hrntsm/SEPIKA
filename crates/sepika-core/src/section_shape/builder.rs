@@ -60,7 +60,7 @@ impl SectionShape {
         ) && !self.has_unequal_box_thickness()
     }
 
-    /// 方向別入力対象の形状算定値 (Asy, Asz) [mm²]。順に局所 Qz, Qy に対応する。
+    /// 方向別入力対象の形状算定値 (Asy, Asz) \[mm²\]。順に局所 Qz, Qy に対応する。
     pub fn steel_shear_areas_mm2(&self) -> Option<(f64, f64)> {
         if !self.supports_steel_shear_area_input() {
             return None;

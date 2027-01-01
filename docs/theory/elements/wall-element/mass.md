@@ -10,7 +10,7 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_element::wall::wall_element`（`crates/sepika-element/src/wall/wall_element.rs`）が算定します。
+**実装参照**　`sepika_element::wall::wall_element`（`crates/sepika-element/src/wall/wall_element.rs`）が算定します。
 耐震壁の成立判定は `sepika_core::model::wall_is_seismic` です。
 
 </div>

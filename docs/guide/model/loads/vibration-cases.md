@@ -1,17 +1,11 @@
 # 振動荷重ケースとの違い
 
-> 工程タブ、ドック、ナビゲータに関する記述は旧画面のものです。Windows 版の操作は[画面と基本操作](../workspace/index.md)を参照してください。
+節点荷重や部材荷重には静的な荷重ケースを使います。
 
-ナビゲータには、静的な荷重ケースとは別に **振動荷重ケース** があります。
-時刻歴応答解析（立体）と質点系時刻歴を実行したときにだけ登録され、波形・加振方向・
-線形/非線形（質点系では次元も）を表します。
-節点荷重や部材荷重を載せる入れ物ではないため、本節の荷重入力の対象外です。
-ツリーの見方とクリック時の表示切替は
-[解析結果の切り替え](../../results/14_ナビゲータの解析結果ツリー.md)
-を参照してください。
+[振動荷重ケース](../../results/result-tree/cases.md)は時刻歴応答解析の波形と応答を対応付けます。加振方向、線形・非線形の区別、質点系では次元も記録します。
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_core::model::{VibrationCase, LumpedVibrationCase}`（`crates/sepika-core/src/model/vibration.rs`）が波形・加振方向・線形／非線形（質点系は次元も）を保持し。
+**実装参照**　`crates/sepika-core/src/model/vibration.rs`、`crates/sepika-app/src/app/vibration.rs`。
 
 </div>
