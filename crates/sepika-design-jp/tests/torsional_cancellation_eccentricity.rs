@@ -206,7 +206,7 @@ fn near_cancellation_retains_column_shear_unlike_proportionally_small_translatio
         }
         assert_eq!(
             column_stiffnesses_from_analysis(&model, TOP, twisted_x, response_y),
-            Err(reason.clone())
+            Err(reason)
         );
         let ecc = story_eccentricity_from_analysis(
             rigid_floor_response,

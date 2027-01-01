@@ -643,10 +643,7 @@ mod tests {
                     Err(reason.clone())
                 );
             }
-            assert_eq!(
-                center_of_gravity_from_axial(&model, story, &x),
-                Err(reason.clone())
-            );
+            assert_eq!(center_of_gravity_from_axial(&model, story, &x), Err(reason));
             let drifts =
                 crate::secondary::stiffness_ratio::column_drifts(&model, &x.disp, 0, story)
                     .unwrap();
@@ -1401,7 +1398,7 @@ mod tests {
             None
         )
         .is_err());
-        invalid = x.clone();
+        invalid = x;
         invalid.column_end_horizontal_forces[0].1.as_mut().unwrap()[1][0] = f64::INFINITY;
         assert!(story_eccentricity_from_analysis(
             rigid_floor_response,
@@ -1618,7 +1615,7 @@ mod misc620_tests {
             None
         )
         .is_ok());
-        let mut missing = x.clone();
+        let mut missing = x;
         missing.column_end_horizontal_forces.pop();
         assert!(story_eccentricity_from_analysis(
             rigid_floor_response,

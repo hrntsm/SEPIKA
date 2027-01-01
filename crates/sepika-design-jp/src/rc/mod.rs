@@ -404,13 +404,7 @@ impl RcDesign {
             return Err("RC 検定: 柱用断面を梁部材に割り当てています（用途不一致）".into());
         }
 
-        let rebar_issue = match shape {
-            SectionShape::RcBeamRect { b, d, rebar } => rebar.validate(*b, *d).err(),
-            SectionShape::RcColumnRect { b, d, rebar } => rebar.validate(*b, *d).err(),
-            SectionShape::RcColumnCircle { d, rebar } => rebar.validate(*d).err(),
-            _ => None,
-        };
-        if let Some(e) = rebar_issue {
+        if let Err(e) = shape.validate_rebar() {
             return Err(format!("RC 検定: 配筋が不整合です（{e}）"));
         }
         Ok((shape, fc_raw))

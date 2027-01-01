@@ -77,58 +77,32 @@ fn real_rebar_capacity_input(
     dir: ShearDir,
     clear_span: f64,
 ) -> Option<RcCapacityInput> {
+    use sepika_core::rc_rebar_geom::{shear_reinforcement_ratio, RectEdge};
+
     let (b, d, steel_candidates, pw) = match shape {
         SectionShape::RcBeamRect { b, d, rebar } => {
             if dir != ShearDir::Y {
                 return None;
             }
-            let bottom = rebar.bending_steel(*d, false).tension;
-            let top = rebar.bending_steel(*d, true).tension;
-            (
-                *b,
-                *d,
-                vec![
-                    (bottom.area_mm2, bottom.effective_depth_mm),
-                    (top.area_mm2, top.effective_depth_mm),
-                ],
-                rebar.pw(*b),
-            )
+            let [top, bottom] = rebar.top_and_bottom_steel(*d);
+            let steel = [bottom, top].map(|s| Some((s.area_mm2, s.effective_depth_mm)));
+            (*b, *d, steel, rebar.pw(*b))
         }
         SectionShape::RcColumnRect { b, d, rebar } => {
-            let edge = rebar.edge_steel(
-                if dir == ShearDir::Y {
-                    sepika_core::rc_rebar_geom::RectEdge::Top
-                } else {
-                    sepika_core::rc_rebar_geom::RectEdge::Left
-                },
-                *b,
-                *d,
-            );
-            let (width, depth, pw) = if dir == ShearDir::Y {
-                (
-                    *b,
-                    *d,
-                    if rebar.hoop.pitch > 0.0 {
-                        rebar.aw_x_mm2() / (*b * rebar.hoop.pitch)
-                    } else {
-                        0.0
-                    },
-                )
+            let (width_mm, depth_mm, edge, aw_mm2) = match dir {
+                ShearDir::Y => (*b, *d, RectEdge::Top, rebar.aw_x_mm2()),
+                ShearDir::Z => (*d, *b, RectEdge::Left, rebar.aw_y_mm2()),
+            };
+            let steel = rebar.edge_steel(edge, *b, *d);
+            let pw = if rebar.hoop.pitch > 0.0 {
+                shear_reinforcement_ratio(aw_mm2, width_mm, rebar.hoop.pitch)
             } else {
-                (
-                    *d,
-                    *b,
-                    if rebar.hoop.pitch > 0.0 {
-                        rebar.aw_y_mm2() / (*d * rebar.hoop.pitch)
-                    } else {
-                        0.0
-                    },
-                )
+                0.0
             };
             (
-                width,
-                depth,
-                vec![(edge.area_mm2, edge.effective_depth_mm)],
+                width_mm,
+                depth_mm,
+                [Some((steel.area_mm2, steel.effective_depth_mm)), None],
                 pw,
             )
         }
@@ -137,10 +111,13 @@ fn real_rebar_capacity_input(
             (
                 side,
                 side,
-                vec![(
-                    rebar.equivalent_tension_area_mm2(),
-                    rebar.equivalent_effective_depth_mm(*d),
-                )],
+                [
+                    Some((
+                        rebar.equivalent_tension_area_mm2(),
+                        rebar.equivalent_effective_depth_mm(*d),
+                    )),
+                    None,
+                ],
                 rebar.pw(side),
             )
         }
@@ -170,6 +147,7 @@ fn real_rebar_capacity_input(
     };
     steel_candidates
         .into_iter()
+        .flatten()
         .filter(|(at, d_eff)| *at > 0.0 && *d_eff > 0.0)
         .map(input_for)
         .min_by(|a, b| {

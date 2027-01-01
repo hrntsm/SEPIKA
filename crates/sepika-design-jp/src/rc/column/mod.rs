@@ -1,9 +1,8 @@
 //! 鉄筋コンクリート造柱の断面検定（RC 規準14条: 軸力・軸力+曲げ・せん断）。
 
 use super::{
-    axis_props_from_shape, legacy_column_design_shear, rc_allow, rebar_info_from_shape,
-    rebar_sigma_y_of, shear_alpha, shear_rebar_grade, AxisProps, ColumnGravityMode,
-    ColumnMechanism,
+    axis_props_from_shape, legacy_column_design_shear, rc_allow, rebar_sigma_y_of, shear_alpha,
+    shear_rebar_grade, AxisProps, ColumnGravityMode, ColumnMechanism, ColumnProps,
 };
 use crate::member_design_check::combine_incomplete_reasons;
 use crate::ultimate::rc_props::RcDirection;
@@ -354,15 +353,14 @@ fn axial_bending(
     mat: &Material,
     mode: ColumnGravityMode,
     allow: &super::RcAllow,
-    gross_area_mm2: f64,
-    info: &super::RcRebarInfo,
+    column: &ColumnProps,
     main_rebar_valid: bool,
 ) -> (Vec<CheckComponent>, Option<String>, String) {
     let ft = main_rebar_valid
         .then(|| {
             crate::material_strength::main_rebar_allowable_tension(
                 ctx.rebar_material.as_ref(),
-                info.main_dia.designation_or_diameter_mm(),
+                column.strong.main_dia.designation_or_diameter_mm(),
                 ctx.term == LoadTerm::Long,
             )
         })
@@ -370,9 +368,9 @@ fn axial_bending(
     let Some(ft) = ft else {
         return (Vec::new(), None, String::new());
     };
-    let nt = info.main_area * ft;
+    let nt = column.strong.ag * ft;
     let na = allow.n_ratio.map(|n| {
-        let ae = gross_area_mm2 + (n - 1.0) * info.main_area;
+        let ae = column.gross_area_mm2 + (n - 1.0) * column.strong.ag;
         allow.fc.min(ft / n) * ae
     });
     let compression_n = forces.n.map(|n| -n);
@@ -799,288 +797,167 @@ pub(super) fn column_check(
         Some(qa_n) => format!("{qa_n:.1} N"),
         None => "未算定".into(),
     };
-    let mut finish_section = |basis,
-                              mut detail: String,
-                              mut components: Vec<CheckComponent>,
-                              boundary_shear_only: bool,
-                              incomplete: &mut Option<String>| {
-        if ordinary && super::bond::column_bond_scope(shape, mat).is_ok() {
-            for axis in 0..2 {
-                match super::bond::column_flexural(
-                    forces,
-                    ctx,
-                    shape,
-                    fc_raw,
-                    main_rebar_valid,
-                    axis,
-                ) {
-                    Ok(component) => components.push(component),
-                    Err(reason) => {
-                        *incomplete = combine_incomplete_reasons(incomplete.take(), Some(&reason))
-                    }
-                }
-            }
-        }
+    let column = ColumnProps::from_shape(shape).expect("柱の断面諸元と配筋は確認済み");
+    let props_z = AxisProps::from(column.strong);
+    let props_y = AxisProps::from(column.weak);
+    let (mut components, bending_issue, reference_detail) = axial_bending(
+        forces,
+        shape,
+        ctx,
+        mat,
+        column_gravity,
+        &allow,
+        &column,
+        main_rebar_valid,
+    );
 
-        if (!boundary_shear_only || force_issue) && checks_provisions_here {
-            let prov = crate::rc::column_member_provisions(shape, mat, ctx)
-                .expect("柱の断面諸元と配筋は確認済み");
-            components.extend(prov.provision_component());
-            detail.push_str(&prov.warning_suffix());
-            warnings.extend(prov.warnings);
-        }
-        CheckOutcome::Checked(CheckResult {
-            basis,
-            detail,
-            components,
-        })
-    };
-
-    if let SectionShape::RcColumnCircle { d, .. } = shape {
-        let d_full = *d;
-        let props = axis_props_from_shape(shape, RcDirection::Strong, true)
-            .expect("円形柱の断面諸元を算定できる形状のみ来る");
-        let info =
-            rebar_info_from_shape(shape, true).expect("円形柱の鉄筋情報を算定できる形状のみ来る");
-        let gross_area = std::f64::consts::PI * d_full * d_full / 4.0;
-        let as_total = info.main_area;
-        let (mut components, bending_issue, reference_detail) = axial_bending(
-            forces,
-            shape,
-            ctx,
-            mat,
-            column_gravity,
-            &allow,
-            gross_area,
-            &info,
-            main_rebar_valid,
-        );
-
-        let boundary_shear_only = ordinary && bending_issue.is_some();
-        let confirmed_shear_only = boundary_shear_only || ordinary && (force_issue || span_issue);
-        let mut methods = [ctx
-            .seismic_qd
-            .as_ref()
-            .filter(|_| !short_damage_control)
-            .map(|qd| qd.method); 2];
-        let (q_design_y, q_design_z) = if !shear_reference_valid(confirmed_shear_only, incomplete) {
-            (None, None)
-        } else if short_damage_control {
-            (forces.qy.map(f64::abs), forces.qz.map(f64::abs))
-        } else if !has_rebar {
-            (
-                demand_without_main_rebar(forces.qy, 1),
-                demand_without_main_rebar(forces.qz, 2),
-            )
-        } else if ctx.seismic_qd.is_some() {
+    let boundary_shear_only = ordinary && bending_issue.is_some();
+    let confirmed_shear_only = boundary_shear_only || ordinary && (force_issue || span_issue);
+    let mut methods = [ctx
+        .seismic_qd
+        .as_ref()
+        .filter(|_| !short_damage_control)
+        .map(|qd| qd.method); 2];
+    let (q_design_y, q_design_z) = if !shear_reference_valid(confirmed_shear_only, incomplete) {
+        (None, None)
+    } else if short_damage_control {
+        (forces.qy.map(f64::abs), forces.qz.map(f64::abs))
+    } else if !has_rebar {
+        (
+            demand_without_main_rebar(forces.qy, 1),
+            demand_without_main_rebar(forces.qz, 2),
+        )
+    } else if ctx.seismic_qd.is_some() {
+        let sigma_y = rebar_sigma_y_of(ctx.rebar_material.as_ref());
+        let mu_of = |b_dir: f64, d_dir: f64, props: &AxisProps, n_design| {
             let mu_inp = sepika_section::rc_capacity::RcCapacityInput {
-                b: gross_area / d_full,
-                d: d_full,
+                b: b_dir,
+                d: d_dir,
                 at: props.at,
                 d_eff: props.d,
-                sigma_y: rebar_sigma_y_of(ctx.rebar_material.as_ref()),
+                sigma_y,
                 fc: fc_raw,
                 pw: props.pw,
                 sigma_wy: 0.0,
                 clear_span: 0.0,
                 sigma_0: 0.0,
             };
-            let sum_mu_fallback = n_design.map(|n_design| {
-                2.0 * sepika_section::rc_capacity::rc_column_mu_simple(&mu_inp, as_total, n_design)
-            });
-            seismic_column_design_shear(
-                ctx,
-                forces,
-                &mut methods,
-                sum_mu_fallback,
-                sum_mu_fallback,
-                shear_rebar_valid,
-                strict_gravity,
-                confirmed_shear_only,
-                qd2_alternative_holds,
-                incomplete,
-            )
-        } else {
-            response_shear_without_qd(ctx, forces)
+            sepika_section::rc_capacity::rc_column_mu_simple(&mu_inp, column.strong.ag, n_design)
         };
+        let (fallback_z, fallback_y) = if column.is_circle {
+            // 円形柱の略算は等価正方形の一辺でなく、元の直径をせいに取る。
+            let d_mm = column.min_width_mm;
+            let sum =
+                n_design.map(|n| 2.0 * mu_of(column.gross_area_mm2 / d_mm, d_mm, &props_z, n));
+            (sum, sum)
+        } else {
+            (
+                n_design.map(|n| 2.0 * mu_of(props_z.b, props_z.d_full, &props_z, n)),
+                n_design.map(|n| 2.0 * mu_of(props_y.b, props_y.d_full, &props_y, n)),
+            )
+        };
+        seismic_column_design_shear(
+            ctx,
+            forces,
+            &mut methods,
+            fallback_z,
+            fallback_y,
+            shear_rebar_valid,
+            strict_gravity,
+            confirmed_shear_only,
+            qd2_alternative_holds,
+            incomplete,
+        )
+    } else {
+        response_shear_without_qd(ctx, forces)
+    };
 
-        let (qay, alpha_y, bound_y) = shear_capacity(&props, 0, q_design_y, incomplete);
-        let (qaz, alpha_z, bound_z) = shear_capacity(&props, 1, q_design_z, incomplete);
-
-        *incomplete = combine_incomplete_reasons(incomplete.take(), bending_issue.as_deref());
-        let basis =
-            "RC 規準14条（円形柱、軸力＋二軸曲げ）・15条（せん断、等価矩形近似）".to_string();
-        let mut detail = format!("at={:.1} mm², d={:.1} mm", props.at, props.d);
+    let (qay, alpha_y, bound_y) = shear_capacity(&props_z, 0, q_design_y, incomplete);
+    let (qaz, alpha_z, bound_z) = shear_capacity(&props_y, 1, q_design_z, incomplete);
+    let mut select_shear = |axis, props: &AxisProps, bare_n, bound: bool| {
+        if column.is_circle {
+            return (bare_n, bound, String::new());
+        }
+        let (qa_n, wall) =
+            super::attached::select_shear(ctx, axis, props, &allow, mat, bare_n, incomplete);
+        let bound = bound && !(ctx.rc_attached_shear && ctx.rc_attached.in_plane(axis));
+        (qa_n, bound, wall)
+    };
+    let (qay, bound_y, wall_y) = select_shear(0, &props_z, qay, bound_y);
+    let (qaz, bound_z, wall_z) = select_shear(1, &props_y, qaz, bound_z);
+    *incomplete = combine_incomplete_reasons(incomplete.take(), bending_issue.as_deref());
+    let (basis, mut detail) = if column.is_circle {
+        let basis = "RC 規準14条（円形柱、軸力＋二軸曲げ）・15条（せん断、等価矩形近似）";
+        let mut detail = format!("at={:.1} mm², d={:.1} mm", props_z.at, props_z.d);
         if !reference_detail.is_empty() {
             detail.push('。');
             detail.push_str(&reference_detail);
         }
-
-        if let Some((ratio, lower_bound, [qay, qaz])) = shear_ratio(
-            [q_design_y, q_design_z],
-            [qay, qaz],
-            [bound_y, bound_z],
-            confirmed_shear_only,
-            incomplete,
-        ) {
-            components.push(CheckComponent {
-                section: crate::SectionCheck::rc_shear(
-                    forces,
-                    ctx.seismic_qd.as_ref().filter(|_| !short_damage_control),
-                    [q_design_y, q_design_z].map(|q| q.filter(|v| v.is_finite())),
-                    [qay, qaz],
-                    methods,
-                ),
-                kind: CheckKind::Shear,
-                ratio,
-                detail: format!(
-                    "QAy={}, QAz={}, αy={}, αz={}, pw={:.5}{}{}{}",
-                    capacity(qay),
-                    capacity(qaz),
-                    alpha_y,
-                    alpha_z,
-                    props.pw,
-                    super::design_shear::qd2_note(ctx.seismic_qd.as_ref(), methods),
-                    shear_ratio_note(lower_bound),
-                    girder_yield_note(ctx, [q_design_y, q_design_z]),
-                ),
-            });
-        }
-
-        return finish_section(basis, detail, components, boundary_shear_only, incomplete);
-    }
-
-    if let SectionShape::RcColumnRect { b, d, .. } = shape {
-        let props_z = axis_props_from_shape(shape, RcDirection::Strong, true)
-            .expect("矩形柱の強軸断面諸元を算定できる形状のみ来る");
-        let props_y = axis_props_from_shape(shape, RcDirection::Weak, true)
-            .expect("矩形柱の弱軸断面諸元を算定できる形状のみ来る");
-        let info =
-            rebar_info_from_shape(shape, true).expect("矩形柱の鉄筋情報を算定できる形状のみ来る");
-        let gross_area = b * d;
-        let as_total = info.main_area;
-        let (mut components, bending_issue, reference_detail) = axial_bending(
-            forces,
-            shape,
-            ctx,
-            mat,
-            column_gravity,
-            &allow,
-            gross_area,
-            &info,
-            main_rebar_valid,
-        );
-
-        let boundary_shear_only = ordinary && bending_issue.is_some();
-        let confirmed_shear_only = boundary_shear_only || ordinary && (force_issue || span_issue);
-        let mut methods = [ctx
-            .seismic_qd
-            .as_ref()
-            .filter(|_| !short_damage_control)
-            .map(|qd| qd.method); 2];
-        let (q_design_y, q_design_z) = if !shear_reference_valid(confirmed_shear_only, incomplete) {
-            (None, None)
-        } else if short_damage_control {
-            (forces.qy.map(f64::abs), forces.qz.map(f64::abs))
-        } else if !has_rebar {
-            (
-                demand_without_main_rebar(forces.qy, 1),
-                demand_without_main_rebar(forces.qz, 2),
-            )
-        } else if ctx.seismic_qd.is_some() {
-            let sigma_y = rebar_sigma_y_of(ctx.rebar_material.as_ref());
-            let mu_of = |b_dir: f64, d_dir: f64, props: &AxisProps, n_design| {
-                let mu_inp = sepika_section::rc_capacity::RcCapacityInput {
-                    b: b_dir,
-                    d: d_dir,
-                    at: props.at,
-                    d_eff: props.d,
-                    sigma_y,
-                    fc: fc_raw,
-                    pw: props.pw,
-                    sigma_wy: 0.0,
-                    clear_span: 0.0,
-                    sigma_0: 0.0,
-                };
-                sepika_section::rc_capacity::rc_column_mu_simple(&mu_inp, as_total, n_design)
-            };
-            let fallback_z = n_design.map(|n| 2.0 * mu_of(*b, *d, &props_z, n));
-            let fallback_y = n_design.map(|n| 2.0 * mu_of(*d, *b, &props_y, n));
-            seismic_column_design_shear(
-                ctx,
-                forces,
-                &mut methods,
-                fallback_z,
-                fallback_y,
-                shear_rebar_valid,
-                strict_gravity,
-                confirmed_shear_only,
-                qd2_alternative_holds,
-                incomplete,
-            )
-        } else {
-            response_shear_without_qd(ctx, forces)
-        };
-
-        let (qay, alpha_y, bound_y) = shear_capacity(&props_z, 0, q_design_y, incomplete);
-        let (qaz, alpha_z, bound_z) = shear_capacity(&props_y, 1, q_design_z, incomplete);
-        let (qay, wall_y) =
-            super::attached::select_shear(ctx, 0, &props_z, &allow, mat, qay, incomplete);
-        let (qaz, wall_z) =
-            super::attached::select_shear(ctx, 1, &props_y, &allow, mat, qaz, incomplete);
-        let bound_y = bound_y && !(ctx.rc_attached_shear && ctx.rc_attached.in_plane(0));
-        let bound_z = bound_z && !(ctx.rc_attached_shear && ctx.rc_attached.in_plane(1));
-
-        *incomplete = combine_incomplete_reasons(incomplete.take(), bending_issue.as_deref());
+        (basis, detail)
+    } else {
         let basis = if ctx.rc_attached.active() {
             "RC規準19条・14条・15条（袖壁付き柱）"
         } else {
             "RC 規準14条（柱、軸力+二軸曲げ+せん断）"
+        };
+        (basis, reference_detail)
+    };
+    if let Some((ratio, lower_bound, [qay, qaz])) = shear_ratio(
+        [q_design_y, q_design_z],
+        [qay, qaz],
+        [bound_y, bound_z],
+        confirmed_shear_only,
+        incomplete,
+    ) {
+        let pw = if column.is_circle {
+            format!("pw={:.5}", props_z.pw)
+        } else {
+            format!("pw_z={:.5}, pw_y={:.5}", props_z.pw, props_y.pw)
+        };
+        components.push(CheckComponent {
+            section: crate::SectionCheck::rc_shear(
+                forces,
+                ctx.seismic_qd.as_ref().filter(|_| !short_damage_control),
+                [q_design_y, q_design_z].map(|q| q.filter(|v| v.is_finite())),
+                [qay, qaz],
+                methods,
+            ),
+            kind: CheckKind::Shear,
+            ratio,
+            detail: format!(
+                "QAy={}, QAz={}, αy={}, αz={}, {pw}{}{}{}{wall_y}{wall_z}",
+                capacity(qay),
+                capacity(qaz),
+                alpha_y,
+                alpha_z,
+                super::design_shear::qd2_note(ctx.seismic_qd.as_ref(), methods),
+                shear_ratio_note(lower_bound),
+                girder_yield_note(ctx, [q_design_y, q_design_z]),
+            ),
+        });
+    }
+    if ordinary && super::bond::column_bond_scope(shape, mat).is_ok() {
+        for axis in 0..2 {
+            match super::bond::column_flexural(forces, ctx, shape, fc_raw, main_rebar_valid, axis) {
+                Ok(component) => components.push(component),
+                Err(reason) => {
+                    *incomplete = combine_incomplete_reasons(incomplete.take(), Some(&reason))
+                }
+            }
         }
-        .to_string();
-
-        if let Some((ratio, lower_bound, [qay, qaz])) = shear_ratio(
-            [q_design_y, q_design_z],
-            [qay, qaz],
-            [bound_y, bound_z],
-            confirmed_shear_only,
-            incomplete,
-        ) {
-            components.push(CheckComponent {
-                section: crate::SectionCheck::rc_shear(
-                    forces,
-                    ctx.seismic_qd.as_ref().filter(|_| !short_damage_control),
-                    [q_design_y, q_design_z].map(|q| q.filter(|v| v.is_finite())),
-                    [qay, qaz],
-                    methods,
-                ),
-                kind: CheckKind::Shear,
-                ratio,
-                detail: format!(
-                    "QAy={}, QAz={}, αy={}, αz={}, pw_z={:.5}, pw_y={:.5}{}{}{}{wall_y}{wall_z}",
-                    capacity(qay),
-                    capacity(qaz),
-                    alpha_y,
-                    alpha_z,
-                    props_z.pw,
-                    props_y.pw,
-                    super::design_shear::qd2_note(ctx.seismic_qd.as_ref(), methods),
-                    shear_ratio_note(lower_bound),
-                    girder_yield_note(ctx, [q_design_y, q_design_z]),
-                ),
-            });
-        }
-
-        return finish_section(
-            basis,
-            reference_detail,
-            components,
-            boundary_shear_only,
-            incomplete,
-        );
     }
 
-    unreachable!()
+    if (!boundary_shear_only || force_issue) && checks_provisions_here {
+        let prov = column.member_provisions(mat, ctx);
+        components.extend(prov.provision_component());
+        detail.push_str(&prov.warning_suffix());
+        warnings.extend(prov.warnings);
+    }
+    CheckOutcome::Checked(CheckResult {
+        basis: basis.to_string(),
+        detail,
+        components,
+    })
 }
 
 #[cfg(test)]
@@ -1144,15 +1021,8 @@ mod tests {
         let mat = make_material(24.0, "SD345");
         let ctx = ctx_column(LoadTerm::Long);
 
-        let forces_z_only = MemberForcesAt {
-            pos: 0.0,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(1.0),
-        };
+        let forces_z_only =
+            MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0]).unwrap();
         let design = crate::rc::RcDesign;
         let r0 = design
             .check(&forces_z_only, &sec, &mat, &ctx)
@@ -1160,15 +1030,7 @@ mod tests {
         let ma_z_approx = 1.0 / r0.ratio().max(1e-30);
 
         let mz_test = ma_z_approx * 0.3;
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(mz_test),
-        };
+        let forces = MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, mz_test]).unwrap();
         let r = design.check(&forces, &sec, &mat, &ctx).unwrap_checked();
         assert!(
             (r.ratio() - 0.3).abs() < 0.05,
@@ -1185,15 +1047,9 @@ mod tests {
         let sec = make_section(shape);
         let mat = make_material(24.0, "SD345");
         let ctx = ctx_column(LoadTerm::Long);
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(-200_000.0),
-            qy: Some(50_000.0),
-            qz: Some(30_000.0),
-            mx: Some(0.0),
-            my: Some(10.0e6),
-            mz: Some(20.0e6),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.0, [-200_000.0, 50_000.0, 30_000.0, 0.0, 10.0e6, 20.0e6])
+                .unwrap();
         let design = crate::rc::RcDesign;
         let result = design.check(&forces, &sec, &mat, &ctx).unwrap_checked();
         assert_eq!(result.components.len(), 2);
@@ -1213,15 +1069,9 @@ mod tests {
         let shape = rc_rect_shape(400.0, 400.0, 8, 22.0, 2, 40.0, 10.0, 100.0, 2);
         let sec = make_section(shape);
         let mat = make_material(24.0, "SD345");
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(-500_000.0),
-            qy: Some(150_000.0),
-            qz: Some(80_000.0),
-            mx: Some(0.0),
-            my: Some(40.0e6),
-            mz: Some(60.0e6),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.0, [-500_000.0, 150_000.0, 80_000.0, 0.0, 40.0e6, 60.0e6])
+                .unwrap();
         let mut ctx_outer_none = ctx_column(LoadTerm::Short);
         ctx_outer_none.rc_damage_control = false;
         ctx_outer_none.seismic_qd = Some(SeismicQd {

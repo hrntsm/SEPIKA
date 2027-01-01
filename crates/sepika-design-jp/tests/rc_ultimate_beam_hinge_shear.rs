@@ -315,7 +315,7 @@ fn model_disqualifications_override_designer_confirmation() {
         model.nodes[1].restraint = restraint;
         assert_rejected(&model, "j端の実柱面: 接続柱がありません");
     }
-    model = original.clone();
+    model = original;
     model.nodes[1].coord[0] = 500.0;
     model.nodes[3].coord[0] = 500.0;
     assert_rejected(&model, "接続柱の側面間に梁区間がありません");

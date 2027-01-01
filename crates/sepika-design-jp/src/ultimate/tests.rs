@@ -1,15 +1,12 @@
 use super::*;
+use crate::frame_members::{beam, node};
 use sepika_core::dof::Dof6Mask;
-use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
-use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Material, MaterialCategory,
-    Node, RigidZone, Section,
-};
+use sepika_core::ids::{ElemId, MaterialId, SectionId};
+use sepika_core::model::{ElementData, Material, MaterialCategory, RigidZone, Section};
 use sepika_core::section_shape::{
-    BeamStirrup, CircleColumnHoop, RcBeamRebar, RcCircleColumnRebar, RcRectColumnRebar, RebarSize,
-    RectColumnHoop, SectionShape, StandardRebar,
+    BeamStirrup, RcBeamRebar, RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape,
+    StandardRebar,
 };
-use smallvec::SmallVec;
 
 /// テスト用の梁矩形 RC 断面（上下各 `main_count` 本、帯筋 D10@pitch）。
 fn rc_beam_rect_section(
@@ -127,39 +124,15 @@ fn concrete_material() -> Material {
     }
 }
 
-fn node(id: u32, c: [f64; 3]) -> Node {
-    Node {
-        id: NodeId(id),
-        coord: c,
-        restraint: Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    }
-}
-
 fn frame_element(id: u32, sec: u32, n0: u32, n1: u32) -> ElementData {
-    let mut nodes: SmallVec<[NodeId; 8]> = SmallVec::new();
-    nodes.push(NodeId(n0));
-    nodes.push(NodeId(n1));
     ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes,
         section: Some(SectionId(sec)),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone {
             face_i: Some(0.0),
             face_j: Some(0.0),
             ..Default::default()
         },
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
+        ..beam(id, n0, n1)
     }
 }
 
@@ -465,60 +438,12 @@ fn single_shape_model(shape: SectionShape, b: f64, d: f64, horizontal: bool) -> 
     }
 }
 
-/// 上 4+2 本・下 3+2 本の非対称 RC 梁断面。
 fn beam_rect_shape() -> SectionShape {
-    SectionShape::RcBeamRect {
-        b: 400.0,
-        d: 600.0,
-        rebar: RcBeamRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            top: vec![4, 2],
-            bottom: vec![3, 2],
-            cover: 40.0,
-            stirrup: BeamStirrup {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs: 2,
-            },
-        },
-    }
+    crate::rc_bar_model::beam_shape(vec![4, 2], vec![3, 2])
 }
 
-/// x=[3], y=[3] の RC 矩形柱断面。
 fn column_rect_shape() -> SectionShape {
-    SectionShape::RcColumnRect {
-        b: 600.0,
-        d: 700.0,
-        rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![3],
-            y: vec![3],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 3,
-            },
-        },
-    }
-}
-
-/// count=8 の RC 円形柱断面。
-fn column_circle_shape() -> SectionShape {
-    SectionShape::RcColumnCircle {
-        d: 600.0,
-        rebar: RcCircleColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            count: 8,
-            cover: 40.0,
-            hoop: CircleColumnHoop {
-                kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-            },
-        },
-    }
+    crate::rc_bar_model::column_rect_shape(vec![3], vec![3])
 }
 
 #[test]
@@ -593,7 +518,12 @@ fn test_ultimate_check_new_rc_shapes_supported() {
     assert!(checks[0].mu > 0.0 && checks[0].qsu.is_nan() && checks[0].qmu > 0.0);
     assert!(checks[0].axial.is_some());
 
-    let circle = single_shape_model(column_circle_shape(), 600.0, 600.0, false);
+    let circle = single_shape_model(
+        crate::rc_bar_model::column_circle_shape(8, 100.0),
+        600.0,
+        600.0,
+        false,
+    );
     let checks = collect_rc_ultimate_checks(
         &circle,
         &[(
@@ -615,22 +545,7 @@ fn test_ultimate_check_new_rc_shapes_supported() {
 #[test]
 fn test_ultimate_inconsistent_rebar_errors() {
     let opts = UltimateShearOptions::default();
-    let shape = SectionShape::RcColumnRect {
-        b: 600.0,
-        d: 700.0,
-        rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![4, 2],
-            y: vec![3],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 3,
-            },
-        },
-    };
+    let shape = crate::rc_bar_model::column_rect_shape(vec![4, 2], vec![3]);
     let model = single_shape_model(shape, 600.0, 700.0, false);
     let err = collect_rc_ultimate_checks(
         &model,
@@ -675,7 +590,12 @@ fn test_ultimate_new_columns_mu_matches_handcalc() {
         checks[0].mu
     );
 
-    let circle = single_shape_model(column_circle_shape(), 600.0, 600.0, false);
+    let circle = single_shape_model(
+        crate::rc_bar_model::column_circle_shape(8, 100.0),
+        600.0,
+        600.0,
+        false,
+    );
     let checks = collect_rc_ultimate_checks(
         &circle,
         &[(

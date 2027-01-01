@@ -197,46 +197,33 @@ pub(super) fn flexural_alpha_y_checked(
         return Ok(DEFAULT_ALPHA_Y);
     }
     let sec = data.section.and_then(|sid| model.sections.get(sid.index()));
-    let Some(shape) = sec.and_then(|s| s.shape.as_ref()) else {
+    let Some(SectionShape::RcBeamRect { b, d, rebar }) = sec.and_then(|s| s.shape.as_ref()) else {
         return Ok(DEFAULT_ALPHA_Y);
     };
-    let (b, d, at, d_eff) = match shape {
-        SectionShape::RcBeamRect { b, d, rebar } => {
-            let bottom = rebar.bending_steel(*d, false).tension;
-            let top = rebar.bending_steel(*d, true).tension;
-            for steel in [bottom, top] {
-                sepika_section::rc_capacity::rc_rebar_ratios(
-                    *b,
-                    *d,
-                    steel.effective_depth_mm,
-                    steel.area_mm2,
-                    sepika_section::rc_capacity::RcAlphaSection::Rectangular,
-                )?;
-            }
-            let steel = if bottom.area_mm2 <= top.area_mm2 {
-                bottom
-            } else {
-                top
-            };
-            (*b, *d, steel.area_mm2, steel.effective_depth_mm)
-        }
-        _ => return Ok(DEFAULT_ALPHA_Y),
+    let [top, bottom] = rebar.top_and_bottom_steel(*d);
+    let ratios = |steel: sepika_core::rc_rebar_geom::SteelSide| {
+        sepika_section::rc_capacity::rc_rebar_ratios(
+            *b,
+            *d,
+            steel.effective_depth_mm,
+            steel.area_mm2,
+            sepika_section::rc_capacity::RcAlphaSection::Rectangular,
+        )
     };
-    let pt_alpha_ratio = sepika_section::rc_capacity::rc_rebar_ratios(
-        b,
-        d,
-        d_eff,
-        at,
-        sepika_section::rc_capacity::RcAlphaSection::Rectangular,
-    )?
-    .pt_alpha_ratio;
+    let bottom_ratios = ratios(bottom)?;
+    let top_ratios = ratios(top)?;
+    let (d_eff, pt_alpha_ratio) = if bottom.area_mm2 <= top.area_mm2 {
+        (bottom.effective_depth_mm, bottom_ratios.pt_alpha_ratio)
+    } else {
+        (top.effective_depth_mm, top_ratios.pt_alpha_ratio)
+    };
     let n = rc_beam_young_ratio(data, model)?;
-    let l = model.member_length(data)
-        - model.analysis_rigid_zone(data).rigid_length_i()
-        - model.analysis_rigid_zone(data).rigid_length_j();
+    let length_mm = model
+        .analysis_rigid_zone(data)
+        .raw_flexible_length_mm(model.member_length(data));
     sepika_section::rc_capacity::rc_alpha_y_sugano_checked(
         pt_alpha_ratio,
-        l / (2.0 * d),
+        length_mm / (2.0 * d),
         d_eff / d,
         n,
     )
@@ -335,13 +322,13 @@ fn checked_length_mm(data: &ElementData, model: &Model) -> Result<f64, String> {
     {
         return Err("剛域長・パネルオフセットは非負の有限値が必要です".into());
     }
-    let l = model.member_length(data)
-        - model.analysis_rigid_zone(data).rigid_length_i()
-        - model.analysis_rigid_zone(data).rigid_length_j();
-    if !l.is_finite() || l <= 0.0 {
+    let length_mm = model
+        .analysis_rigid_zone(data)
+        .raw_flexible_length_mm(model.member_length(data));
+    if !length_mm.is_finite() || length_mm <= 0.0 {
         return Err("剛域控除後の柔部材長Lは正の有限値が必要です。全長へ代用しません".into());
     }
-    Ok(l)
+    Ok(length_mm)
 }
 
 fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Result<f64, String> {
@@ -852,7 +839,8 @@ pub fn rc_beam_reference_ratios(data: &ElementData, model: &Model) -> Vec<BeamRe
         } else {
             None
         };
-        for top in [false, true] {
+        let [upper, lower] = rebar.top_and_bottom_steel(*d);
+        for (top, steel) in [(false, lower), (true, upper)] {
             if top && !directional {
                 continue;
             }
@@ -863,7 +851,6 @@ pub fn rc_beam_reference_ratios(data: &ElementData, model: &Model) -> Vec<BeamRe
                 (_, _, true) => "j端上端引張",
                 (_, _, false) => "j端下端引張",
             };
-            let steel = rebar.bending_steel(*d, top).tension;
             let section = flange.map_or(RcAlphaSection::Rectangular, |(width, area)| {
                 directional::alpha_section(true, width, top, area)
             });

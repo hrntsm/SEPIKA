@@ -413,6 +413,8 @@ fn beam_rank_sides(
     shear_n: f64,
     clear_span: f64,
 ) -> Result<[BeamRankSide; 2], String> {
+    use sepika_section::rc_capacity::{rc_mu_simple, rc_qsu_simple, RcCapacityInput};
+
     let error = |message: &str| format!("部材 {:?}・断面 {:?}: {}", elem_id, section_id, message);
     rebar
         .validate(b, d)
@@ -433,53 +435,32 @@ fn beam_rank_sides(
         return Err(error("配筋が未設定です"));
     }
     let pw = rebar.pw(b);
-    let rank = |top| {
-        rank_new_rc_beam_side(
-            b, d, rebar, top, sigma_y, fc, pw, sigma_wy, clear_span, axial_n, shear_n,
-        )
-    };
-    Ok([rank(true), rank(false)])
+    let sigma_0 = axial_n / (b * d);
+    let tau_over_fc = (shear_n / (b * d)) / fc;
+    Ok(rebar.top_and_bottom_steel(d).map(|steel| {
+        let input = RcCapacityInput {
+            b,
+            d,
+            at: steel.area_mm2,
+            d_eff: steel.effective_depth_mm,
+            sigma_y,
+            fc,
+            pw,
+            sigma_wy,
+            clear_span,
+            sigma_0,
+        };
+        BeamRankSide {
+            mu_nmm: rc_mu_simple(&input),
+            qsu_n: rc_qsu_simple(&input),
+            tau_over_fc,
+        }
+    }))
 }
 
 fn worst_rc_beam_rank(top: MemberRank, bottom: MemberRank) -> MemberRank {
     crate::secondary::member_rank::worst_rank(&[top, bottom])
         .expect("上下側のランクは空ではありません")
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rank_new_rc_beam_side(
-    b: f64,
-    d: f64,
-    rebar: &sepika_core::section_shape::RcBeamRebar,
-    tension_is_top: bool,
-    sigma_y: f64,
-    fc: f64,
-    pw: f64,
-    sigma_wy: f64,
-    clear_span: f64,
-    axial: f64,
-    shear: f64,
-) -> BeamRankSide {
-    use sepika_section::rc_capacity::{rc_mu_simple, rc_qsu_simple, RcCapacityInput};
-
-    let bending = rebar.bending_steel(d, tension_is_top);
-    let input = RcCapacityInput {
-        b,
-        d,
-        at: bending.tension.area_mm2,
-        d_eff: bending.tension.effective_depth_mm,
-        sigma_y,
-        fc,
-        pw,
-        sigma_wy,
-        clear_span,
-        sigma_0: axial / (b * d),
-    };
-    BeamRankSide {
-        mu_nmm: rc_mu_simple(&input),
-        qsu_n: rc_qsu_simple(&input),
-        tau_over_fc: (shear / (b * d)) / fc,
-    }
 }
 
 #[cfg(test)]
@@ -488,71 +469,26 @@ mod tests {
     use sepika_core::model::Material;
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar};
 
-    fn rebar() -> RcBeamRebar {
-        RcBeamRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            top: vec![4, 2],
-            bottom: vec![3, 2],
-            cover: 40.0,
-            stirrup: BeamStirrup {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs: 2,
-            },
-        }
-    }
-
-    fn side(top: bool, shear: f64) -> (MemberRank, f64, f64, f64, f64) {
-        let rebar = rebar();
-        let bending = rebar.bending_steel(600.0, top);
-        let side = rank_new_rc_beam_side(
+    #[test]
+    fn 新型_rc梁の上下引張側を個別評価する() {
+        let (rebar, mat, main_steel, shear_steel) = rank_input();
+        let [top, bottom] = beam_rank_sides(
+            ElemId(3),
+            sepika_core::ids::SectionId(4),
             300.0,
             600.0,
             &rebar,
-            top,
-            345.0,
-            24.0,
-            rebar.pw(300.0),
-            295.0,
-            3000.0,
+            &mat,
+            Some(&main_steel),
+            Some(&shear_steel),
             0.0,
-            shear,
-        );
-        let qmu_n = 2. * side.mu_nmm / 3000.;
-        (
-            side.rank(qmu_n),
-            qmu_n,
-            side.qsu_n,
-            bending.tension.area_mm2,
-            bending.tension.effective_depth_mm,
+            0.0,
+            3000.0,
         )
-    }
-
-    #[test]
-    fn 新型_rc梁の上下引張側を個別評価する() {
-        use sepika_section::rc_capacity::{rc_qmu_simple, RcCapacityInput};
-
-        let rebar = rebar();
-        let expected = |top| {
-            let bending = rebar.bending_steel(600.0, top);
-            rc_qmu_simple(&RcCapacityInput {
-                b: 300.0,
-                d: 600.0,
-                at: bending.tension.area_mm2,
-                d_eff: bending.tension.effective_depth_mm,
-                sigma_y: 345.0,
-                fc: 24.0,
-                pw: rebar.pw(300.0),
-                sigma_wy: 295.0,
-                clear_span: 3000.0,
-                sigma_0: 0.0,
-            })
-        };
-        let top = side(true, 0.0);
-        let bottom = side(false, 0.0);
-        assert_eq!(top.1, expected(true));
-        assert_eq!(bottom.1, expected(false));
-        assert_ne!((top.3, top.4, top.1), (bottom.3, bottom.4, bottom.1));
+        .unwrap();
+        // φ22 の上端6本、下端5本で、引張側の重心は縁からそれぞれ 79⅓ mm、83 mm。
+        assert!((top.mu_nmm - 368_729_490.017_256_14).abs() < 1e-6);
+        assert!((bottom.mu_nmm - 305_110_669.556_532_4).abs() < 1e-6);
 
         assert_eq!(
             worst_rc_beam_rank(MemberRank::FA, MemberRank::FD),
@@ -564,7 +500,7 @@ mod tests {
         );
     }
 
-    fn rank_input() -> (Material, Material, Material) {
+    fn rank_input() -> (RcBeamRebar, Material, Material, Material) {
         let steel = |id, name: &str, fy| Material {
             id: sepika_core::ids::MaterialId(id),
             name: name.into(),
@@ -580,6 +516,7 @@ mod tests {
             strength_factor: None,
         };
         (
+            crate::rc_rebar_model::beam_rebar(vec![4, 2], vec![3, 2]),
             Material {
                 id: sepika_core::ids::MaterialId(1),
                 name: "concrete".into(),
@@ -619,8 +556,7 @@ mod tests {
 
     #[test]
     fn 新型_rc梁の不正入力は識別情報付きで失敗する() {
-        let rebar = rebar();
-        let (mat, main_steel, shear_steel) = rank_input();
+        let (rebar, mat, main_steel, shear_steel) = rank_input();
         let elem = ElemId(3);
         let section = sepika_core::ids::SectionId(4);
         let unset = RcBeamRebar {
@@ -639,8 +575,6 @@ mod tests {
                 elem, section, 300.0, 600.0, rebar, mat, rebar_mat, shear_mat, 0., 0., span,
             )
         };
-        let valid = rank(&rebar, &mat, Some(&main_steel), Some(&shear_steel), 3000.0);
-        assert!(valid.is_ok(), "正常入力で失敗: {valid:?}");
         let assert_error = |result: Result<[BeamRankSide; 2], String>, reason: &str| {
             let error = result.unwrap_err();
             assert!(error.contains("部材 ElemId(3)"), "{error}");
@@ -663,38 +597,25 @@ mod tests {
             rank(&unset, &mat, Some(&main_steel), Some(&shear_steel), 3000.0),
             "配筋が未設定",
         );
-        let mut no_fc = mat.clone();
-        no_fc.fc = None;
-        assert_error(
-            rank(
-                &rebar,
-                &no_fc,
-                Some(&main_steel),
-                Some(&shear_steel),
-                3000.0,
-            ),
-            "Fc が未設定",
-        );
-        let mut zero_fc = mat.clone();
-        zero_fc.fc = Some(0.0);
-        assert_error(
-            rank(
-                &rebar,
-                &zero_fc,
-                Some(&main_steel),
-                Some(&shear_steel),
-                3000.0,
-            ),
-            "Fc が未設定",
-        );
+        for fc in [None, Some(0.0)] {
+            let invalid = Material { fc, ..mat.clone() };
+            assert_error(
+                rank(
+                    &rebar,
+                    &invalid,
+                    Some(&main_steel),
+                    Some(&shear_steel),
+                    3000.0,
+                ),
+                "Fc が未設定",
+            );
+        }
         assert_error(
             rank(&rebar, &mat, Some(&main_steel), Some(&shear_steel), 0.0),
             "内法スパン",
         );
-        let mut no_fy = mat.clone();
-        no_fy.fy = None;
         assert_error(
-            rank(&rebar, &no_fy, None, Some(&shear_steel), 3000.0),
+            rank(&rebar, &mat, None, Some(&shear_steel), 3000.0),
             "主筋の降伏強度",
         );
         assert_error(

@@ -5,13 +5,11 @@ use super::beam_flexure::flexure_at;
 use super::beam_short_shear::ShearExtrema;
 use super::beam_slab_qd1::BeamQd1Slab;
 use super::{
-    axis_props_from_shape, rc_allow, rebar_info_from_shape, rebar_sigma_y_of, shear_alpha,
-    shear_capacity, shear_rebar_grade,
+    axis_props_from_shape, rc_allow, rebar_sigma_y_of, shear_alpha, shear_capacity,
+    shear_rebar_grade, AxisProps,
 };
-#[cfg(test)]
-use super::{rebar_allowable_tension, AxisProps};
 use crate::member_design_check::combine_incomplete_reasons;
-use crate::ultimate::rc_props::RcDirection;
+use crate::ultimate::rc_props::{strong_bar_props, RcDirection};
 use crate::{
     CheckComponent, CheckKind, CheckOutcome, CheckResult, DesignCtx, LoadTerm, MemberForcesAt,
     QdMethod,
@@ -28,52 +26,6 @@ use sepika_core::model::{
     ElementData, EndCondition, FrameSectionUse, Material, Model, Node, SupportMemberId,
 };
 use sepika_core::section_shape::{RcBeamRebar, SectionShape};
-
-#[cfg(test)]
-pub(crate) struct BeamMoment {
-    /// 引張鉄筋支配の許容曲げモーメント MA_t = at・ft・j。
-    pub(crate) ma_t: f64,
-    /// 圧縮縁コンクリート支配の許容曲げモーメント MA_c。
-    pub(crate) ma_c: f64,
-    /// MA = min(MA_t, MA_c)。
-    pub(crate) ma: f64,
-}
-
-/// 梁の許容曲げモーメント MA を算定する（RC 規準 13条）。
-#[cfg(test)]
-pub(crate) fn beam_moment_capacity(
-    props: &AxisProps,
-    ft: f64,
-    fc: f64,
-    n_ratio: f64,
-) -> Option<BeamMoment> {
-    let ma_t = props.at * ft * props.j;
-
-    let dc = props.dt;
-    let d = props.d;
-    let b = props.b;
-    let ac = props.ac;
-    let at = props.at;
-
-    let b_coef = (n_ratio - 1.0) * ac + n_ratio * at;
-    let c_coef = (n_ratio - 1.0) * ac * dc + n_ratio * at * d;
-    let xn_mm = ((b_coef * b_coef + 2.0 * b * c_coef).sqrt() - b_coef) / b;
-    if !xn_mm.is_finite() || xn_mm <= 0.0 || xn_mm >= d {
-        return None;
-    }
-    let icr = b * xn_mm.powi(3) / 3.0
-        + (n_ratio - 1.0) * ac * (xn_mm - dc).powi(2)
-        + n_ratio * at * (d - xn_mm).powi(2);
-    let ma_c = fc * icr / xn_mm;
-    if !ma_t.is_finite() || !ma_c.is_finite() || ma_t <= 0.0 || ma_c <= 0.0 {
-        return None;
-    }
-    Some(BeamMoment {
-        ma_t,
-        ma_c,
-        ma: ma_t.min(ma_c),
-    })
-}
 
 fn bending_component(
     forces: &MemberForcesAt,
@@ -738,26 +690,12 @@ pub(crate) fn beam_check(
         long_term,
     );
 
-    let tension_is_top = if forces.mz.is_some_and(|mz| mz < 0.0) {
-        true
-    } else if forces.mz.is_some_and(|mz| mz > 0.0) {
-        false
-    } else {
-        let at_top = axis_props_from_shape(shape, RcDirection::Strong, true).map(|p| p.at);
-        let at_bottom = axis_props_from_shape(shape, RcDirection::Strong, false).map(|p| p.at);
-        match (at_top, at_bottom) {
-            (Some(t), Some(b)) => t < b,
-            (Some(_), None) => true,
-            _ => false,
-        }
-    };
-    let mut props = axis_props_from_shape(shape, RcDirection::Strong, tension_is_top)
+    let bars = strong_bar_props(shape, forces.mz.unwrap_or(0.0))
         .expect("梁の断面諸元を算定できる形状のみ来る");
-    let info =
-        rebar_info_from_shape(shape, tension_is_top).expect("梁の鉄筋情報を算定できる形状のみ来る");
+    let mut props = AxisProps::from(bars);
     let ft = crate::material_strength::main_rebar_allowable_tension(
         ctx.rebar_material.as_ref(),
-        info.main_dia.designation_or_diameter_mm(),
+        rebar.main_dia.designation_or_diameter_mm(),
         long_term,
     )
     .filter(|_| main_rebar_valid);
@@ -768,7 +706,7 @@ pub(crate) fn beam_check(
             Err(reason) => {
                 let direction = if forces.mz.is_none() {
                     ""
-                } else if tension_is_top {
+                } else if bars.top_bar {
                     "（負曲げ）"
                 } else {
                     "（正曲げ）"
@@ -942,8 +880,8 @@ pub(crate) fn beam_check(
         *section_issue = combine_incomplete_reasons(section_issue.take(), Some(reason));
     }
     // 間隔の診断を先に追加すると、間隔を使わない QD1 も未算定になる。
-    let check_stirrup_spacing = info.shear_pitch.is_finite();
-    let has_stirrups = info.shear_legs > 0 && info.shear_dia.area_mm2() > 0.0;
+    let check_stirrup_spacing = rebar.stirrup.pitch.is_finite();
+    let has_stirrups = rebar.stirrup.legs > 0 && rebar.stirrup.dia.area_mm2() > 0.0;
     let stirrup_effect_available = check_stirrup_spacing || !has_stirrups;
     if !check_stirrup_spacing {
         *section_issue = combine_incomplete_reasons(
@@ -1210,15 +1148,8 @@ mod tests {
         // QD2 = 20+1.5×40 = 80kN（QD1 は ΣMy が大きく効かないよう長スパン）。
         let mat = make_material(24.0, "SD345");
         let shape = rc_beam_shape(400.0, 700.0, 6, 22.0, 1, 40.0, 10.0, 100.0, 2);
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(0.0),
-            qy: Some(60_000.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(10.0e6),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.0, [0.0, 60_000.0, 0.0, 0.0, 0.0, 10.0e6]).unwrap();
         let ctx_plain = DesignCtx {
             length: 6000.0,
             clear_length: Some(6000.0),
@@ -1259,42 +1190,33 @@ mod tests {
     }
 
     #[test]
-    fn test_beam_moment_light_reinforcement_tension_governs() {
-        let shape = rc_beam_shape(300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2);
-        let props = crate::rc::section_props::axis_props_from_shape(
-            &shape,
-            crate::ultimate::rc_props::RcDirection::Strong,
-            false,
-        )
-        .unwrap();
-        let ft = rebar_allowable_tension("SD345", 19.0, true).unwrap();
-        let fc = super::super::concrete_allowable_compression(24.0, true);
-        let n_ratio = super::super::young_ratio_n(24.0).unwrap();
-        let bm = beam_moment_capacity(&props, ft, fc, n_ratio).unwrap();
-
-        // 直径19 mmの主筋4本、長期許容引張応力度215 N/mm²、応力中心間距離472.9375 mm。
-        let expected_ma_t_n_mm = 115_318_579.961_746_83;
-        assert!((bm.ma_t - expected_ma_t_n_mm).abs() < 1e-6);
-        assert!(bm.ma_t <= bm.ma_c, "軽配筋では MA_t が支配するはず");
-        assert!((bm.ma - bm.ma_t).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_beam_moment_heavy_reinforcement_compression_governs() {
-        let shape = rc_beam_shape(400.0, 600.0, 4, 25.0, 2, 40.0, 10.0, 100.0, 2);
-        let props = crate::rc::section_props::axis_props_from_shape(
-            &shape,
-            crate::ultimate::rc_props::RcDirection::Strong,
-            false,
-        )
-        .unwrap();
-        let ft = rebar_allowable_tension("SD345", 32.0, true).unwrap();
-        let fc = super::super::concrete_allowable_compression(24.0, true);
-        let n_ratio = super::super::young_ratio_n(24.0).unwrap();
-        let bm = beam_moment_capacity(&props, ft, fc, n_ratio).unwrap();
-
-        assert!(bm.ma_c < bm.ma_t, "過大配筋では MA_c が支配するはず");
-        assert!((bm.ma - bm.ma_c).abs() < 1e-6);
+    fn test_beam_moment_governing_stress_by_reinforcement() {
+        let ctx = ctx_beam(LoadTerm::Long);
+        let forces = MemberForcesAt::from_local(0.5, [0., 0., 0., 0., 0., 1e6]).unwrap();
+        let allow = rc_allow(24.0, ConcreteClass::Normal, None, true);
+        // 一段は 19 mm 4 本と j = 472.9375 mm。二段は各段 25 mm 4 本、圧縮縁から
+        // 62.5, 125, 475, 537.5 mm に配置し、断面の力の釣合いから中立軸は 221.190182 mm。
+        for (width_mm, dia_mm, layers, expected_nmm, tension_governs) in [
+            (300.0, 19.0, 1, 115_318_579.961_746_83, true),
+            (400.0, 25.0, 2, 261_623_381.748_667_9, false),
+        ] {
+            let shape = rc_beam_shape(width_mm, 600.0, 4, dia_mm, layers, 40.0, 10.0, 100.0, 2);
+            let (section, _) = flexure_at(&forces, &ctx, &shape, &allow).unwrap();
+            let ft = crate::material_strength::main_rebar_allowable_tension(
+                ctx.rebar_material.as_ref(),
+                dia_mm,
+                true,
+            )
+            .unwrap();
+            let bm = section.capacity(1.0, ft).unwrap();
+            assert_eq!(bm.ma_t <= bm.ma_c, tension_governs, "{layers} 段");
+            let governing_nmm = if tension_governs { bm.ma_t } else { bm.ma_c };
+            assert!(
+                (governing_nmm - expected_nmm).abs() < 1e-6,
+                "{layers} 段: {governing_nmm}"
+            );
+            assert_eq!(bm.ma, governing_nmm);
+        }
     }
 
     #[test]
@@ -1342,15 +1264,8 @@ mod tests {
         let sec = make_section(shape);
         let mat = make_material(24.0, "SD345");
         let ctx = ctx_beam(LoadTerm::Long);
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(0.0),
-            qy: Some(20_000.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(30_000_000.0),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.0, [0.0, 20_000.0, 0.0, 0.0, 0.0, 30_000_000.0]).unwrap();
         let design = crate::rc::RcDesign;
         let result = design.check(&forces, &sec, &mat, &ctx).unwrap_checked();
         assert!(result.ratio() > 0.0);
@@ -1390,15 +1305,8 @@ mod tests {
         let mat_n = make_material(24.0, "SD345");
         let mat_l = make_material_class(24.0, "SD345", ConcreteClass::Lightweight1);
         let ctx = ctx_beam(LoadTerm::Short);
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(300_000.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(5_000_000.0),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.5, [0.0, 300_000.0, 0.0, 0.0, 0.0, 5_000_000.0]).unwrap();
         let design = crate::rc::RcDesign;
         let r_n = design.check(&forces, &sec, &mat_n, &ctx).unwrap_checked();
         let outcomes = design
@@ -1423,15 +1331,8 @@ mod tests {
         let sec = make_section(shape);
         let mat = make_material(24.0, "SD345");
         let ctx = ctx_beam(LoadTerm::Long);
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(1_000_000.0),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 1_000_000.0]).unwrap();
         let result = crate::rc::RcDesign
             .check(&forces, &sec, &mat, &ctx)
             .unwrap_checked();
@@ -1446,15 +1347,8 @@ mod tests {
     fn test_beam_mid_negative_with_slab_keeps_min_ma() {
         let shape = rc_beam_shape(400.0, 600.0, 4, 25.0, 2, 40.0, 10.0, 100.0, 2);
         let mat = make_material(24.0, "SD345");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(1_000.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(-50_000_000.0),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.5, [0.0, 1_000.0, 0.0, 0.0, 0.0, -50_000_000.0]).unwrap();
         let mut ctx = DesignCtx {
             length: 6000.0,
             clear_length: None,
@@ -1489,15 +1383,8 @@ mod tests {
         let mut ctx = ctx_beam(LoadTerm::Short);
         ctx.length = 3000.0;
         ctx.clear_length = Some(3000.0);
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(0.0),
-            qy: Some(20_000.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(30_000_000.0),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.0, [0.0, 20_000.0, 0.0, 0.0, 0.0, 30_000_000.0]).unwrap();
         let design = crate::rc::RcDesign;
         let result = design.check(&forces, &sec, &mat, &ctx).unwrap_checked();
         assert!(crate::full_detail(&result).contains("ld="));
@@ -1517,15 +1404,8 @@ mod tests {
             clear_length: None,
             ..ctx_beam(LoadTerm::Long)
         };
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(1_000_000.0),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, 1_000_000.0]).unwrap();
         let design = crate::rc::RcDesign;
         assert!(matches!(
             design.check(&forces, &sec, &mat, &ctx),
@@ -1577,15 +1457,8 @@ mod tests {
         let mut ctx = ctx_beam(LoadTerm::Long);
         ctx.length = 3000.0;
         ctx.clear_length = Some(3000.0);
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(20_000.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(30.0e6),
-        };
+        let forces =
+            MemberForcesAt::from_local(0.5, [0.0, 20_000.0, 0.0, 0.0, 0.0, 30.0e6]).unwrap();
         let mut detail = |grade: &str| {
             ctx.rebar_material = Some(crate::rc::tests::make_rebar_material(grade, 235.0));
             crate::RcDesign

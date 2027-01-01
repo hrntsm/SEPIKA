@@ -178,7 +178,7 @@ fn average_bond_uses_same_load_shear_to_select_effective_length_and_reports_off_
                 && matches!(outcome, CheckOutcome::Skipped { reason }
                 if reason.contains("あばら筋間隔が非有限") && reason.contains("33.333%"))
         }));
-        let mut torsion = response.clone();
+        let mut torsion = response;
         for (_, forces) in &mut torsion[0].1.at {
             forces[3] = 1000.0;
         }

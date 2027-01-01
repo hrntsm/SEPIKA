@@ -15,7 +15,7 @@ pub(super) fn wall_yield_mpa(mat: Option<&Material>, basis: StrengthBasis) -> Re
         .ok_or("壁筋の鉄筋材料を確認できません")?;
     if basis == StrengthBasis::MaterialStrength {
         if let Some(reason) = material_grade::rebar_material_strength_issue(mat) {
-            return Err(reason.to_string());
+            return Err(reason);
         }
     }
     mat.fy

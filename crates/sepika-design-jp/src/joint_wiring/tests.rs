@@ -3052,17 +3052,9 @@ fn reference_skeleton_report_caps_horizontal_rebar_and_diagnoses_missing_vertica
 
 #[test]
 fn reference_skeleton_uses_same_face_total_state_and_keeps_allowable_check_on_missing_side() {
-    let kind = ElementKind::Beam;
-    reference_skeleton_for_frame_representation(kind);
-}
-
-fn reference_skeleton_for_frame_representation(kind: ElementKind) {
     use crate::wall_check::WallCheckKind;
     use sepika_element::frame::beam::MemberForces;
     let mut m = rc_wall_side_column_model::expanded_model();
-    for frame in &mut m.elements[..4] {
-        frame.kind = kind;
-    }
     m.stress_cfg.rc_wall_shear_method = sepika_core::model::RcWallShearMethod::ArakawaMin;
     if let Some(SectionShape::RcWall { thickness, bars }) = &mut m.sections[2].shape {
         bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.006));
@@ -3751,7 +3743,7 @@ fn panel_585_orthogonal_nonsteel_beam_keeps_joint_wide_gate_and_invalid_lower_di
     for shape in [SectionShape::RcBeamRect {
         b: 400.0,
         d: 600.0,
-        rebar: rebar.clone(),
+        rebar,
     }] {
         let mut model = cross_joint_model(h.clone(), h.clone());
         model.sections[0].frame_use = Some(FrameSectionUse::Column);

@@ -2,7 +2,7 @@
 
 use std::f64::consts::FRAC_PI_4;
 
-use sepika_core::rc_rebar_geom::RectEdge;
+use sepika_core::rc_rebar_geom::{shear_reinforcement_ratio, RectEdge};
 use sepika_core::section_shape::{CircleColumnHoopKind, SectionShape};
 use sepika_element::frame::member_load::quadratic_roots;
 use sepika_section::rc_capacity::{arakawa_mean_span_ratio, rc_qsu_arakawa_mean, RcCapacityInput};
@@ -464,7 +464,7 @@ fn geometry(shape: &SectionShape, strong_axis: bool) -> Result<Geometry, &'stati
                 area_mm2: b * d,
                 table_tension_area_mm2: single_layer.then_some(steel.area_mm2),
                 shear_tension_area_mm2: steel.area_mm2,
-                hoop_ratio: hoop_area / (width * rebar.hoop.pitch),
+                hoop_ratio: shear_reinforcement_ratio(hoop_area, width, rebar.hoop.pitch),
                 circular: false,
                 single_spiral: false,
                 single_layer,

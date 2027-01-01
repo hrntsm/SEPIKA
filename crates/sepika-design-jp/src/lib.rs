@@ -9,6 +9,15 @@
 //! （部材ランク・層 Ds・保有水平耐力・剛性率・偏心率・主軸）に分離する。
 #[cfg(test)]
 extern crate self as sepika_design_jp;
+#[cfg(test)]
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;
+#[cfg(test)]
+#[path = "../tests/fixtures/rc_bar_model.rs"]
+mod rc_bar_model;
+#[cfg(test)]
+#[path = "../../sepika-core/tests/support/rc_rebar_model.rs"]
+mod rc_rebar_model;
 
 /// 危険断面位置（断面検定を行う部材軸上の位置）。
 pub mod design_position;

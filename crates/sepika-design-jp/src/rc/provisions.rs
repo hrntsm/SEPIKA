@@ -4,7 +4,7 @@ use sepika_core::model::{Material, Model, Section};
 use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
 use sepika_core::units::ConcreteClass;
 
-use super::section_props::{axis_props_from_shape, rebar_info_from_shape, RcRebarInfo};
+use super::section_props::{axis_props_from_shape, ColumnProps};
 use crate::material_strength::{main_rebar_allowable_tension, main_rebar_category_issue};
 use crate::ultimate::rc_props::RcDirection;
 use crate::{CheckComponent, CheckKind, DesignCtx, MemberForcesAt};
@@ -66,11 +66,7 @@ pub(crate) fn column_member_provisions(
     mat: &Material,
     ctx: &DesignCtx,
 ) -> Option<ProvisionCheck> {
-    column_provisions_at_length(
-        shape,
-        mat,
-        ctx.clear_length.filter(|&l| l > 1e-9).unwrap_or(ctx.length),
-    )
+    Some(ColumnProps::from_shape(shape)?.member_provisions(mat, ctx))
 }
 
 pub(crate) fn column_provisions_at_length(
@@ -78,23 +74,7 @@ pub(crate) fn column_provisions_at_length(
     mat: &Material,
     length_mm: f64,
 ) -> Option<ProvisionCheck> {
-    let (d_min, gross_area) = match *shape {
-        SectionShape::RcColumnRect { b, d, .. } => (b.min(d), b * d),
-        SectionShape::RcColumnCircle { d, .. } => (d, std::f64::consts::PI * d * d / 4.0),
-        _ => return None,
-    };
-    let pw = axis_props_from_shape(shape, RcDirection::Strong, true)?
-        .pw
-        .min(axis_props_from_shape(shape, RcDirection::Weak, true)?.pw);
-    let info = rebar_info_from_shape(shape, true)?;
-    Some(column_provisions_info(
-        &info,
-        d_min,
-        length_mm,
-        mat.concrete_class,
-        gross_area,
-        pw,
-    ))
+    Some(ColumnProps::from_shape(shape)?.provisions_at_length(mat.concrete_class, length_mm))
 }
 
 pub(crate) struct BeamProvisionCheck {
@@ -345,91 +325,74 @@ fn capacity_reaches(capacity_nmm: f64, demand_nmm: f64) -> bool {
     capacity_nmm + 64.0 * f64::EPSILON * demand_nmm >= demand_nmm
 }
 
-/// 実配筋モデル柱の構造規定。
-///
-/// `length` は支点間距離 [mm]。呼び出し側は内法（`DesignCtx.clear_length`）を
-/// 優先して渡す。`pw_min` は検討方向のせん断補強筋比の最小値。
-pub(crate) fn column_provisions_info(
-    info: &RcRebarInfo,
-    d_min: f64,
-    length: f64,
-    concrete_class: ConcreteClass,
-    ag: f64,
-    pw_min: f64,
-) -> ProvisionCheck {
-    let mut errors = cover_errors(info.cover);
-    let mut warnings = Vec::new();
-
-    let min_bars = if info.is_circle { 8u32 } else { 4u32 };
-    if info.main_count < min_bars {
-        errors.push(format!(
-            "主筋全本数 {} < 最小 {min_bars}（入力エラー）",
-            info.main_count
-        ));
+impl ColumnProps {
+    pub(super) fn member_provisions(&self, mat: &Material, ctx: &DesignCtx) -> ProvisionCheck {
+        let length_mm = ctx.clear_length.filter(|&l| l > 1e-9).unwrap_or(ctx.length);
+        self.provisions_at_length(mat.concrete_class, length_mm)
     }
 
-    if info.shear_pitch > 100.0 + 1e-9 {
-        errors.push(format!(
-            "帯筋間隔 {:.0} mm > 100 mm（入力エラー）",
-            info.shear_pitch
-        ));
-    }
-
-    if d_min > 0.0 && length > 0.0 {
-        let ratio = d_min / length;
-        let lim = match concrete_class {
-            ConcreteClass::Normal | ConcreteClass::UserDefined => 1.0 / 15.0,
-            ConcreteClass::Lightweight1 | ConcreteClass::Lightweight2 => 1.0 / 10.0,
-        };
-        if ratio + 1e-12 < lim {
-            warnings.push(sepika_core::diagnostic::Diagnostic::warning(
-                "D07017",
-                format!("最小径/支点間距離={:.4} < {:.4}", ratio, lim),
+    fn provisions_at_length(
+        &self,
+        concrete_class: ConcreteClass,
+        length_mm: f64,
+    ) -> ProvisionCheck {
+        let mut errors = cover_errors(self.strong.cover);
+        let mut warnings = Vec::new();
+        let min_bars = if self.is_circle { 8 } else { 4 };
+        if self.main_count < min_bars {
+            errors.push(format!(
+                "主筋全本数 {} < 最小 {min_bars}（入力エラー）",
+                self.main_count
             ));
         }
-    }
 
-    if ag > 0.0 {
-        let pg = info.main_area / ag;
-        if pg + 1e-12 < 0.008 {
-            warnings.push(sepika_core::diagnostic::Diagnostic::warning(
-                "D07018",
-                format!("主筋比 pg={:.3}% < 0.8%", pg * 100.0),
+        if self.strong.shear_pitch > 100.0 + 1e-9 {
+            errors.push(format!(
+                "帯筋間隔 {:.0} mm > 100 mm（入力エラー）",
+                self.strong.shear_pitch
             ));
         }
-    }
 
-    if pw_min + 1e-12 < 0.002 {
-        warnings.push(sepika_core::diagnostic::Diagnostic::warning(
-            "D07019",
-            format!("pw={:.4} < 0.2%（ルート未連動・下限 0.2%）", pw_min),
-        ));
-    }
+        if self.min_width_mm > 0.0 && length_mm > 0.0 {
+            let ratio = self.min_width_mm / length_mm;
+            let lim = match concrete_class {
+                ConcreteClass::Normal | ConcreteClass::UserDefined => 1.0 / 15.0,
+                ConcreteClass::Lightweight1 | ConcreteClass::Lightweight2 => 1.0 / 10.0,
+            };
+            if ratio + 1e-12 < lim {
+                warnings.push(sepika_core::diagnostic::Diagnostic::warning(
+                    "D07017",
+                    format!("最小径/支点間距離={:.4} < {:.4}", ratio, lim),
+                ));
+            }
+        }
 
-    ProvisionCheck { errors, warnings }
+        if self.gross_area_mm2 > 0.0 {
+            let pg = self.strong.ag / self.gross_area_mm2;
+            if pg + 1e-12 < 0.008 {
+                warnings.push(sepika_core::diagnostic::Diagnostic::warning(
+                    "D07018",
+                    format!("主筋比 pg={:.3}% < 0.8%", pg * 100.0),
+                ));
+            }
+        }
+
+        let pw_min = self.strong.pw.min(self.weak.pw);
+        if pw_min + 1e-12 < 0.002 {
+            warnings.push(sepika_core::diagnostic::Diagnostic::warning(
+                "D07019",
+                format!("pw={:.4} < 0.2%（ルート未連動・下限 0.2%）", pw_min),
+            ));
+        }
+
+        ProvisionCheck { errors, warnings }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::section_shape::one_bar_area;
-
-    fn sample_info(cover: f64, pitch: f64, dia: f64, count: u32) -> RcRebarInfo {
-        RcRebarInfo {
-            cover,
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(dia),
-            main_count: count,
-            main_area: count as f64 * one_bar_area(dia),
-            tension_count: count,
-            tension_layers: 1,
-            tension_first_layer_count: count as f64,
-            tension_count_1991: (count as f64 / 2.0).max(1.0),
-            shear_dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-            shear_pitch: pitch,
-            shear_legs: 2,
-            is_circle: false,
-        }
-    }
+    use crate::rc::tests::{make_material, rc_rect_shape};
 
     #[test]
     fn beam_cover_error_and_pitch_error() {
@@ -463,58 +426,35 @@ mod tests {
 
     #[test]
     fn column_pw_uses_min_of_both_widths() {
-        let info = sample_info(40.0, 250.0, 22.0, 4);
-        let p = column_provisions_info(
-            &info,
-            400.0,
-            4000.0,
-            ConcreteClass::Normal,
-            800.0 * 400.0,
-            2.0 * one_bar_area(10.0) / (800.0 * 250.0),
-        );
-        // pw_d = 2·(π·5²)/(400·250) ≈ 0.00157 < 0.002
-        assert!(
-            p.warnings
-                .iter()
-                .any(|w| w.contains("pw=") && w.contains("0.2%")),
-            "warnings={:?}",
-            p.warnings
-        );
+        let mat = make_material(24.0, "SD345");
+        for (b_mm, d_mm, pitch_mm, expected) in [
+            (800., 400., 250., "pw=0.0008"),
+            (800., 400., 100., "pw=0.0020"),
+            (400., 800., 100., "pw=0.0020"),
+        ] {
+            let shape = rc_rect_shape(b_mm, d_mm, 4, 22., 1, 40., 10., pitch_mm, 2);
+            let p = column_provisions_at_length(&shape, &mat, 4000.).unwrap();
+            assert!(
+                p.warnings
+                    .iter()
+                    .any(|w| w.contains(expected) && w.contains("0.2%")),
+                "{b_mm}×{d_mm}, 間隔 {pitch_mm} mm: {:?}",
+                p.warnings
+            );
+        }
     }
 
     #[test]
     fn column_slenderness_uses_passed_span_length() {
-        // d_min/L: 400/7000 < 1/15 → 警告、400/5000 > 1/15 → なし
-        let info = sample_info(40.0, 100.0, 22.0, 8);
-        let ag = 400.0 * 400.0;
-        let slender = column_provisions_info(
-            &info,
-            400.0,
-            7000.0,
-            ConcreteClass::Normal,
-            ag,
-            2.0 * one_bar_area(10.0) / (400.0 * 100.0),
-        );
-        assert!(
-            slender
-                .warnings
-                .iter()
-                .any(|w| w.contains("最小径/支点間距離")),
-            "warnings={:?}",
-            slender.warnings
-        );
-        let ok = column_provisions_info(
-            &info,
-            400.0,
-            5000.0,
-            ConcreteClass::Normal,
-            ag,
-            2.0 * one_bar_area(10.0) / (400.0 * 100.0),
-        );
-        assert!(
-            ok.warnings.iter().all(|w| !w.contains("最小径/支点間距離")),
-            "warnings={:?}",
-            ok.warnings
-        );
+        let mat = make_material(24.0, "SD345");
+        let shape = rc_rect_shape(400., 400., 6, 22., 1, 40., 10., 100., 2);
+        for (length_mm, warn) in [(7000., true), (6000., false), (5000., false)] {
+            let p = column_provisions_at_length(&shape, &mat, length_mm).unwrap();
+            assert_eq!(
+                p.warnings.iter().any(|w| w.contains("最小径/支点間距離")),
+                warn,
+                "{length_mm} mm"
+            );
+        }
     }
 }

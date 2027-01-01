@@ -293,7 +293,7 @@ fn design_secondary_beam_checks(
             .and_then(|(sec, mat)| crate::steel::scope::steel_design_scope_issue(sec, mat))
         {
             support_errors.push(format!("小梁 {} の検定未算定: {reason}", sm.id.0));
-            beam_checks.push((slab_id, target, unchecked(reason.to_string())));
+            beam_checks.push((slab_id, target, unchecked(reason)));
             continue;
         }
 

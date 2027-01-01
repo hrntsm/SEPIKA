@@ -3,7 +3,7 @@ use sepika_core::material_grade::{
     arakawa_shear_rebar_strength_mpa, has_jis_rebar_strength_limit, rebar_material_strength_issue,
 };
 use sepika_core::model::{ElementData, Material, MaterialCategory, Model};
-use sepika_core::rc_rebar_geom::{RectEdge, SteelSide};
+use sepika_core::rc_rebar_geom::{shear_reinforcement_ratio, RectEdge, SteelSide};
 use sepika_core::section_shape::SectionShape;
 use sepika_core::units::ConcreteClass;
 use sepika_section::rc_capacity::{ArakawaDemand, RcCapacityInput};
@@ -135,7 +135,7 @@ impl RcSection {
                     clear_spans_mm[0],
                     *b,
                     *d,
-                    [true, false].map(|top| rebar.bending_steel(*d, top).tension),
+                    rebar.top_and_bottom_steel(*d),
                     rebar.aw_mm2(),
                     rebar.stirrup.pitch,
                 )?;
@@ -341,7 +341,7 @@ fn shear_reinforcement(
     if area_mm2 == 0.0 {
         return Ok((0.0, 0.0));
     }
-    let pw = area_mm2 / (width_mm * pitch_mm);
+    let pw = shear_reinforcement_ratio(area_mm2, width_mm, pitch_mm);
     if !pitch_mm.is_finite() || pitch_mm <= 0.0 || !pw.is_finite() || pw <= 0.0 {
         return Err("荒川mean式に必要なせん断補強筋比と間隔を確認できません".into());
     }
