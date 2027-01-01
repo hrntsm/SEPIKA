@@ -323,7 +323,13 @@ impl Model {
     /// ＋ 開口部（サッシ等）の重量。
     /// 支持・材料・開口を解決できない場合は None。
     pub fn wall_plate_self_weight(&self, plate: &WallPlate, model_for_area: &Model) -> Option<f64> {
-        self.wall_plate_self_weight_with(plate, model_for_area, false)
+        Some(
+            model_for_area
+                .wall_weight_checked(plate)
+                .ok()?
+                .totals
+                .design_n,
+        )
     }
 
     /// 壁版の物理質量相当の重量 `[N]`（質量行列・動的解析用）。躯体の単位体積重量だけ
@@ -333,21 +339,13 @@ impl Model {
         plate: &WallPlate,
         model_for_area: &Model,
     ) -> Option<f64> {
-        self.wall_plate_self_weight_with(plate, model_for_area, true)
-    }
-
-    fn wall_plate_self_weight_with(
-        &self,
-        plate: &WallPlate,
-        model_for_area: &Model,
-        physical: bool,
-    ) -> Option<f64> {
-        let weight = model_for_area.wall_weight(plate).ok()?;
-        Some(if physical {
-            weight.totals.physical_n
-        } else {
-            weight.totals.design_n
-        })
+        Some(
+            model_for_area
+                .wall_weight_checked(plate)
+                .ok()?
+                .totals
+                .physical_n,
+        )
     }
 }
 
@@ -358,23 +356,69 @@ mod tests {
 
     use crate::model::assignment_fixture::model_with_nodes;
 
-    // 独立面積fixtureの境界は、寸法ゼロを明示した支持材である。
-    fn assign_zero_boundary_dimensions(m: &mut Model) {
-        let template = model_with_wall_section();
-        if m.materials.is_empty() {
-            m.materials.push(template.materials[0].clone());
-        }
-        let mut section = template.sections[0].clone();
-        section.id = SectionId(m.sections.len() as u32);
-        section.width = 0.0;
-        section.depth = 0.0;
-        section.area = 0.0;
-        section.thickness = None;
-        let id = section.id;
-        m.sections.push(section);
+    fn wall_model() -> Model {
+        let mut m = model_with_nodes(&[
+            [0.0, 0.0, 0.0],
+            [4000.0, 0.0, 0.0],
+            [4000.0, 0.0, 3000.0],
+            [0.0, 0.0, 3000.0],
+        ]);
+        let boundary = [NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
+        m.add_enclosed_wall_plate_from_nodes(&boundary, enclosed_plate());
+        m
+    }
+
+    // 内法領域を壁全体に合わせるため、支持材の断面寸法をゼロにする。
+    fn weight_model() -> Model {
+        let mut m = wall_model();
+        m.materials.push(Material {
+            approved_rebar: Default::default(),
+            strength_factor: None,
+            concrete_class: Default::default(),
+            id: MaterialId(0),
+            name: "Fc24".into(),
+            category: MaterialCategory::Concrete,
+            young: 23000.0,
+            poisson: 0.2,
+            density: 2.4e-9,
+            shear: None,
+            fc: Some(24.0),
+            fy: None,
+        });
+        m.sections.push(Section {
+            frame_use: None,
+            id: SectionId(0),
+            name: "壁 t150".into(),
+            area: 150.0 * 3000.0,
+            iy: 1.0,
+            iz: 1.0,
+            j: 1.0,
+            depth: 3000.0,
+            width: 150.0,
+            as_y: 1.0,
+            as_z: 1.0,
+            floor: None,
+            panel_thickness: None,
+            thickness: Some(150.0),
+            shape: None,
+            material: Some(MaterialId(0)),
+            rebar_material: None,
+            shear_rebar_material: None,
+            property_basis: Default::default(),
+        });
+        let boundary_section = Section {
+            id: SectionId(1),
+            width: 0.0,
+            depth: 0.0,
+            area: 0.0,
+            thickness: None,
+            ..m.sections[0].clone()
+        };
         for elem in &mut m.elements {
-            elem.section = Some(id);
+            elem.section = Some(boundary_section.id);
         }
+        m.sections.push(boundary_section);
+        m
     }
 
     /// 囲まれた壁版の仕様のみを持つ雛形（境界は割当領域が持つ）。
@@ -394,18 +438,11 @@ mod tests {
 
     #[test]
     fn test_becomes_element_requires_section() {
-        let mut m = model_with_nodes(&[
-            [0.0, 0.0, 0.0],
-            [4000.0, 0.0, 0.0],
-            [4000.0, 0.0, 3000.0],
-            [0.0, 0.0, 3000.0],
-        ]);
-        let boundary = vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
-        m.add_enclosed_wall_plate_from_nodes(&boundary, enclosed_plate());
+        let mut m = wall_model();
         m.wall_regions.push(crate::model::WallRegion {
             id: crate::ids::WallRegionId(0),
             name: String::new(),
-            boundary,
+            boundary: vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
             wall_plate_ids: vec![WallPlateId(0)],
             posts: Vec::new(),
         });
@@ -452,147 +489,54 @@ mod tests {
     }
 
     #[test]
-    fn test_self_weight_without_section_counts_only_finish() {
-        let mut m = model_with_nodes(&[
-            [0.0, 0.0, 0.0],
-            [4000.0, 0.0, 0.0],
-            [4000.0, 0.0, 3000.0],
-            [0.0, 0.0, 3000.0],
-        ]);
-        m.add_enclosed_wall_plate_from_nodes(
-            &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-            enclosed_plate(),
-        );
-        assign_zero_boundary_dimensions(&mut m);
-        let p = &m.wall_plates[0];
-        assert_eq!(m.wall_plate_self_weight(p, &m), Some(0.0));
-
-        m.wall_plates[0].loads.push(AreaLoad {
-            kind: "増打ち".into(),
-            value: 1.0e-3,
-        });
-        let p = &m.wall_plates[0];
-        let w = m.wall_plate_self_weight(p, &m).expect("自重が求まる");
-        assert!((w - 1.0e-3 * 4000.0 * 3000.0).abs() < 1e-6, "{w}");
-    }
-
-    #[test]
-    fn test_finish_load_deducts_opening_area() {
-        let mut m = model_with_nodes(&[
-            [0.0, 0.0, 0.0],
-            [4000.0, 0.0, 0.0],
-            [4000.0, 0.0, 3000.0],
-            [0.0, 0.0, 3000.0],
-        ]);
-        m.add_enclosed_wall_plate_from_nodes(
-            &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-            enclosed_plate(),
-        );
-        assign_zero_boundary_dimensions(&mut m);
-        m.wall_plates[0].openings = vec![WallOpening {
+    fn test_self_weight_without_section_counts_only_net_finish() {
+        let m = weight_model();
+        assert_eq!(m.wall_plate_self_weight(&m.wall_plates[0], &m), Some(0.0));
+        let opening = WallOpening {
             reinforcement: None,
             width: 2000.0,
             height: 1000.0,
             offset: Some([500.0, 300.0]),
-        }];
-        m.wall_plates[0].loads.push(AreaLoad {
-            kind: "仕上げ".into(),
-            value: 1.0e-3,
-        });
-        let p = &m.wall_plates[0];
-        let w = m.wall_plate_self_weight(p, &m).expect("自重が求まる");
-        assert!((w - 1.0e-3 * (4000.0 * 3000.0 - 2.0e6)).abs() < 1e-6, "{w}");
+        };
+        for (kind, openings, expected_n) in [
+            ("増打ち", vec![], 12_000.0),
+            ("仕上げ", vec![opening], 10_000.0),
+        ] {
+            let mut m = weight_model();
+            let p = &mut m.wall_plates[0];
+            p.openings = openings;
+            p.loads.push(AreaLoad {
+                kind: kind.into(),
+                value: 1.0e-3,
+            });
+            let w_n = m.wall_plate_self_weight(&m.wall_plates[0], &m).unwrap();
+            assert!((w_n - expected_n).abs() < 1e-6, "{kind}: {w_n}");
+        }
     }
 
     #[test]
-    fn test_self_weight_deducts_opening_area() {
-        let mut m = model_with_wall_section();
-        m.add_enclosed_wall_plate_from_nodes(
-            &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-            enclosed_plate(),
-        );
-        assign_zero_boundary_dimensions(&mut m);
-        m.wall_plates[0].section = Some(SectionId(0));
-        m.wall_plates[0].openings = vec![WallOpening {
+    fn test_self_weight_deducts_opening_area_and_adds_opening_weight() {
+        let opening = WallOpening {
             reinforcement: None,
             width: 900.0,
             height: 1200.0,
             offset: Some([1550.0, 0.0]),
-        }];
-        let p = &m.wall_plates[0];
-        let gross_area = 4000.0 * 3000.0;
-        let opening_area = 900.0 * 1200.0;
-        let expected = 150.0 * 2.4e-9 * (gross_area - opening_area) * crate::units::GRAVITY_MM_S2;
-        let w = m.wall_plate_self_weight(p, &m).expect("自重が求まる");
-        assert!(
-            (w - expected).abs() / expected < 1e-9,
-            "自重 {w}（期待値 {expected}）"
-        );
-    }
-
-    fn model_with_wall_section() -> Model {
-        let mut m = model_with_nodes(&[
-            [0.0, 0.0, 0.0],
-            [4000.0, 0.0, 0.0],
-            [4000.0, 0.0, 3000.0],
-            [0.0, 0.0, 3000.0],
-        ]);
-        m.materials.push(Material {
-            approved_rebar: Default::default(),
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "Fc24".into(),
-            category: MaterialCategory::Concrete,
-            young: 23000.0,
-            poisson: 0.2,
-            density: 2.4e-9,
-            shear: None,
-            fc: Some(24.0),
-            fy: None,
-        });
-        m.sections.push(Section {
-            frame_use: None,
-            id: SectionId(0),
-            name: "壁 t150".into(),
-            area: 150.0 * 3000.0,
-            iy: 1.0,
-            iz: 1.0,
-            j: 1.0,
-            depth: 3000.0,
-            width: 150.0,
-            as_y: 1.0,
-            as_z: 1.0,
-            floor: None,
-            panel_thickness: None,
-            thickness: Some(150.0),
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        });
-        m
-    }
-
-    #[test]
-    fn test_self_weight_adds_opening_weight() {
-        let mut m = model_with_wall_section();
-        m.add_enclosed_wall_plate_from_nodes(
-            &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-            enclosed_plate(),
-        );
-        assign_zero_boundary_dimensions(&mut m);
-        m.wall_plates[0].section = Some(SectionId(0));
-        m.wall_plates[0].opening_weight = 1234.0;
-        let p = &m.wall_plates[0];
-        let gross_area = 4000.0 * 3000.0;
-        let base = 150.0 * 2.4e-9 * gross_area * crate::units::GRAVITY_MM_S2;
-        let expected = base + 1234.0;
-        let w = m.wall_plate_self_weight(p, &m).expect("自重が求まる");
-        assert!(
-            (w - expected).abs() / expected < 1e-9,
-            "自重 {w}（期待値 {expected}）"
-        );
+        };
+        // 厚さ150 mm、密度2.4 t/m³。開口控除後は3.9312 t、開口なしは4.32 t。
+        for (openings, opening_weight_n, expected_n) in [
+            (vec![opening], 0.0, 38_551.902_48),
+            (vec![], 1_234.0, 43_598.728),
+        ] {
+            let mut m = weight_model();
+            let p = &mut m.wall_plates[0];
+            p.section = Some(SectionId(0));
+            p.openings = openings;
+            p.opening_weight = opening_weight_n;
+            let w_n = m.wall_plate_self_weight(&m.wall_plates[0], &m).unwrap();
+            assert!(
+                (w_n - expected_n).abs() / expected_n < 1e-9,
+                "自重 {w_n}（期待値 {expected_n}）"
+            );
+        }
     }
 }

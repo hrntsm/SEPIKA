@@ -1,4 +1,5 @@
 use super::*;
+use crate::frame_members::{beam, node};
 use sepika_core::geom::polygon::area_xy;
 use sepika_core::model::{
     DistributionMethod, FloorRegion, MemberLoadKind, OneWayDir, Slab, SlabPlate,
@@ -297,21 +298,13 @@ pub(super) fn make_rect_slab_model(
     w: f64,
 ) -> (Model, Slab) {
     use sepika_core::ids::NodeId;
-    use sepika_core::model::{AreaLoad, Node};
-    let mk = |id: u32, x: f64, y: f64| Node {
-        id: NodeId(id),
-        coord: [x, y, 0.0],
-        restraint: Default::default(),
-        mass: None,
-        story: None,
-        support_spring: None,
-    };
+    use sepika_core::model::AreaLoad;
     let mut model = Model {
         nodes: vec![
-            mk(0, 0.0, 0.0),
-            mk(1, lx, 0.0),
-            mk(2, lx, ly),
-            mk(3, 0.0, ly),
+            node(0, [0.0; 3]),
+            node(1, [lx, 0., 0.]),
+            node(2, [lx, ly, 0.]),
+            node(3, [0., ly, 0.]),
         ],
         ..Default::default()
     };
@@ -549,18 +542,6 @@ fn test_one_way_short_direction_rejects_skewed_parallelogram() {
     }
 }
 
-fn mk_node(id: u32, x: f64, y: f64) -> sepika_core::model::Node {
-    use sepika_core::ids::NodeId;
-    sepika_core::model::Node {
-        id: NodeId(id),
-        coord: [x, y, 0.0],
-        restraint: Default::default(),
-        mass: None,
-        story: None,
-        support_spring: None,
-    }
-}
-
 pub(super) fn polygon_slab_model(
     pts: &[(f64, f64)],
     method: DistributionMethod,
@@ -571,7 +552,7 @@ pub(super) fn polygon_slab_model(
     let nodes: Vec<_> = pts
         .iter()
         .enumerate()
-        .map(|(i, (x, y))| mk_node(i as u32, *x, *y))
+        .map(|(i, (x, y))| node(i as u32, [*x, *y, 0.]))
         .collect();
     let boundary: Vec<NodeId> = (0..pts.len() as u32).map(NodeId).collect();
     let mut model = Model {
@@ -700,14 +681,7 @@ fn test_distribute_region_conserves_total_over_multiple_slabs() {
     .iter()
     .enumerate()
     {
-        model.nodes.push(sepika_core::model::Node {
-            id: NodeId(i as u32),
-            coord: *c,
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
+        model.nodes.push(node(i as u32, *c));
     }
     let plate = SlabPlate {
         method: DistributionMethod::TriTrapezoid,
@@ -756,22 +730,9 @@ fn test_distribute_region_conserves_total_over_multiple_slabs() {
 }
 
 fn push_test_girder(model: &mut Model, section: sepika_core::ids::SectionId, ends: [u32; 2]) {
-    use sepika_core::ids::*;
-    use sepika_core::model::*;
-    model.elements.push(ElementData {
-        id: ElemId(model.elements.len() as u32),
-        kind: ElementKind::Beam,
-        nodes: ends.into_iter().map(NodeId).collect(),
+    model.elements.push(sepika_core::model::ElementData {
         section: Some(section),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
+        ..beam(model.elements.len() as u32, ends[0], ends[1])
     });
 }
 
@@ -962,8 +923,8 @@ fn issue561_halfplane_areas_m2(vertices: [[f64; 2]; 4]) -> [f64; 4] {
 
 #[test]
 fn issue561_product_entry_preserves_geometry_loads_and_physical_edges() {
-    use sepika_core::ids::{ElemId, NodeId};
-    use sepika_core::model::{ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis};
+    use sepika_core::ids::NodeId;
+    use sepika_core::model::ElementData;
     let fixtures = [
         (
             [(0., 0.), (1000., 0.), (1500., 1000.), (500., 1000.)],
@@ -1012,24 +973,13 @@ fn issue561_product_entry_preserves_geometry_loads_and_physical_edges() {
                             model.floor_assignment_regions.regions.clear();
                             model.elements = (0..4)
                                 .map(|e| {
-                                    let mut nodes = [NodeId(e), NodeId((e + 1) % 4)];
+                                    let mut nodes = [e, (e + 1) % 4];
                                     if support_reverse {
                                         nodes.reverse();
                                     }
                                     ElementData {
-                                        id: ElemId(e),
-                                        kind: ElementKind::Beam,
-                                        nodes: nodes.into_iter().collect(),
                                         section: Some(sepika_core::ids::SectionId(0)),
-                                        local_axis: LocalAxis {
-                                            ref_vector: [0., 0., 1.],
-                                        },
-                                        end_cond: [EndCondition::Fixed; 2],
-                                        force_regime: ForceRegime::default(),
-                                        rigid_zone: Default::default(),
-                                        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                                        plastic_zone: None,
-                                        spring: None,
+                                        ..beam(e, nodes[0], nodes[1])
                                     }
                                 })
                                 .collect();

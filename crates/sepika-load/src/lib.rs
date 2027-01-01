@@ -12,3 +12,7 @@ pub mod simple_beam;
 pub mod slab_load;
 pub mod story_gen;
 pub mod wall_plate_load;
+
+#[cfg(test)]
+#[path = "../../sepika-core/tests/support/frame_members.rs"]
+mod frame_members;

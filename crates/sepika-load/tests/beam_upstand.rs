@@ -650,7 +650,7 @@ fn 左右交換と重複候補は総量を変えず同側の異床板候補を�
 }
 
 #[test]
-fn 同じ実配置の対応梁材種と要素表現で嵩上げ増分を変えない() {
+fn 同じ実配置の角形鋼管とh形鋼の梁で嵩上げ増分を変えない() {
     let original = model();
     for shape in [
         SectionShape::SteelBox {
@@ -679,8 +679,6 @@ fn 同じ実配置の対応梁材種と要素表現で嵩上げ増分を変え�
             steel_weight_factor: 1.3,
             ..Default::default()
         });
-        let kind = ElementKind::Beam;
-        m.elements[0].kind = kind;
         assert!((weight(&m) - 2880.).abs() < 1e-7);
     }
 }

@@ -476,7 +476,7 @@ pub(crate) fn secondary_beam_distribution(
                 .ok_or_else(|| {
                     super::floor_support_error(
                         slab,
-                        format!("小梁 {} の材軸がありません", member.0),
+                        format_args!("小梁 {} の材軸がありません", member.0),
                     )
                 })?;
             let [a, b] = t.map(|x| x * span_mm);
@@ -485,7 +485,7 @@ pub(crate) fn secondary_beam_distribution(
             if piece.is_empty() {
                 return Err(super::floor_support_error(
                     slab,
-                    format!("小梁 {} への分配区間が空です", member.0),
+                    format_args!("小梁 {} への分配区間が空です", member.0),
                 ));
             }
             entry

@@ -357,25 +357,11 @@ pub(crate) fn frame_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::dof::Dof6Mask;
+    use crate::frame_members::{beam, node};
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
-    use sepika_core::model::MaterialCategory;
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Material, Node, Section,
-    };
+    use sepika_core::model::{ElementData, LocalAxis, Material, MaterialCategory, Section};
     use sepika_core::section_shape::SectionShape;
     use sepika_core::units::GRAVITY_MM_S2;
-
-    fn simple_node(id: u32, coord: [f64; 3]) -> Node {
-        Node {
-            id: NodeId(id),
-            coord,
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
 
     fn rc_section(area: f64, width: f64, depth: f64) -> Section {
         Section {
@@ -440,19 +426,8 @@ mod tests {
 
     fn beam_elem(id: u32, a: u32, b: u32) -> ElementData {
         ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
             section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
+            ..beam(id, a, b)
         }
     }
 
@@ -484,11 +459,11 @@ mod tests {
                 })
                 .collect(),
             nodes: vec![
-                simple_node(0, [0.0, 0.0, 3000.0]),
-                simple_node(1, [6000.0, 0.0, 3000.0]),
-                simple_node(2, [0.0, 0.0, 0.0]),
-                simple_node(3, [6000.0, 0.0, 0.0]),
-                simple_node(4, [0.0, 4000.0, 3000.0]),
+                node(0, [0.0, 0.0, 3000.0]),
+                node(1, [6000.0, 0.0, 3000.0]),
+                node(2, [0.0, 0.0, 0.0]),
+                node(3, [6000.0, 0.0, 0.0]),
+                node(4, [0.0, 4000.0, 3000.0]),
             ],
             elements: vec![
                 beam_elem(0, 0, 1),
@@ -571,9 +546,9 @@ mod tests {
                 })
                 .collect(),
             nodes: vec![
-                simple_node(0, [0.0, 0.0, 0.0]),
-                simple_node(1, [0.0, 0.0, 3000.0]),
-                simple_node(2, [6000.0, 0.0, 3000.0]),
+                node(0, [0.0, 0.0, 0.0]),
+                node(1, [0.0, 0.0, 3000.0]),
+                node(2, [6000.0, 0.0, 3000.0]),
             ],
             sections: vec![rc_section(400.0 * 600.0, 400.0, 600.0)],
             materials: vec![rc_material()],
@@ -665,10 +640,10 @@ mod tests {
                 })
                 .collect(),
             nodes: vec![
-                simple_node(0, [0.0, 0.0, 0.0]),
-                simple_node(1, [0.0, 0.0, 3500.0]),
-                simple_node(2, [5000.0, 0.0, 3500.0]),
-                simple_node(3, [5000.0, 0.0, 0.0]),
+                node(0, [0.0, 0.0, 0.0]),
+                node(1, [0.0, 0.0, 3500.0]),
+                node(2, [5000.0, 0.0, 3500.0]),
+                node(3, [5000.0, 0.0, 0.0]),
             ],
             sections: vec![rc_section(500.0 * 500.0, 500.0, 500.0)],
             materials: vec![rc_material()],
@@ -805,10 +780,10 @@ mod tests {
                 })
                 .collect(),
             nodes: vec![
-                simple_node(0, [0.0, 0.0, 0.0]),
-                simple_node(1, [0.0, 0.0, 3000.0]),
-                simple_node(2, [4000.0, 0.0, 0.0]),
-                simple_node(3, [0.0, 4000.0, 0.0]),
+                node(0, [0.0, 0.0, 0.0]),
+                node(1, [0.0, 0.0, 3000.0]),
+                node(2, [4000.0, 0.0, 0.0]),
+                node(3, [0.0, 4000.0, 0.0]),
             ],
             sections,
             materials: vec![mat],
@@ -979,7 +954,7 @@ mod tests {
             ),
         ] {
             let mut model = Model {
-                nodes: vec![simple_node(0, [0.0; 3]), simple_node(1, [0.0, 0.0, 3000.0])],
+                nodes: vec![node(0, [0.0; 3]), node(1, [0.0, 0.0, 3000.0])],
                 elements: vec![beam_elem(0, 0, 1)],
                 materials: vec![rc_material()],
                 ..Default::default()

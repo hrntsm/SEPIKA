@@ -24,37 +24,6 @@ pub fn beam_elem_map(model: &Model) -> HashMap<(NodeId, NodeId), ElemId> {
     map
 }
 
-/// `distribute_region`/`distribute_slab_resolved` が返す `BeamLoad`を
-/// 実部材へ解決して `out` へ積む。
-fn push_resolved_loads(
-    loads: Vec<BeamLoad>,
-    beam_map: &HashMap<(NodeId, NodeId), ElemId>,
-    out: &mut Vec<BeamLoad>,
-) {
-    let find_beam = |n0: NodeId, n1: NodeId| -> Option<ElemId> {
-        beam_map.get(&floor::span_node_key(n0, n1)).copied()
-    };
-    for mut bl in loads {
-        match bl.target {
-            LoadTarget::Node(_) => out.push(bl),
-            LoadTarget::Edge(_) => {
-                continue;
-            }
-            LoadTarget::Span {
-                nodes: [n0, n1], ..
-            } => {
-                if bl.elem == ElemId(u32::MAX) {
-                    if let Some(elem) = find_beam(n0, n1) {
-                        bl.elem = elem;
-                    }
-                }
-                out.push(bl);
-            }
-            LoadTarget::Secondary { .. } => out.push(bl),
-        }
-    }
-}
-
 /// 外周スラブの標準床荷重を取付区間の等分布荷重 [N/mm] に変換する。
 /// 用途が未指定なら固定荷重を用いる。対象階や支持部材を確定できなければエラーとする。
 pub fn perimeter_beam_loads(
@@ -174,17 +143,23 @@ pub fn floor_load_receiving_members(model: &Model) -> Result<HashSet<ElemId>, St
 
 pub(crate) fn transfer_loads(
     model: &Model,
-    mut transfer: crate::cascade::SecondaryTransfer,
+    transfer: crate::cascade::SecondaryTransfer,
     beam_map: &HashMap<(NodeId, NodeId), ElemId>,
 ) -> Vec<BeamLoad> {
-    let mut beam_loads = Vec::new();
-    push_resolved_loads(
-        std::mem::take(&mut transfer.leftover_region_loads),
-        beam_map,
-        &mut beam_loads,
-    );
-
     let (nodal_reactions, member_reactions) = transfer.primary_loads(model);
+    let mut beam_loads = transfer.leftover_region_loads;
+    beam_loads.retain_mut(|load| {
+        match load.target {
+            LoadTarget::Edge(_) => return false,
+            LoadTarget::Span { nodes: [i, j], .. } if load.elem == ElemId(u32::MAX) => {
+                if let Some(&elem) = beam_map.get(&floor::span_node_key(i, j)) {
+                    load.elem = elem;
+                }
+            }
+            _ => {}
+        }
+        true
+    });
     for (node, r) in nodal_reactions {
         beam_loads.push(BeamLoad {
             wall_arm_mm: [0.; 3],

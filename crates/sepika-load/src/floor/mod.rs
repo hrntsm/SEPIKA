@@ -72,9 +72,7 @@ impl std::fmt::Display for FloorDistributionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Polygon(error) => error.fmt(f),
-            Self::InvalidBoundary(message) => f.write_str(message),
-            Self::Support(message) => f.write_str(message),
-            Self::SelfWeight(message) => f.write_str(message),
+            Self::InvalidBoundary(message) | Self::Support(message) | Self::SelfWeight(message) => f.write_str(message),
             Self::ShortDirectionOnSquare { slab_id } => write!(
                 f,
                 "床板 {} は X・Y スパンが同寸の正方形のため、短辺方向を決められません。X または Y を指定してください。",
@@ -256,13 +254,13 @@ fn distribute_slab_geometry(
     {
         return Err(floor_support_error(
             slab,
-            format!("床板荷重 {expected_n} N と支持辺への分配合計 {total_n} N が一致しません"),
+            format_args!("床板荷重 {expected_n} N と支持辺への分配合計 {total_n} N が一致しません"),
         ));
     }
     Ok(SlabDistribution { loads, polygon })
 }
 
-fn floor_support_error(slab: &Slab, reason: String) -> FloorDistributionError {
+fn floor_support_error(slab: &Slab, reason: impl std::fmt::Display) -> FloorDistributionError {
     FloorDistributionError::Support(format!("床板 {}: {reason}", slab.id.0))
 }
 
@@ -271,12 +269,12 @@ fn validated_boundary_coords(
     slab: &Slab,
     region: Option<&FloorPlateAssignmentRegion>,
 ) -> Result<Vec<[f64; 3]>, FloorDistributionError> {
-    let invalid = |reason: String| {
+    let invalid = |reason: &str| {
         FloorDistributionError::InvalidBoundary(format!("床板 {}: {reason}", slab.id.0))
     };
-    let region = region.ok_or_else(|| invalid("支持境界なし（全周支持以外は未対応）".into()))?;
+    let region = region.ok_or_else(|| invalid("支持境界なし（全周支持以外は未対応）"))?;
     if region.boundary.len() < 3 {
-        return Err(invalid("支持境界不足（自由辺・支持欠落は未対応）".into()));
+        return Err(invalid("支持境界不足（自由辺・支持欠落は未対応）"));
     }
     let mut intervals = Vec::with_capacity(region.boundary.len());
     for edge in &region.boundary {
@@ -286,20 +284,20 @@ fn validated_boundary_coords(
             .any(|t| !t.is_finite() || *t < 0.0 || *t > 1.0)
             || edge.span[0] == edge.span[1]
         {
-            return Err(invalid("支持辺の有向区間が不正".into()));
+            return Err(invalid("支持辺の有向区間が不正"));
         }
         let (a, b) = model
             .support_member_axis(edge.support)
-            .ok_or_else(|| invalid(format!("支持部材 {:?} の参照不明", edge.support)))?;
+            .ok_or_else(|| invalid(&format!("支持部材 {:?} の参照不明", edge.support)))?;
         if a.iter().chain(b.iter()).any(|x| !x.is_finite()) {
-            return Err(invalid("支持部材の非有限座標".into()));
+            return Err(invalid("支持部材の非有限座標"));
         }
         if let SupportMemberId::Primary(id) = edge.support {
             if model
                 .element(id)
                 .is_none_or(|e| !e.kind.is_primary_frame_support() || e.nodes.len() != 2)
             {
-                return Err(invalid(format!(
+                return Err(invalid(&format!(
                     "支持部材 {} は2節点の曲げ線材ではありません",
                     id.0
                 )));
@@ -321,7 +319,7 @@ fn validated_boundary_coords(
         let start = intervals[(i + 1) % intervals.len()].0;
         if (0..2).any(|k| (end[k] - start[k]).abs() > tolerance) {
             return Err(invalid(
-                "支持辺が閉じていない（開口・自由辺・支持欠落は未対応）".into(),
+                "支持辺が閉じていない（開口・自由辺・支持欠落は未対応）",
             ));
         }
     }
@@ -345,20 +343,15 @@ fn resolve_edges_to_span(
     loads
         .into_iter()
         .map(|mut bl| {
+            let unresolved = || floor_support_error(slab, "支持辺の参照を解決できません");
             let LoadTarget::Edge(k) = bl.target else {
-                return Err(floor_support_error(
-                    slab,
-                    "支持辺の参照を解決できません".into(),
-                ));
+                return Err(unresolved());
             };
-            let Some(boundary) = region.and_then(|region| region.boundary.get(k)) else {
-                return Err(floor_support_error(
-                    slab,
-                    "支持辺の参照を解決できません".into(),
-                ));
-            };
+            let boundary = region
+                .and_then(|region| region.boundary.get(k))
+                .ok_or_else(unresolved)?;
             let (a, b) = model.support_member_axis(boundary.support).ok_or_else(|| {
-                floor_support_error(slab, format!("支持辺 {k} の材軸がありません"))
+                floor_support_error(slab, format_args!("支持辺 {k} の材軸がありません"))
             })?;
             let fraction = (boundary.span[1] - boundary.span[0]).abs();
             let actual_length = sepika_core::geom::vec3::dist(a, b) * fraction;
@@ -397,7 +390,7 @@ fn resolve_edges_to_span(
                         .ok_or_else(|| {
                             floor_support_error(
                                 slab,
-                                format!("支持辺 {k} の部材 {} が不正です", elem.0),
+                                format_args!("支持辺 {k} の部材 {} が不正です", elem.0),
                             )
                         })?;
                     bl.target = LoadTarget::Span {
@@ -428,7 +421,7 @@ fn resolve_edges_to_span(
                             if receiver.is_some() {
                                 return Err(floor_support_error(
                                     slab,
-                                    format!("支持辺 {k} に複数の小梁が重なります"),
+                                    format_args!("支持辺 {k} に複数の小梁が重なります"),
                                 ));
                             }
                             receiver = Some(LoadTarget::Secondary {

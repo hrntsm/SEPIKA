@@ -7,8 +7,6 @@
 //! **中間集中荷重**（`MemberLoadKind::Point`。大梁の CMQ）へ変換する。
 
 use sepika_core::ids::ElemId;
-#[cfg(test)]
-use sepika_core::model::ElementKind;
 use sepika_core::model::{MemberLoad, MemberLoadKind, Model, NodalLoad};
 
 /// 節点が大梁のスパン上にあるかを判定する側が候補とする 2 節点の主架構支持材（Beam）
@@ -277,46 +275,16 @@ pub const SPAN_TOL_MM: f64 = sepika_core::geom::MEMBER_AXIS_TOL_MM;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::dof::Dof6Mask;
+    use crate::frame_members::{beam, node};
     use sepika_core::ids::NodeId;
-    use sepika_core::model::{ElementData, EndCondition, ForceRegime, LocalAxis, Node};
-
-    fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [x, y, z],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn beam(id: u32, a: u32, b: u32) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
 
     #[test]
     fn test_resolve_nodal_to_primary_converts_span_node() {
         let model = Model {
             nodes: vec![
-                node(0, 0.0, 0.0, 0.0),
-                node(1, 6000.0, 0.0, 0.0),
-                node(2, 2000.0, 0.0, 0.0),
+                node(0, [0.0, 0.0, 0.0]),
+                node(1, [6000.0, 0.0, 0.0]),
+                node(2, [2000.0, 0.0, 0.0]),
             ],
             elements: vec![beam(0, 0, 1)],
             ..Default::default()
@@ -347,7 +315,7 @@ mod tests {
     #[test]
     fn test_beam_span_position_skips_dangling_element() {
         let model = Model {
-            nodes: vec![node(0, 0.0, 0.0, 0.0), node(1, 6000.0, 0.0, 0.0)],
+            nodes: vec![node(0, [0.0, 0.0, 0.0]), node(1, [6000.0, 0.0, 0.0])],
             elements: vec![beam(0, 99, 98), beam(1, 0, 1)],
             ..Default::default()
         };
@@ -359,9 +327,9 @@ mod tests {
     fn test_resolve_nodal_to_primary_keeps_unresolvable() {
         let model = Model {
             nodes: vec![
-                node(0, 0.0, 0.0, 0.0),
-                node(1, 6000.0, 0.0, 0.0),
-                node(2, 3000.0, 5000.0, 0.0),
+                node(0, [0.0, 0.0, 0.0]),
+                node(1, [6000.0, 0.0, 0.0]),
+                node(2, [3000.0, 5000.0, 0.0]),
             ],
             elements: vec![beam(0, 0, 1)],
             ..Default::default()
@@ -379,38 +347,19 @@ mod tests {
 #[cfg(test)]
 mod segment_tests {
     use super::*;
-    use sepika_core::ids::{NodeId, SectionId};
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node,
-    };
+    use crate::frame_members::{beam, node};
+    use sepika_core::ids::SectionId;
+    use sepika_core::model::ElementData;
 
     fn model_with(xs: &[f64], beams: &[(u32, u32)]) -> Model {
         let mut m = Model::default();
         for (i, x) in xs.iter().enumerate() {
-            m.nodes.push(Node {
-                id: NodeId(i as u32),
-                coord: [*x, 0.0, 0.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            });
+            m.nodes.push(node(i as u32, [*x, 0.0, 0.0]));
         }
         for (k, (i, j)) in beams.iter().enumerate() {
             m.elements.push(ElementData {
-                id: ElemId(k as u32),
-                kind: ElementKind::Beam,
-                nodes: [NodeId(*i), NodeId(*j)].into_iter().collect(),
                 section: Some(SectionId(0)),
-                local_axis: LocalAxis {
-                    ref_vector: [0.0, 0.0, 1.0],
-                },
-                end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::default(),
-                rigid_zone: Default::default(),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                plastic_zone: None,
-                spring: None,
+                ..beam(k as u32, *i, *j)
             });
         }
         m

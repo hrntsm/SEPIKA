@@ -1,41 +1,21 @@
 //! 要素にならない壁版の自重分配のテスト。
 
 use super::*;
+use crate::frame_members::node;
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, WallPlateId, WallRegionId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis, Material,
-    MaterialCategory, Node, SecondaryMember, SecondaryMemberKind, WallPlate, WallRegion,
+    ElementData, FrameSectionUse, Material, MaterialCategory, SecondaryMember, SecondaryMemberKind,
+    WallPlate, WallRegion,
 };
 
-const T: f64 = 150.0;
-const RHO: f64 = 2.4e-9;
-
-fn node(id: u32, x: f64, z: f64) -> Node {
-    Node {
-        id: NodeId(id),
-        coord: [x, 0.0, z],
-        restraint: Default::default(),
-        mass: None,
-        story: None,
-        support_spring: None,
-    }
-}
+const THICKNESS_MM: f64 = 150.0;
+// 4 m × 3 m × 0.15 m の壁、質量 4.32 t。
+const FULL_WEIGHT_N: f64 = 42_364.728;
 
 fn beam(id: u32, a: u32, b: u32) -> ElementData {
     ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
         section: Some(SectionId(1)),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
+        ..crate::frame_members::beam(id, a, b)
     }
 }
 
@@ -72,14 +52,17 @@ fn bay() -> Model {
         (4, 2000.0, 0.0),
         (5, 2000.0, 3000.0),
     ] {
-        m.nodes.push(node(id, x, z));
+        m.nodes.push(node(id, [x, 0.0, z]));
     }
     m.elements = vec![beam(0, 0, 3), beam(1, 1, 2), beam(2, 0, 1), beam(3, 3, 2)];
     let mut wall_sec = sepika_core::section_shape::SectionShape::RcWall {
-        thickness: T,
+        thickness: THICKNESS_MM,
         bars: {
             use sepika_core::section_shape::{StandardRebar, WallBar, WallBars};
-            WallBars::both(WallBar::single(StandardRebar::D10, 71.33 / (T * 0.0025)))
+            WallBars::both(WallBar::single(
+                StandardRebar::D10,
+                71.33 / (THICKNESS_MM * 0.0025),
+            ))
         },
     }
     .to_section(SectionId(0), "W150".into());
@@ -111,17 +94,12 @@ fn bay() -> Model {
         category: MaterialCategory::Concrete,
         young: 22000.0,
         poisson: 0.2,
-        density: RHO,
+        density: 2.4e-9,
         shear: None,
         fc: Some(24.0),
         fy: None,
     }];
     m
-}
-
-/// 壁全体（4000×3000×150）の自重 [N]。
-fn full_weight() -> f64 {
-    4000.0 * 3000.0 * T * RHO * sepika_core::units::GRAVITY_MM_S2
 }
 
 /// 間柱で 2 枚に分割された壁領域を作る。
@@ -200,6 +178,7 @@ fn missing_clear_width_support_blocks_the_post_that_needs_the_wall_load() {
             model.elements[0].section = Some(SectionId(2));
             model.sections[2].material = None;
         }
+        assert!(wall_plates_without_load_path(&model).is_empty());
         let strict = distribute_enclosed_wall_plates(&model).unwrap_err();
         assert!(
             strict.contains("壁版 0") && strict.contains(&format!("周辺支持材の{reference}")),
@@ -212,6 +191,7 @@ fn missing_clear_width_support_blocks_the_post_that_needs_the_wall_load() {
 
     model.sections[2].material = Some(MaterialId(0));
     model.wall_plates[0].opening_weight = f64::NAN;
+    assert!(wall_plates_without_load_path(&model).is_empty());
     assert!(matches!(
         crate::cascade::solve_for_design(&model, |_| 0., true),
         Err(FloorDistributionError::SelfWeight(reason)) if reason.contains("開口部重量")
@@ -231,7 +211,9 @@ fn 分割壁は単独の接続柱へ全量を渡し複数辺の場合は負担�
     assert!(dl_ratios(&model, &model.wall_plates[0])
         .unwrap_err()
         .contains("矛盾"));
+    assert_eq!(wall_plates_without_load_path(&model), vec![WallPlateId(0)]);
     model.wall_plates[0].self_weight_shares = vec![0., 0.25, 0.75, 0.];
+    assert!(wall_plates_without_load_path(&model).is_empty());
     let loads = distribute_enclosed_wall_plates(&model).unwrap();
     assert_eq!(loads.primary.len(), 3);
     for (id, weight_n, lo, hi) in [
@@ -266,11 +248,16 @@ fn 領域を覆う壁版も明示dl支持へ一度だけ分配する() {
         wall_plate_ids: vec![WallPlateId(0)],
         posts: Vec::new(),
     }];
-    assert!(m.wall_plate_covers_region(&m.wall_plates[0]));
+    let plate = &m.wall_plates[0];
+    assert!(m.wall_plate_covers_region(plate));
+    let design_n = m.wall_plate_self_weight(plate, &m).unwrap();
+    let physical_n = m.wall_plate_physical_weight(plate, &m).unwrap();
+    assert!((design_n - FULL_WEIGHT_N).abs() < 1e-6);
+    assert!((physical_n - 43_200.0).abs() < 1e-6);
     let out = distribute_enclosed_wall_plates(&m).unwrap();
     assert!(out.posts.is_empty());
     assert_eq!(out.primary.len(), 1);
-    assert!((out.primary[0].cmq.q_i + out.primary[0].cmq.q_j - full_weight()).abs() < 1e-6);
+    assert!((out.primary[0].cmq.q_i + out.primary[0].cmq.q_j - FULL_WEIGHT_N).abs() < 1e-6);
 }
 
 #[test]
@@ -313,10 +300,7 @@ fn 領域を覆っても断面が無ければ分配の対象になる() {
         })
         .sum();
     let total = primary_total + post_total;
-    let expected = m
-        .wall_plate_self_weight(&m.wall_plates[0], &m)
-        .expect("仕上げ分の自重が求まる");
-    assert!(expected > 0.0, "仕上げ分の自重が 0 になっている");
+    let expected = 12_000.0;
     assert!(
         (total - expected).abs() / expected < 1e-9,
         "分配の総和={total} expected={expected}"
@@ -342,7 +326,7 @@ fn 間柱で分割された壁は左右の鉛直辺へ半分ずつ配る() {
         })
         .sum();
     assert!(
-        (post_total - full_weight() / 2.0).abs() / full_weight() < 1e-9,
+        (post_total - FULL_WEIGHT_N / 2.0).abs() / FULL_WEIGHT_N < 1e-9,
         "間柱は壁全体の 1/2 を受ける: {post_total}"
     );
 
@@ -355,11 +339,11 @@ fn 間柱で分割された壁は左右の鉛直辺へ半分ずつ配る() {
         })
         .sum();
     assert!(
-        (primary_total - full_weight() / 2.0).abs() / full_weight() < 1e-9,
+        (primary_total - FULL_WEIGHT_N / 2.0).abs() / FULL_WEIGHT_N < 1e-9,
         "左右の柱は合わせて壁全体の 1/2 を受ける: {primary_total}"
     );
     assert!(
-        (post_total + primary_total - full_weight()).abs() / full_weight() < 1e-9,
+        (post_total + primary_total - FULL_WEIGHT_N).abs() / FULL_WEIGHT_N < 1e-9,
         "総和保存"
     );
 }
@@ -393,6 +377,9 @@ fn 梁際スリットで切れた辺に負担率を指定すると振り替え�
         crate::cascade::SelfWeightBasis::Design
     )
     .is_err());
+
+    m.wall_plates[0].section = None;
+    assert!(wall_plates_without_load_path(&m).is_empty());
 }
 
 #[test]
@@ -408,8 +395,8 @@ fn 指定した辺の負担率どおりに壁自重を配る() {
     assert_eq!(out.len(), 2);
     assert_eq!(out[0].support, SupportMemberId::Primary(ElemId(2)));
     assert_eq!(out[1].support, SupportMemberId::Primary(ElemId(3)));
-    assert!((out[0].total - full_weight() * 0.75).abs() < 1e-6);
-    assert!((out[1].total - full_weight() * 0.25).abs() < 1e-6);
+    assert!((out[0].total - FULL_WEIGHT_N * 0.75).abs() < 1e-6);
+    assert!((out[1].total - FULL_WEIGHT_N * 0.25).abs() < 1e-6);
 }
 
 #[test]
@@ -430,7 +417,7 @@ fn 負担率を明示した壁版は梁際スリットで切れていない上�
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].support, SupportMemberId::Primary(support));
         assert!(out[0].post().is_none());
-        assert!((out[0].total - full_weight()).abs() / full_weight() < 1e-9);
+        assert!((out[0].total - FULL_WEIGHT_N).abs() / FULL_WEIGHT_N < 1e-9);
     }
 }
 
@@ -496,7 +483,7 @@ fn 支持区間が重複しても割当領域の支持部材へ配る() {
         "重複する大梁ではなく割当領域の支持部材へ配る"
     );
     assert!(
-        (out[0].total - full_weight()).abs() / full_weight() < 1e-9,
+        (out[0].total - FULL_WEIGHT_N).abs() / FULL_WEIGHT_N < 1e-9,
         "全量を配る: {}",
         out[0].total
     );
@@ -520,20 +507,20 @@ fn dl支持反力は総和を保存する() {
 
     let sum: f64 = node_weight.iter().sum();
     assert!(
-        (sum - full_weight()).abs() / full_weight() < 1e-9,
+        (sum - FULL_WEIGHT_N).abs() / FULL_WEIGHT_N < 1e-9,
         "総和保存: {sum}"
     );
     // 左右の壁版がそれぞれ半分を間柱へ伝えるため、間柱の各端は全重量の1/4、四隅は各1/8。
     for n in [4, 5] {
         assert!(
-            (node_weight[n] - full_weight() / 4.0).abs() / full_weight() < 1e-9,
+            (node_weight[n] - FULL_WEIGHT_N / 4.0).abs() / FULL_WEIGHT_N < 1e-9,
             "間柱端 {n}: {}",
             node_weight[n]
         );
     }
     for n in [0, 1, 2, 3] {
         assert!(
-            (node_weight[n] - full_weight() / 8.0).abs() / full_weight() < 1e-9,
+            (node_weight[n] - FULL_WEIGHT_N / 8.0).abs() / FULL_WEIGHT_N < 1e-9,
             "柱側 {n}: {}",
             node_weight[n]
         );
@@ -671,7 +658,7 @@ fn selected_unresolved_wall_support_blocks_dl_without_blocking_wall_weight() {
         if section.is_some() {
             assert!(error.contains("用途"), "{error}");
             let weight = model.wall_weight(&model.wall_plates[0]).unwrap();
-            assert!((weight.totals.design_n - full_weight()).abs() < 1e-6);
+            assert!((weight.totals.design_n - FULL_WEIGHT_N).abs() < 1e-6);
         }
         assert_eq!(model.wall_plates[0], initial);
         assert_eq!(model.wall_assignment_regions, assignment);
@@ -738,7 +725,7 @@ fn 間柱端が梁中間にある壁版も割当領域の支持部材へ自重�
         })
         .sum();
     assert!(
-        (post_total - full_weight()).abs() / full_weight() < 1e-9,
+        (post_total - FULL_WEIGHT_N).abs() / FULL_WEIGHT_N < 1e-9,
         "2 枚合計で壁全体の自重が間柱へ渡る: {post_total}"
     );
     assert!(

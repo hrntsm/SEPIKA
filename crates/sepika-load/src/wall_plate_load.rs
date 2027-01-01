@@ -12,7 +12,7 @@ use sepika_core::model::{
     MemberLoadKind, Model, SupportMemberId, WallPlate, WallWeight, WallWeightError,
 };
 
-use crate::cascade::{SecondaryKey, SupportIssues};
+use crate::cascade::{SecondaryKey, SelfWeightBasis, SupportIssues};
 
 use crate::floor::{fem_uniform, BeamLoad, FloorDistributionError, LoadShape, LoadTarget};
 
@@ -179,7 +179,7 @@ pub fn slit_specification_is_reflected(model: &Model, plate: &WallPlate) -> bool
 fn edge_shares_with(
     model: &Model,
     plate: &WallPlate,
-    basis: crate::cascade::SelfWeightBasis,
+    basis: SelfWeightBasis,
 ) -> Result<Vec<WallEdgeShare>, String> {
     edge_shares(model, plate, basis, &mut SupportIssues::default())
         .map(|d| d.map_or_else(Vec::new, |v| v.shares))
@@ -194,7 +194,7 @@ pub(crate) struct WallDistribution {
 fn edge_shares(
     model: &Model,
     plate: &WallPlate,
-    basis: crate::cascade::SelfWeightBasis,
+    basis: SelfWeightBasis,
     issues: &mut SupportIssues,
 ) -> Result<Option<WallDistribution>, FloorDistributionError> {
     let weight = match model.wall_weight_checked(plate) {
@@ -211,21 +211,31 @@ fn edge_shares(
         }
         Err(error) => return Err(FloorDistributionError::SelfWeight(error.to_string())),
     };
-    let (shares, _) = if model.wall_divided(plate.id) {
-        divided_shares(model, plate, &weight, basis)?
-    } else {
-        distribute_weight(model, plate, &weight, basis, issues, None)?
-    };
+    let (shares, _) = wall_shares(model, plate, &weight, basis, issues)?;
     Ok(Some(WallDistribution { weight, shares }))
 }
 
 type Distribution = Result<(Vec<WallEdgeShare>, Vec<f64>), FloorDistributionError>;
 
+fn wall_shares(
+    model: &Model,
+    plate: &WallPlate,
+    weight: &WallWeight,
+    basis: SelfWeightBasis,
+    issues: &mut SupportIssues,
+) -> Distribution {
+    if model.wall_divided(plate.id) {
+        divided_shares(model, plate, weight, basis)
+    } else {
+        distribute_weight(model, plate, weight, basis, issues, None)
+    }
+}
+
 fn divided_shares(
     model: &Model,
     plate: &WallPlate,
     weight: &WallWeight,
-    basis: crate::cascade::SelfWeightBasis,
+    basis: SelfWeightBasis,
 ) -> Distribution {
     let g = model
         .wall_diagram(plate)
@@ -297,13 +307,13 @@ fn distribute_weight(
     model: &Model,
     plate: &WallPlate,
     weight: &WallWeight,
-    basis: crate::cascade::SelfWeightBasis,
+    basis: SelfWeightBasis,
     issues: &mut SupportIssues,
     connected: Option<[bool; 4]>,
 ) -> Distribution {
     let total = match basis {
-        crate::cascade::SelfWeightBasis::Design => weight.totals.design_n,
-        crate::cascade::SelfWeightBasis::MassEquiv => weight.totals.physical_n,
+        SelfWeightBasis::Design => weight.totals.design_n,
+        SelfWeightBasis::MassEquiv => weight.totals.physical_n,
     };
     if total <= 0.0 && connected.is_none() {
         return Ok((vec![], vec![]));
@@ -421,7 +431,7 @@ pub fn dl_ratios(model: &Model, plate: &WallPlate) -> Result<Vec<f64>, String> {
             model,
             plate,
             &model.wall_weight(plate)?,
-            crate::cascade::SelfWeightBasis::Design,
+            SelfWeightBasis::Design,
         )
         .map(|(_, ratios)| ratios)
         .map_err(|e| e.to_string());
@@ -614,27 +624,27 @@ fn midpoint_ratios(w: &WallWeight, cut: f64) -> Result<[f64; 2], FloorDistributi
 
 /// 要素にならない全壁版の自重を分配する（設計重量基準）。
 pub fn distribute_enclosed_wall_plates(model: &Model) -> Result<EnclosedWallLoads, String> {
-    distribute_enclosed_wall_plates_with_basis(model, crate::cascade::SelfWeightBasis::Design)
+    distribute_enclosed_wall_plates_with_basis(model, SelfWeightBasis::Design)
 }
 
-/// [`distribute_enclosed_wall_plates`] の自重基準（[`crate::cascade::SelfWeightBasis`]）を
+/// [`distribute_enclosed_wall_plates`] の自重基準（[`SelfWeightBasis`]）を
 /// 選べる版。支持経路・負担率は基準によらず同じで、躯体の単位体積重量だけが変わる。
 pub fn distribute_enclosed_wall_plates_with_basis(
     model: &Model,
-    basis: crate::cascade::SelfWeightBasis,
+    basis: SelfWeightBasis,
 ) -> Result<EnclosedWallLoads, String> {
     enclosed_wall_loads(model, basis, &mut SupportIssues::default()).map_err(|e| e.to_string())
 }
 
 pub(crate) fn enclosed_wall_loads(
     model: &Model,
-    basis: crate::cascade::SelfWeightBasis,
+    basis: SelfWeightBasis,
     issues: &mut SupportIssues,
 ) -> Result<EnclosedWallLoads, FloorDistributionError> {
     model
         .validate_wall_primary_materials()
         .map_err(FloorDistributionError::SelfWeight)?;
-    if basis == crate::cascade::SelfWeightBasis::Design {
+    if basis == SelfWeightBasis::Design {
         for plate in &model.wall_plates {
             model
                 .validate_wall_design_self_weight(plate)
@@ -651,7 +661,7 @@ pub(crate) fn enclosed_wall_loads(
 pub(crate) fn append_wall(
     model: &Model,
     plate: &WallPlate,
-    basis: crate::cascade::SelfWeightBasis,
+    basis: SelfWeightBasis,
     issues: &mut SupportIssues,
     out: &mut EnclosedWallLoads,
 ) -> Result<Option<WallDistribution>, FloorDistributionError> {
@@ -782,7 +792,7 @@ pub fn accumulate_wall_and_secondary_dl_weight(
     accumulate_wall_and_secondary_with_basis(
         model,
         |_, id, n| node_weight[id.index()] += n,
-        crate::cascade::SelfWeightBasis::Design,
+        SelfWeightBasis::Design,
         false,
     )
 }
@@ -797,7 +807,7 @@ pub fn accumulate_wall_and_secondary_dl_mass_equiv(
     accumulate_wall_and_secondary_with_basis(
         model,
         |_, id, n| node_mass[id.index()] += n,
-        crate::cascade::SelfWeightBasis::MassEquiv,
+        SelfWeightBasis::MassEquiv,
         false,
     )
 }
@@ -806,7 +816,7 @@ pub fn accumulate_wall_and_secondary_dl_mass_equiv(
 pub(crate) fn accumulate_wall_and_secondary_with_basis(
     model: &Model,
     mut add: impl FnMut(Option<sepika_core::ids::ElemId>, sepika_core::ids::NodeId, f64),
-    basis: crate::cascade::SelfWeightBasis,
+    basis: SelfWeightBasis,
     resolve_to_primary: bool,
 ) -> Result<(), String> {
     model.validate_wall_primary_materials()?;
@@ -882,10 +892,18 @@ pub fn wall_plates_without_load_path(model: &Model) -> Vec<WallPlateId> {
         .wall_plates
         .iter()
         .filter(|plate| {
-            model
-                .wall_plate_self_weight(plate, model)
-                .is_some_and(|w| w > 0.0)
-                && edge_shares_with(model, plate, crate::cascade::SelfWeightBasis::Design).is_err()
+            let Ok(weight) = model.wall_weight_checked(plate) else {
+                return false;
+            };
+            weight.totals.design_n > 0.0
+                && wall_shares(
+                    model,
+                    plate,
+                    &weight,
+                    SelfWeightBasis::Design,
+                    &mut SupportIssues::default(),
+                )
+                .is_err()
         })
         .map(|plate| plate.id)
         .collect()
