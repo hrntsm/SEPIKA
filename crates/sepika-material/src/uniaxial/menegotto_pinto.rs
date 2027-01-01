@@ -1,9 +1,5 @@
-//! Menegotto–Pinto モデル（バウシンガー効果を滑らかに表現する鉄筋・鋼材履歴）。
-//!
-//! 基本式は Menegotto & Pinto (1973) の 2 漸近線を結ぶ滑らかな遷移曲線、
-//! 履歴反転時の漸近線交点の更新則・曲率パラメータ R の劣化則・等方硬化則は
-//! Filippou, Popov & Bertero (1983, EERC 83-19) に従う（OpenSees Steel02 と
-//! 同一のアルゴリズム）。
+//! Menegotto–Pinto モデルによる鉄筋・鋼材の一軸履歴。
+//! 載荷方向の反転に応じて漸近線の交点と遷移曲線の曲率を更新する。
 
 use crate::state_serde::impl_material_serde;
 use crate::uniaxial::UniaxialMaterial;
