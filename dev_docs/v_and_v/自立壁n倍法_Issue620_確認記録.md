@@ -48,9 +48,9 @@ GUI/CSVは `summary::seismic_story_metrics` がX/Y地震静的と採用長期組
 
 管理担当が2026-10-25に公開元を実取得して確認した記録を共有した。資料は採用例であり法令上唯一の方法とは扱わない。追加除外規則や指定柱方式は採用しない。
 
-- [公開計算資料 §7](https://kke-resp-team.github.io/resp-d-docs/calculation2/03_stress_analysis/03_eccentricity_ratio/index.html): 層内合算式。
-- [公開Q&A BUS00620](https://support.kozo.co.jp/support/disp.php?p1=1539&q2=bus): 層・方向別の合算と柱総面積0の診断。1539はURL識別であり文書番号ではない。
-- [公開Q&A NBUS00064](https://support.kozo.co.jp/support/disp.php?p1=3736): RC対象・柱選択等の運用条件。そこでのRC/CFT限定やその他の除外条件を本実装へ横断適用していない。
+- 公開計算資料 §7: 層内合算式。
+- 公開Q&Aで層・方向別の合算と柱総面積0の診断を確認。
+- 公開Q&AでRC対象・柱選択等の運用条件を確認。そこでのRC/CFT限定やその他の除外条件を本実装へ横断適用していない。
 
 2020年版技術基準解説書付録1-3.1 (9)⑤は原書未閲覧。2020/2025年版適合確認済みとはしない。Rs接続調査は[Issue #740](https://github.com/hrntsm/SEPIKA/issues/740)へ分離したままである。
 
