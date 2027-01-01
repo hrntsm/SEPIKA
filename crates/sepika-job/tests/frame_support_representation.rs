@@ -104,7 +104,7 @@ fn set_plate_section(model: &mut Model, wall: bool) {
 #[test]
 fn 版荷重の合力と一次モーメントは準備で変わらない() {
     for wall in [false, true] {
-        let mut model = fixture::with_plate(wall, [ElementKind::Beam; 4]);
+        let mut model = fixture::with_plate(wall);
         fixture::assert_geometry(&model, wall);
         set_plate_section(&mut model, wall);
         let before = (
@@ -167,7 +167,7 @@ fn 版荷重の合力と一次モーメントは準備で変わらない() {
 fn 中間アンカーの両端支持二次材と二分割版は準備後も支持と荷重を保持する() {
     use sepika_core::ids::*;
     for wall in [false, true] {
-        let mut model = fixture::with_plate(wall, [ElementKind::Beam; 4]);
+        let mut model = fixture::with_plate(wall);
         let mut slabs = model.slabs.clone();
         let mut walls = model.wall_plates.clone();
         model.slabs.clear();

@@ -1,12 +1,11 @@
 #[path = "../../sepika-core/tests/support/frame_support_model.rs"]
 mod fixture;
-use sepika_core::model::ElementKind;
 use sepika_io::ovika::{load_ovika, save_ovika, OvikaExtras};
 
 #[test]
 fn 床壁版の支持境界は実ovika保存読込再構築で保持する() {
     for wall in [false, true] {
-        let model = fixture::with_plate(wall, [ElementKind::Beam; 4]);
+        let model = fixture::with_plate(wall);
         let path =
             std::env::temp_dir().join(format!("sepika-597-{}-{wall}.ovika", std::process::id()));
         save_ovika(&path, &model, OvikaExtras::default()).unwrap();

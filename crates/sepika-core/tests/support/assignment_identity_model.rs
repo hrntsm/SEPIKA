@@ -1,40 +1,17 @@
-use super::core_fixture_api as sepika_core;
 use sepika_core::ids::{ElemId, NodeId, SecondaryMemberId, SlabId, WallPlateId};
 use sepika_core::model::*;
+
+use crate::frame_members;
+pub(crate) use frame_members::beam as beam_element;
 
 pub fn model_with_nodes(coords_mm: &[[f64; 3]]) -> Model {
     Model {
         nodes: coords_mm
             .iter()
             .enumerate()
-            .map(|(i, &coord)| Node {
-                id: NodeId(i as u32),
-                coord,
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            })
+            .map(|(i, &coord_mm)| frame_members::node(i as u32, coord_mm))
             .collect(),
         ..Default::default()
-    }
-}
-
-pub fn beam_element(id: u32, a: u32, b: u32) -> ElementData {
-    ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
-        section: None,
-        local_axis: LocalAxis {
-            ref_vector: [0., 0., 1.],
-        },
-        end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
     }
 }
 

@@ -1,13 +1,12 @@
 #[path = "../../sepika-core/tests/support/frame_support_model.rs"]
 mod fixture;
 use sepika_core::ids::NodeId;
-use sepika_core::model::ElementKind;
 use sepika_edit::{SetNodeCoord, UndoStack};
 
 #[test]
 fn 床壁は節点編集再構築undo_redoで版と支持区間を保持する() {
     for wall in [false, true] {
-        let mut model = fixture::with_plate(wall, [ElementKind::Beam; 4]);
+        let mut model = fixture::with_plate(wall);
         let before = model.clone();
         let mut undo = UndoStack::new();
         assert!(
