@@ -12,7 +12,7 @@
 | [0261](../0261-design-execution.md) | 荷重組合せ ID と解析・検定の対応。検証済み静的入力と荷重状態の共有 | — |
 | [0258](../0258-static-case-design.md) | ケース別の解析応答から検定用の応力を組み立てる | — |
 | [0200](../0200-use-consistent-load-projection-cutoff.md) | 等価節点力と検定用の断面力回復で方向成分の打ち切りを共有する | — |
-| [0082](../0082-full-long-term-initial-load.md) | 長期初期状態を全量1回の静的求解で確定する | — |
+| [0082](../0082-full-long-term-initial-load.md) | 長期初期状態を全量1回の静的求解で確定する | [0371](../0371-common-initial-equilibrium.md) |
 | [0077](../0077-beam-centerline-slab-upstand.md) | 梁の床板嵩上げを中心線上端と水平投影幅で算定する | — |
 | [0050](../0050-wall-weight-purpose-partitions.md) | 壁版の物理総量からDL支持と地震用階帯を独立生成する | — |
 | [0046](../0046-polygon-floor-finite-segment-integration.md) | 全周支持の凹形床を有限線分最近接と境界実面積で分配し、モデル差と格子誤差を区別する | — |
