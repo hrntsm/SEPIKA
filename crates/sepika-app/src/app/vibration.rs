@@ -47,8 +47,9 @@ pub(crate) fn vibration_settings(cfg: AnalysisSettings, lumped: bool) -> Analysi
         relevant.spatial_lumped_stiffness = cfg.lumped_stiffness_source();
         relevant.lumped_dir = cfg.lumped_dir;
         relevant.lumped_nonlinear = cfg.lumped_nonlinear;
-        relevant.lumped_secant_ratio = cfg.lumped_secant_ratio;
-        relevant.lumped_target_drift_angle = cfg.lumped_target_drift_angle;
+        if cfg.lumped_nonlinear {
+            relevant.lumped_fit_method = cfg.lumped_fit_method;
+        }
         relevant.lumped_n_modes = cfg.lumped_n_modes;
         relevant.lumped_th_dt = cfg.lumped_th_dt;
         relevant.lumped_damping_basis = cfg.lumped_damping_basis;

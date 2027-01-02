@@ -391,8 +391,7 @@ mod tests {
             source: LumpedStiffnessSource::StoryQd,
             dir,
             nonlinear: false,
-            secant_ratio: 0.75,
-            target_drift_angle: 1.0 / 200.0,
+            fit_method: Default::default(),
             res_x: Some(r),
             res_y: Some(r),
             po_x: None,
@@ -735,17 +734,14 @@ mod tests {
             sensitivity_cfg.push_steps = steps;
             let sensitivity_po =
                 crate::compute::compute_pushover(plastic_frame.clone(), sensitivity_cfg).unwrap();
-            for target in [1.0 / 250.0, 1.0 / 200.0, 1.0 / 150.0] {
-                let sensitivity_input = LumpedMassBuildInput {
-                    po_x: Some(&sensitivity_po),
-                    target_drift_angle: target,
-                    ..plastic_input
-                };
-                let identified = build(sensitivity_input).unwrap();
-                let fit = identified.identifications[0].fit;
-                near(fit.skeleton.k1, nonlinear.stories[0].skeleton.k1);
-                println!("SENSITIVITY steps={steps} R={target} dy={} Kp={} interval={:?} Darea={} Dfit={} error={}",fit.skeleton.d2,fit.skeleton.k3(),fit.interval,fit.options.area_limit,fit.options.identification_limit,fit.normalized_rmse);
-            }
+            let identified = build(LumpedMassBuildInput {
+                po_x: Some(&sensitivity_po),
+                ..plastic_input
+            })
+            .unwrap();
+            let fit = identified.identifications[0].fit;
+            near(fit.skeleton.k1, nonlinear.stories[0].skeleton.k1);
+            assert!(fit.normalized_rmse <= 0.05);
         }
 
         println!("FRAME identified {:?}", nonlinear.identifications);
@@ -839,7 +835,7 @@ mod tests {
         res: &StaticOnce,
         dir: SeismicDir,
         spatial: bool,
-    ) -> (PushoverResult, f64) {
+    ) -> PushoverResult {
         use sepika_solver::nonlinear::pushover::{CapacityPoint, PushoverStep, PushoverTarget};
         let qel = story_shears(model, res, dir).unwrap();
         let ei = ei_values(model, res, dir).unwrap();
@@ -907,22 +903,16 @@ mod tests {
             max_drift_angle: None,
             min_stiffness_ratio: None,
         });
-        let target = (0..2)
-            .map(|i| 10.0 * ds[i] + 1.75 * db[i])
-            .fold(f64::INFINITY, f64::min)
-            * 0.8
-            / 3000.0;
-        (po, target)
+        po
     }
 
     #[test]
     fn nonlinear_backbone_preserves_elastic_stiffness_and_subtracts_baseline() {
         let (model, res) = fixture(SeismicDir::X, false, false);
-        let (po, target) = synthetic_pushover(&model, &res, SeismicDir::X, false);
+        let po = synthetic_pushover(&model, &res, SeismicDir::X, false);
         let mut inp = input(&model, &res, SeismicDir::X);
         inp.nonlinear = true;
         inp.po_x = Some(&po);
-        inp.target_drift_angle = target;
         let lm = build(inp).unwrap();
         for story in &lm.stories {
             near(story.skeleton.k1, 10000.0);
@@ -1005,15 +995,14 @@ mod tests {
                         .collect();
                 }
             }
-            let (px, target_x) = synthetic_pushover(&model, &ex, SeismicDir::X, true);
-            let (py, target_y) = synthetic_pushover(&model, &ey, SeismicDir::Y, true);
+            let px = synthetic_pushover(&model, &ex, SeismicDir::X, true);
+            let py = synthetic_pushover(&model, &ey, SeismicDir::Y, true);
             let mut inp = input(&model, &ex, SeismicDir::X);
             inp.dim = StickDim::Spatial;
             inp.nonlinear = true;
             inp.res_y = Some(&ey);
             inp.po_x = Some(&px);
             inp.po_y = Some(&py);
-            inp.target_drift_angle = target_x.min(target_y);
             let lm = build(inp).unwrap();
             near(lm.spatial[0].skeleton_x.k1, 10000.0);
             near(lm.spatial[0].skeleton_y.k1, 10000.0);
@@ -1108,7 +1097,7 @@ mod tests {
     #[test]
     fn elastic_shear_curve_does_not_generate_a_yield_point() {
         let (model, res) = fixture(SeismicDir::X, false, false);
-        let (mut po, target) = synthetic_pushover(&model, &res, SeismicDir::X, false);
+        let mut po = synthetic_pushover(&model, &res, SeismicDir::X, false);
         for (cp, step) in po.capacity_curve.iter_mut().zip(&mut po.steps) {
             let x = step.load_factor;
             let q = vec![2000.0 * x, 1000.0 * x];
@@ -1125,7 +1114,6 @@ mod tests {
         let mut inp = input(&model, &res, SeismicDir::X);
         inp.nonlinear = true;
         inp.po_x = Some(&po);
-        inp.target_drift_angle = target * 0.1;
         let error = build(inp).unwrap_err().to_string();
         assert!(error.contains("等価降伏未同定"), "{error}");
     }

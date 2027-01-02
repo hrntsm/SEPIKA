@@ -268,6 +268,7 @@ fn run_nonlinear_time_history(
         )?;
     }
 
+    let gravity_disp = has_long_term.then(|| reducer.expand_u(&u));
     {
         let du_dyn = reduced_vec_from(n_indep, initial_disp);
         for i in 0..n_indep {
@@ -338,6 +339,9 @@ fn run_nonlinear_time_history(
         cfg.record_every,
         observer,
     );
+    if let Some(gravity) = gravity_disp {
+        recorder.set_gravity_drift(&gravity);
+    }
     {
         let mf_init = member_forces_nonlinear(model, &behaviors)?;
         recorder.observe(

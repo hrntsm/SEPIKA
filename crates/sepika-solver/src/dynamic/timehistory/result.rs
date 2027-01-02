@@ -18,6 +18,9 @@ pub struct ResponseResult {
     pub time: Vec<f64>,
     pub peak_disp: Vec<[f64; 6]>,
     pub story_drift_angle: Vec<f64>,
+    /// 増分解析と同じ階代表節点の全層間変位の最大絶対値 [mm]。長期解からの増分を全確定点で集計。X・Y 順、下層から。
+    #[serde(default)]
+    pub peak_reference_drift_mm: [Vec<f64>; 2],
     pub history: ResponseHistory,
     /// 3D アニメーション・層応答グラフ・部材履歴用の詳細記録（間引きあり）。
     /// 読込時は `None` で補う。

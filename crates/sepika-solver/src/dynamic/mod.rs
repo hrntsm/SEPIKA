@@ -7,6 +7,7 @@
 pub mod damping;
 pub mod eigen;
 pub mod lumped_mass;
+pub mod story_ductility;
 pub mod timehistory;
 
 #[cfg(test)]
