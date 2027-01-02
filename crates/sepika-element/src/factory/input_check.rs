@@ -264,12 +264,12 @@ pub fn nonlinear_input_issues(model: &Model) -> Vec<String> {
     nonlinear_input_issues_for_kind(model, sepika_core::model::AnalysisKind::Incremental)
 }
 
-/// 公称値で当該解析種別の履歴則と共通材料・幾何を診断する。未実行側の履歴則は拒否根拠にしない。
+/// 材料強度で、実行する解析の履歴則・材料・幾何を診断する。
 pub fn nonlinear_input_issues_for_kind(
     model: &Model,
     kind: sepika_core::model::AnalysisKind,
 ) -> Vec<String> {
-    nonlinear_input_issues_with_basis(model, kind, super::StrengthBasis::Nominal)
+    nonlinear_input_issues_with_basis(model, kind, StrengthBasis::MaterialStrength)
 }
 
 fn nonlinear_input_issues_with_basis(
@@ -420,10 +420,9 @@ pub fn nonlinear_frame_analysis_decision(
     data: &ElementData,
     model: &Model,
     kind: AnalysisKind,
-    basis: StrengthBasis,
     index: &WallSideColumnIndex,
 ) -> Option<Result<FrameAnalysisMethod, String>> {
-    frame_decision(data, model, kind, basis, index)
+    frame_decision(data, model, kind, StrengthBasis::MaterialStrength, index)
         .map(|decision| decision.map(|decision| decision.method))
 }
 
@@ -627,12 +626,12 @@ pub fn ensure_nonlinear_input(model: &Model) -> Result<(), String> {
     ensure_nonlinear_input_for_kind(model, sepika_core::model::AnalysisKind::Incremental)
 }
 
-/// 公称値で解析種別を指定して理由付き入力診断を行う。材料強度基準には `ensure_nonlinear_input_with_basis` を使う。
+/// 材料強度で解析種別を指定して理由付き入力診断を行う。
 pub fn ensure_nonlinear_input_for_kind(
     model: &Model,
     kind: sepika_core::model::AnalysisKind,
 ) -> Result<(), String> {
-    ensure_nonlinear_input_with_basis(model, kind, super::StrengthBasis::Nominal)
+    ensure_nonlinear_input_with_basis(model, kind, StrengthBasis::MaterialStrength)
 }
 
 /// 当該解析種別と実使用強度基準に整合する理由付き入力診断。
@@ -648,16 +647,19 @@ pub fn ensure_nonlinear_input_with_basis(
 pub fn prepare_nonlinear_elements(
     model: &Model,
     kind: AnalysisKind,
-    basis: StrengthBasis,
 ) -> Result<super::PreparedNonlinearElements<'_>, String> {
     let mut decisions = Vec::with_capacity(model.elements.len());
-    ensure_no_nonlinear_issues(inspect_nonlinear_inputs(model, kind, basis, |decision| {
-        decisions.push(decision);
-    }))?;
+    ensure_no_nonlinear_issues(inspect_nonlinear_inputs(
+        model,
+        kind,
+        StrengthBasis::MaterialStrength,
+        |decision| {
+            decisions.push(decision);
+        },
+    ))?;
     Ok(super::PreparedNonlinearElements {
         model,
         kind,
-        basis,
         decisions,
     })
 }
@@ -725,7 +727,7 @@ pub(crate) fn member_rebar_material_strength_issue(
         _ => "Fy には正の有限値 [N/mm²] が必要です",
     };
     Some(format!(
-        "部材 ID {} の主筋の材料 ID {}「{}」の保有水平耐力計算用の入力を確認してください。{reason}",
+        "部材 ID {} の主筋の材料 ID {}「{}」の材料強度の入力を確認してください。{reason}",
         data.id.0, material.id.0, material.name
     ))
 }

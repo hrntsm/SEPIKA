@@ -24,12 +24,11 @@ fn increment(beam: &BeamElement, angles_rad: [f64; 2]) -> LocalVec {
 #[test]
 fn 最大点指向型のrc梁は降伏前後の反転で両端のモーメントと追加角が釣り合う() {
     use AnalysisKind::{Incremental, TimeHistory};
-    use StrengthBasis::{MaterialStrength, Nominal};
+    use StrengthBasis::MaterialStrength;
     // i, j 端の曲げ [N·mm]。0.012 rad からの除荷では、端ごとに選んだ目標への直線上で 0 と −0.003 rad を照合する。
-    for (kind, basis, directional, peak, unloaded, yielded, after_yield, at_prior_angle) in [
+    for (factor, directional, peak, unloaded, yielded, after_yield, at_prior_angle) in [
         (
-            Incremental,
-            MaterialStrength,
+            None,
             false,
             [145_610_773.348; 2],
             [-30_814_832.987; 2],
@@ -38,8 +37,7 @@ fn 最大点指向型のrc梁は降伏前後の反転で両端のモーメント
             [-145_610_773.348; 2],
         ),
         (
-            TimeHistory,
-            Nominal,
+            Some(1.),
             false,
             [144_306_265.147; 2],
             [-31_040_172.842; 2],
@@ -48,8 +46,7 @@ fn 最大点指向型のrc梁は降伏前後の反転で両端のモーメント
             [-149_864_919.172; 2],
         ),
         (
-            Incremental,
-            MaterialStrength,
+            None,
             true,
             [144_770_445.912, 126_168_757.633],
             [-29_226_028.517, -33_472_944.120],
@@ -58,8 +55,7 @@ fn 最大点指向型のrc梁は降伏前後の反転で両端のモーメント
             [-126_168_757.633, -178_867_341.341],
         ),
         (
-            TimeHistory,
-            Nominal,
+            Some(1.),
             true,
             [143_494_652.230, 124_387_080.961],
             [-29_434_065.538, -33_774_402.894],
@@ -69,6 +65,7 @@ fn 最大点指向型のrc梁は降伏前後の反転で両端のモーメント
         ),
     ] {
         let mut model = explicit_rc_reference_fixture();
+        model.materials[1].strength_factor = factor;
         model.sections[0].frame_use = Some(FrameSectionUse::Girder);
         if directional {
             let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut()
@@ -80,64 +77,66 @@ fn 最大点指向型のrc梁は降伏前後の反転で両端のモーメント
         }
         model.set_member_hysteresis(ElemId(0), HysteresisModel::MaxPointOriented);
         model.set_member_hysteresis_th(ElemId(0), Some(HysteresisModel::MaxPointOriented));
-        ensure_nonlinear_input_with_basis(&model, kind, basis).unwrap();
         let data = &model.elements[0];
         let ctx = Ctx { model: &model };
         let elastic = BeamElement::new(data, &model);
-        for sign in [1., -1.] {
-            let mut beam = build_nonlinear_behavior(data, &model, basis, kind, None);
-            let mut previous = [0.; 2];
-            let mut previous_m = [0.; 2];
-            let half = (peak[0] - peak[1]) / 2.;
-            for (angle, moments) in [
-                (0.003, peak),
-                (0., unloaded),
-                (-0.003, [-peak[1], -peak[0]]),
-                (0., [half, -half]),
-                (0.003, peak),
-                (0.012, yielded),
-                (0., after_yield),
-                (-0.003, at_prior_angle),
-            ] {
-                let [mi, mj] = if sign > 0. {
-                    moments
-                } else {
-                    [-moments[1], -moments[0]]
-                };
-                let rotation = nodal_angles_rad([sign * angle; 2], [mi, mj]);
-                let du = increment(
-                    &elastic,
-                    [rotation[0] - previous[0], rotation[1] - previous[1]],
-                );
-                beam.update_state(&du, true, &ctx)
-                    .unwrap_or_else(|e| panic!("{kind:?} {directional} {sign} {angle} {e}"));
-                let force = beam
-                    .state_frame_load_response()
-                    .unwrap()
-                    .unwrap()
-                    .flex_face_force_local;
-                let extra = beam.end_spring_rotations().unwrap();
-                assert!((force[1] - (mi + mj) / 6000.).abs() < 1e-3);
-                assert!((force[1] + force[7]).abs() < 1e-3);
-                let tangent = beam.tangent_stiffness(&ctx);
-                let delta = std::array::from_fn(|i| {
-                    (0..12).map(|j| tangent.get(i, j) * du.data[j]).sum::<f64>()
-                });
-                let dm = elastic.axis.rotate_to_local(&delta);
-                for (i, m) in [mi, mj].into_iter().enumerate() {
-                    let dof = 5 + 6 * i;
-                    assert!(
-                        (force[dof] - m).abs() < 1.,
-                        "{kind:?} {directional} {sign} {angle} {i} {} {m}",
-                        force[dof]
+        for kind in [Incremental, TimeHistory] {
+            ensure_nonlinear_input_for_kind(&model, kind).unwrap();
+            for sign in [1., -1.] {
+                let mut beam = build_nonlinear_behavior(data, &model, MaterialStrength, kind, None);
+                let mut previous = [0.; 2];
+                let mut previous_m = [0.; 2];
+                let half = (peak[0] - peak[1]) / 2.;
+                for (angle, moments) in [
+                    (0.003, peak),
+                    (0., unloaded),
+                    (-0.003, [-peak[1], -peak[0]]),
+                    (0., [half, -half]),
+                    (0.003, peak),
+                    (0.012, yielded),
+                    (0., after_yield),
+                    (-0.003, at_prior_angle),
+                ] {
+                    let [mi, mj] = if sign > 0. {
+                        moments
+                    } else {
+                        [-moments[1], -moments[0]]
+                    };
+                    let rotation = nodal_angles_rad([sign * angle; 2], [mi, mj]);
+                    let du = increment(
+                        &elastic,
+                        [rotation[0] - previous[0], rotation[1] - previous[1]],
                     );
-                    assert!((extra[i] - (sign * angle - m / S_NMM_PER_RAD)).abs() < 1e-11);
-                    if angle == 0. {
-                        assert!((dm[dof] - (m - previous_m[i])).abs() < 1.);
+                    beam.update_state(&du, true, &ctx)
+                        .unwrap_or_else(|e| panic!("{kind:?} {directional} {sign} {angle} {e}"));
+                    let force = beam
+                        .state_frame_load_response()
+                        .unwrap()
+                        .unwrap()
+                        .flex_face_force_local;
+                    let extra = beam.end_spring_rotations().unwrap();
+                    assert!((force[1] - (mi + mj) / 6000.).abs() < 1e-3);
+                    assert!((force[1] + force[7]).abs() < 1e-3);
+                    let tangent = beam.tangent_stiffness(&ctx);
+                    let delta = std::array::from_fn(|i| {
+                        (0..12).map(|j| tangent.get(i, j) * du.data[j]).sum::<f64>()
+                    });
+                    let dm = elastic.axis.rotate_to_local(&delta);
+                    for (i, m) in [mi, mj].into_iter().enumerate() {
+                        let dof = 5 + 6 * i;
+                        assert!(
+                            (force[dof] - m).abs() < 1.,
+                            "{kind:?} {directional} {sign} {angle} {i} {} {m}",
+                            force[dof]
+                        );
+                        assert!((extra[i] - (sign * angle - m / S_NMM_PER_RAD)).abs() < 1e-11);
+                        if angle == 0. {
+                            assert!((dm[dof] - (m - previous_m[i])).abs() < 1.);
+                        }
                     }
+                    previous = rotation;
+                    previous_m = [mi, mj];
                 }
-                previous = rotation;
-                previous_m = [mi, mj];
             }
         }
     }
@@ -188,6 +187,7 @@ fn rc梁のひび割れ後の初回除荷で武田型と最大点指向型は同
 #[test]
 fn 最大点指向型のrc梁は片端のひび割れ後に両端の曲げがゼロとなる点を通る() {
     let mut model = explicit_rc_reference_fixture();
+    model.materials[1].strength_factor = Some(1.);
     model.sections[0].frame_use = Some(FrameSectionUse::Girder);
     directional_reference(&mut model, [None; 2]);
     model.set_member_hysteresis_th(ElemId(0), Some(HysteresisModel::MaxPointOriented));
@@ -198,7 +198,7 @@ fn 最大点指向型のrc梁は片端のひび割れ後に両端の曲げがゼ
         let mut beam = build_nonlinear_behavior(
             data,
             &model,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             AnalysisKind::TimeHistory,
             None,
         );

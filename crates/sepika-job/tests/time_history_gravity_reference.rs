@@ -124,7 +124,7 @@ fn check_cracking(model: &Model, end_forces: &[EndForces; 4], cracked: [bool; 2]
         let view = build_hinge_view(
             &model.elements[index],
             model,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             AnalysisKind::TimeHistory,
             0.0,
             6,

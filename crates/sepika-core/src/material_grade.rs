@@ -452,7 +452,7 @@ pub fn requires_direct_high_strength_main_rebar(mat: &crate::model::Material) ->
         || (!has_jis_rebar_strength_limit(mat) && mat.fy.is_some_and(|fy| fy > 490.0))
 }
 
-/// 保有水平耐力計算で梁・柱の主筋に使う鉄筋区分の材料について、強度の入力不備を返す。
+/// 梁・柱の主筋に用いる材料強度の入力不備を返す。
 /// 高強度鉄筋の直接入力では Fy [N/mm²]、割増係数、その積が正の有限値であることを求める。
 pub fn main_rebar_material_strength_issue(mat: &crate::model::Material) -> Option<String> {
     if is_round_rebar(&mat.name) || !requires_direct_high_strength_main_rebar(mat) {
@@ -472,12 +472,12 @@ pub fn main_rebar_material_strength_issue(mat: &crate::model::Material) -> Optio
         }
     };
     Some(format!(
-        "材料 ID {}「{}」の保有水平耐力計算用の入力を確認してください。{reason}。設計者が認定・指定書等の適用条件を確認し、採用する Fy [N/mm²] と必要に応じて割増を入力してください",
+        "材料 ID {}「{}」の材料強度の入力を確認してください。{reason}。設計者が認定・指定書等の適用条件を確認し、採用する Fy [N/mm²] と必要に応じて割増を入力してください",
         mat.id.0, mat.name
     ))
 }
 
-/// 保有水平耐力計算で JIS 主筋・壁縦筋に使う材料の入力不備を返す。
+/// JIS 主筋・壁縦筋に用いる材料強度の入力不備を返す。
 /// Fy [N/mm²] は材種の基準強度、割増は空欄または材種ごとの許容範囲が必要。
 pub fn rebar_material_strength_issue(mat: &crate::model::Material) -> Option<String> {
     let grade = main_rebar_grade(mat)?;
@@ -488,7 +488,7 @@ pub fn rebar_material_strength_issue(mat: &crate::model::Material) -> Option<Str
         return (mat.fy != Some(490.0) || mat.strength_factor.is_some_and(|factor| factor != 1.0))
             .then(|| {
                 format!(
-                    "材料 ID {}「{}」（材種 SD490）は保有水平耐力計算で Fy = 490 N/mm²、割増は空欄または 1.0 が必要です",
+                    "材料 ID {}「{}」（材種 SD490）の材料強度には Fy = 490 N/mm²、割増は空欄または 1.0 が必要です",
                     mat.id.0, mat.name
                 )
             });
@@ -500,7 +500,7 @@ pub fn rebar_material_strength_issue(mat: &crate::model::Material) -> Option<Str
         .is_some_and(|factor| !allowed_factors.contains(&factor));
     (mat.fy != Some(fy) || invalid_factor).then(|| {
         format!(
-            "材料 ID {}「{}」（材種 {grade}）は保有水平耐力計算で Fy = {fy} N/mm²、割増は空欄または 1.0～{ORDINARY_JIS_REBAR_MAX_STRENGTH_FACTOR} が必要です",
+            "材料 ID {}「{}」（材種 {grade}）の材料強度には Fy = {fy} N/mm²、割増は空欄または 1.0～{ORDINARY_JIS_REBAR_MAX_STRENGTH_FACTOR} が必要です",
             mat.id.0, mat.name
         )
     })

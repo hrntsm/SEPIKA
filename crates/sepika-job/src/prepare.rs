@@ -85,7 +85,7 @@ fn prepared_frame_analysis(
     use sepika_core::model::{AnalysisKind, ElementKind};
     use sepika_element::factory::{
         nonlinear_frame_analysis_decision, rc_beam_reference_load_issues,
-        time_history_long_term_cases, FrameAnalysisMethod, StrengthBasis,
+        time_history_long_term_cases, FrameAnalysisMethod,
     };
     use sepika_element::frame::{beam, fiber, rigid_arm};
     use sepika_element::wall::side_column::SideColumnEdges;
@@ -135,17 +135,10 @@ fn prepared_frame_analysis(
             let l = model.member_length(data);
             let rz = model.analysis_rigid_zone(data);
             let arms = rigid_arm::resolved_arms_mm(&rz, l);
-            let kinds = [
-                (None, StrengthBasis::Nominal),
-                (
-                    Some(AnalysisKind::Incremental),
-                    StrengthBasis::MaterialStrength,
-                ),
-                (Some(AnalysisKind::TimeHistory), StrengthBasis::Nominal),
-            ];
+            let kinds = [None, Some(AnalysisKind::Incremental), Some(AnalysisKind::TimeHistory)];
             (
                 data.id,
-                kinds.map(|(kind, basis)| {
+                kinds.map(|kind| {
                     if kind == Some(AnalysisKind::TimeHistory) {
                         if let Some(reason) =
                             sepika_element::factory::wall_side_column_input_issue_with_index(
@@ -166,7 +159,6 @@ fn prepared_frame_analysis(
                             data,
                             &model,
                             kind,
-                            basis,
                             walls.classification(),
                         )
                         .expect("柱・大梁は方式判定の対象")
@@ -757,7 +749,7 @@ fn prepare_work_model(
                 let time_history = WallElement::nonlinear_wall_capacity_issue(
                     elem,
                     &expanded,
-                    StrengthBasis::Nominal,
+                    StrengthBasis::MaterialStrength,
                     AnalysisKind::TimeHistory,
                 );
                 if incremental == time_history {

@@ -866,7 +866,7 @@ fn nonlinear_default_uses_fiber_columns_and_end_spring_beams_independently_of_di
             assert_eq!(model.node_on_rigid_diaphragm(node), on_diaphragm);
         }
         for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
-            let behaviors = prepare_nonlinear_elements(&model, kind, StrengthBasis::Nominal)
+            let behaviors = prepare_nonlinear_elements(&model, kind)
                 .unwrap_or_else(|reason| panic!("{kind:?}, 剛床={on_diaphragm}: {reason}"))
                 .build(&[]);
             assert_eq!(behaviors.len(), 2);

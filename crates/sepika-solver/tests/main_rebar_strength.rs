@@ -15,110 +15,72 @@ fn direct_input_main_rebar_strength_is_used_by_fiber_and_mn_surface() {
     use sepika_core::model::AnalysisKind;
     use sepika_element::behavior::{Ctx, LocalVec};
     use sepika_element::factory::{
-        build_hinge_view, build_nonlinear_behavior, ensure_nonlinear_input_with_basis,
-        AnalysisHingeModel, StrengthBasis,
+        build_hinge_view, prepare_nonlinear_elements, AnalysisHingeModel, StrengthBasis,
     };
 
     let (mut model, ..) = rc_hinge_model();
     // 径25 mmの主筋12本。四隅は各1本として数える。
     let main_area_mm2 = 5_890.486_225_480_862;
-    for (name, concrete_factor, rebar_factor, basis, kind, expected_fy) in [
-        (
-            "直接入力主筋",
-            Some(1.2),
-            Some(1.0),
-            StrengthBasis::MaterialStrength,
-            AnalysisKind::Incremental,
-            345.0,
-        ),
-        (
-            "直接入力主筋",
-            None,
-            Some(1.0),
-            StrengthBasis::MaterialStrength,
-            AnalysisKind::Incremental,
-            345.0,
-        ),
-        (
-            "直接入力主筋",
-            Some(1.0),
-            None,
-            StrengthBasis::MaterialStrength,
-            AnalysisKind::Incremental,
-            345.0,
-        ),
-        (
-            "直接入力主筋",
-            Some(1.2),
-            Some(1.05),
-            StrengthBasis::MaterialStrength,
-            AnalysisKind::Incremental,
-            362.25,
-        ),
-        (
-            "直接入力主筋",
-            Some(1.2),
-            Some(1.05),
-            StrengthBasis::Nominal,
-            AnalysisKind::TimeHistory,
-            345.0,
-        ),
-        (
-            "SD345",
-            Some(1.2),
-            Some(1.0),
-            StrengthBasis::MaterialStrength,
-            AnalysisKind::Incremental,
-            345.0,
-        ),
-        (
-            "SD345",
-            Some(1.2),
-            None,
-            StrengthBasis::MaterialStrength,
-            AnalysisKind::Incremental,
-            379.5,
-        ),
-    ] {
-        model.materials[0].strength_factor = concrete_factor;
-        model.materials[1].name = name.into();
-        model.materials[1].strength_factor = rebar_factor;
+    for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+        for (name, concrete_factor, rebar_factor, expected_fy) in [
+            ("直接入力主筋", Some(1.2), Some(1.0), 345.0),
+            ("直接入力主筋", None, Some(1.0), 345.0),
+            ("直接入力主筋", Some(1.0), None, 345.0),
+            ("直接入力主筋", Some(1.2), Some(1.05), 362.25),
+            ("SD345", Some(1.2), Some(1.0), 345.0),
+            ("SD345", Some(1.2), None, 379.5),
+        ] {
+            model.materials[0].strength_factor = concrete_factor;
+            model.materials[1].name = name.into();
+            model.materials[1].strength_factor = rebar_factor;
 
-        ensure_nonlinear_input_with_basis(&model, kind, basis).unwrap();
-        let data = &model.elements[0];
-        let mut element = build_nonlinear_behavior(data, &model, basis, kind, None);
-        let mut axial_extension = LocalVec {
-            data: smallvec::smallvec![0.0; 12],
-        };
-        axial_extension.data[8] = 0.03;
-        element
-            .update_state(&axial_extension, false, &Ctx { model: &model })
-            .unwrap();
-        let states = element.fiber_section_states().unwrap();
-        for section in states {
-            let mut main_bars = section
-                .fibers
-                .iter()
-                .filter(|fiber| fiber.material == 1)
-                .peekable();
-            assert!(main_bars.peek().is_some());
-            for bar in main_bars {
-                let fy = bar.strain.abs() * 205_000.0 / bar.yield_ratio;
-                assert!(
+            let data = &model.elements[0];
+            let mut element = prepare_nonlinear_elements(&model, kind)
+                .unwrap()
+                .build(&[])
+                .remove(0);
+            let mut axial_extension = LocalVec {
+                data: smallvec::smallvec![0.0; 12],
+            };
+            axial_extension.data[8] = 0.03;
+            element
+                .update_state(&axial_extension, false, &Ctx { model: &model })
+                .unwrap();
+            let states = element.fiber_section_states().unwrap();
+            for section in states {
+                let mut main_bars = section
+                    .fibers
+                    .iter()
+                    .filter(|fiber| fiber.material == 1)
+                    .peekable();
+                assert!(main_bars.peek().is_some());
+                for bar in main_bars {
+                    let fy = bar.strain.abs() * 205_000.0 / bar.yield_ratio;
+                    assert!(
                     (fy - expected_fy).abs() < 1e-9,
-                    "{name} {concrete_factor:?} {rebar_factor:?} {basis:?}: {fy} != {expected_fy}"
+                    "{name} {concrete_factor:?} {rebar_factor:?} {kind:?}: {fy} != {expected_fy}"
                 );
+                }
             }
-        }
 
-        let view = build_hinge_view(data, &model, basis, kind, 0.0, 8, 8).unwrap();
-        assert_eq!(view.model, AnalysisHingeModel::Fiber);
-        let n_tens = view.mn_surface.unwrap().n_tens;
-        let expected_n_tens = main_area_mm2 * expected_fy;
-        assert!(
+            let view = build_hinge_view(
+                data,
+                &model,
+                StrengthBasis::MaterialStrength,
+                kind,
+                0.0,
+                8,
+                8,
+            )
+            .unwrap();
+            assert_eq!(view.model, AnalysisHingeModel::Fiber);
+            let n_tens = view.mn_surface.unwrap().n_tens;
+            let expected_n_tens = main_area_mm2 * expected_fy;
+            assert!(
             (n_tens - expected_n_tens).abs() < 1e-6,
-            "{name} {concrete_factor:?} {rebar_factor:?} {basis:?}: {n_tens} != {expected_n_tens}"
+            "{name} {concrete_factor:?} {rebar_factor:?} {kind:?}: {n_tens} != {expected_n_tens}"
         );
+        }
     }
 }
 

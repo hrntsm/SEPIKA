@@ -41,12 +41,12 @@ fn public_spring_factory_rejects_unresolved_yield_with_the_precheck_reason() {
     let mut model = beam_model(section, material);
     model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     let reason = ensure_nonlinear_input(&model).unwrap_err();
-    assert!(reason.contains("降伏強度"), "{reason}");
+    assert!(reason.contains("fy"), "{reason}");
     let panic = std::panic::catch_unwind(|| {
         crate::factory::build_nonlinear_behavior(
             &model.elements[0],
             &model,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             AnalysisKind::Incremental,
             None,
         )
@@ -175,7 +175,13 @@ fn test_valid_inputs_produce_no_issues() {
     sec.width = 400.0;
     sec.depth = 600.0;
     sec.property_basis = Default::default();
-    let model = beam_model(sec, steel_material());
+    let model = beam_model(
+        sec,
+        Material {
+            name: "直接入力".into(),
+            ..steel_material()
+        },
+    );
     assert!(
         nonlinear_input_issues(&model).is_empty(),
         "{:?}",
@@ -287,6 +293,7 @@ fn test_issue_when_shapeless_member_lacks_positive_strength() {
     };
 
     let mut mat = steel_material();
+    mat.name = "直接入力".into();
     mat.fy = None;
     let model = beam_model(shapeless(), mat);
     let issues = nonlinear_input_issues(&model);
@@ -294,6 +301,7 @@ fn test_issue_when_shapeless_member_lacks_positive_strength() {
     assert!(issues[0].contains("fy"), "{}", issues[0]);
 
     let mut mat = steel_material();
+    mat.name = "直接入力".into();
     mat.fy = Some(0.0);
     let model = beam_model(shapeless(), mat);
     let issues = nonlinear_input_issues(&model);
@@ -301,8 +309,7 @@ fn test_issue_when_shapeless_member_lacks_positive_strength() {
     assert!(issues[0].contains("fy"), "{}", issues[0]);
     assert!(ensure_nonlinear_input(&model).is_err());
 
-    let mut mat = steel_material();
-    mat.fy = None;
+    let mut mat = concrete_material();
     mat.fc = Some(0.0);
     let model = beam_model(shapeless(), mat);
     let issues = nonlinear_input_issues(&model);
@@ -394,15 +401,20 @@ fn adopted_shear_modulus_is_checked_for_regular_rc_and_steel_beams() {
 }
 
 #[test]
-fn test_issue_when_steel_shape_has_no_fy() {
-    let mut mat = steel_material();
-    mat.fy = None;
-    mat.fc = Some(24.0);
-    let model = beam_model(steel_h_section(), mat);
-    let issues = nonlinear_input_issues(&model);
-    assert_eq!(issues.len(), 1, "{:?}", issues);
-    assert!(issues[0].contains("fy"), "{}", issues[0]);
-    assert!(ensure_nonlinear_input(&model).is_err());
+fn 鋼種と板厚で強度が決まる場合だけfyの省略を許す() {
+    for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+        let mut model = beam_model(steel_h_section(), steel_material());
+        model.materials[0].fy = None;
+        prepare_nonlinear_elements(&model, kind).unwrap();
+        model.sections[0].shape = None;
+        let reason = ensure_nonlinear_input_for_kind(&model, kind).unwrap_err();
+        assert!(reason.contains("板厚"), "{reason}");
+        model.sections[0] = steel_h_section();
+        model.sections[0].material = Some(MaterialId(0));
+        model.materials[0].name = "直接入力".into();
+        let reason = ensure_nonlinear_input_for_kind(&model, kind).unwrap_err();
+        assert!(reason.contains("fy"), "{reason}");
+    }
 }
 
 #[test]
@@ -670,6 +682,61 @@ fn slab_fixture() -> Model {
                 .collect(),
         });
     model
+}
+
+#[test]
+fn スラブの有無によらず両解析で矩形梁本体の強軸せん断を評価する() {
+    use crate::behavior::{Ctx, LocalVec};
+    let mut bare_limit_n = None;
+    for slab in [false, true] {
+        let mut model = slab_fixture();
+        model.elements[0].force_regime = ForceRegime::Fiber;
+        if let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut() {
+            rebar.top = rebar.bottom.clone();
+        }
+        if !slab {
+            model.floor_assignment_regions.regions.clear();
+            model.slabs.clear();
+            model.girder_slabs.clear();
+            model.floor_regions.clear();
+        }
+        assert_eq!(model.beam_has_slab(&model.elements[0]), slab);
+        let ctx = Ctx { model: &model };
+        for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+            let mut beam = prepare_nonlinear_elements(&model, kind)
+                .unwrap()
+                .build(&[])
+                .remove(0);
+            let mut du = LocalVec {
+                data: smallvec::smallvec![0.; 12],
+            };
+            for dz_mm in [1e-6, -1e-6] {
+                du.data[8] = dz_mm;
+                beam.update_state(&du, false, &ctx).unwrap();
+                assert!(beam.internal_force(&ctx).data[8] * dz_mm > 0.);
+                for end in &beam.member_shear_status().unwrap().ends {
+                    let limit_n = end.as_ref().unwrap().as_ref().unwrap().limit_n;
+                    assert!(limit_n > 0.);
+                    let reference_n = *bare_limit_n.get_or_insert(limit_n);
+                    assert!(
+                        (limit_n - reference_n).abs() < 1.,
+                        "{limit_n} {reference_n}"
+                    );
+                }
+                beam.revert_state();
+            }
+            for (axis, reason) in [(6, "軸力"), (7, "弱軸")] {
+                du.data[axis] = 1e-7;
+                beam.update_state(&du, false, &ctx).unwrap();
+                for end in &beam.member_shear_status().unwrap().ends {
+                    let error = end.as_ref().unwrap().as_ref().unwrap_err();
+                    assert!(error.contains(reason), "{error}");
+                }
+                beam.revert_state();
+                du.data[axis] = 0.;
+            }
+        }
+    }
 }
 
 #[test]
@@ -1459,6 +1526,47 @@ fn unspecified_rc_basis_preserves_the_existing_fiber_path() {
 }
 
 #[test]
+fn rc梁の時刻歴と増分で主筋の材料強度を一度だけ反映する() {
+    use crate::behavior::{Ctx, LocalVec};
+    use crate::factory::{build_hinge_view, build_nonlinear_behavior, StrengthBasis};
+    use sepika_core::model::AnalysisKind;
+
+    let mut model = explicit_rc_reference_fixture();
+    for (factor, my_nmm) in [
+        (None, 351_058_752.),
+        (Some(1.), 319_144_320.),
+        (Some(1.05), 335_101_536.),
+    ] {
+        model.materials[1].strength_factor = factor;
+        let data = &model.elements[0];
+        let axis = crate::frame::beam::BeamElement::new(data, &model).axis;
+        for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+            let basis = StrengthBasis::MaterialStrength;
+            let view = build_hinge_view(data, &model, basis, kind, 0., 8, 24).unwrap();
+            assert!((view.total_backbone.unwrap()[2][1] - my_nmm).abs() < 1e-5);
+            let mut beam = build_nonlinear_behavior(data, &model, basis, kind, None);
+            let ctx = Ctx { model: &model };
+            let mut local = [0.; 12];
+            local[5] = 0.012;
+            local[11] = 0.012;
+            beam.update_state(
+                &LocalVec {
+                    data: axis.rotate_to_global(&local).into_iter().collect(),
+                },
+                true,
+                &ctx,
+            )
+            .unwrap();
+            let force = beam.internal_force(&ctx);
+            let end_forces = axis.rotate_to_local(&std::array::from_fn(|i| force.data[i]));
+            for moment_nmm in [end_forces[5], end_forces[11]] {
+                assert!((moment_nmm - my_nmm).abs() < 0.1, "{moment_nmm}");
+            }
+        }
+    }
+}
+
+#[test]
 fn rc_reference_backbone_diagnostics_follow_the_actual_strength_basis() {
     use crate::factory::StrengthBasis;
     use sepika_core::model::AnalysisKind;
@@ -1494,13 +1602,6 @@ fn rc_reference_backbone_diagnostics_follow_the_actual_strength_basis() {
             view(&model, StrengthBasis::Nominal).total_backbone.as_ref(),
             Some(&nominal)
         );
-        let _nominal = crate::factory::build_nonlinear_behavior(
-            &model.elements[0],
-            &model,
-            StrengthBasis::Nominal,
-            AnalysisKind::TimeHistory,
-            None,
-        );
         let reason = ensure_nonlinear_input_with_basis(
             &model,
             AnalysisKind::Incremental,
@@ -1508,6 +1609,10 @@ fn rc_reference_backbone_diagnostics_follow_the_actual_strength_basis() {
         )
         .unwrap_err();
         let unavailable = view(&model, StrengthBasis::MaterialStrength);
+        assert_eq!(
+            ensure_nonlinear_input_for_kind(&model, AnalysisKind::TimeHistory).unwrap_err(),
+            reason
+        );
         assert!(unavailable.backbone.is_none());
         assert!(unavailable.total_backbone.is_none());
         assert!(reason.contains(&unavailable.unavailability_reason.unwrap()));
@@ -1686,6 +1791,18 @@ fn directional_half_span_keeps_the_actual_end_sections_and_local_signs() {
             .unwrap();
             assert!(!view.assumed_center_section);
             assert!((view.negative_backbone.unwrap()[2][1] - expected).abs() < 1e-5);
+            let th = crate::factory::build_hinge_view_at_end(
+                &model.elements[0],
+                &model,
+                StrengthBasis::MaterialStrength,
+                AnalysisKind::TimeHistory,
+                0.,
+                [8, 24],
+                idx,
+            )
+            .unwrap();
+            let my_nmm = if idx == 0 { 234_039_168. } else { 351_058_752. };
+            assert!((th.negative_backbone.unwrap()[2][1] - my_nmm).abs() < 1e-5);
         }
     }
 }

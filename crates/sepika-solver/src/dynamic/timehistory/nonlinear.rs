@@ -28,9 +28,7 @@ use crate::dynamic::damping::{Damping, DampingAccumulation, ElementStiffness};
 use sepika_core::dof::DofMap;
 use sepika_core::model::Model;
 use sepika_element::behavior::ElementBehavior;
-use sepika_element::factory::{
-    prepare_nonlinear_elements, PreparedNonlinearElements, StrengthBasis,
-};
+use sepika_element::factory::{prepare_nonlinear_elements, PreparedNonlinearElements};
 use sepika_math::solver::{make_solver, LinearSolver, SolveError, SolverBackend};
 use sepika_math::sparse::{assemble_csc, sparse_matvec, Triplet};
 
@@ -126,12 +124,8 @@ pub fn nonlinear_time_history_with_force_observer(
     let mass_inputs = NonlinearTimeHistoryMassInputs::check(model)?;
     sepika_math::parallelism::apply_to_faer();
 
-    let elements = prepare_nonlinear_elements(
-        model,
-        sepika_core::model::AnalysisKind::TimeHistory,
-        sepika_element::factory::StrengthBasis::Nominal,
-    )
-    .map_err(SolveError::InvalidInput)?;
+    let elements = prepare_nonlinear_elements(model, sepika_core::model::AnalysisKind::TimeHistory)
+        .map_err(SolveError::InvalidInput)?;
     run_nonlinear_time_history(
         elements,
         mass_inputs,
@@ -148,7 +142,7 @@ pub fn nonlinear_time_history_with_force_observer(
     )
 }
 
-/// 非線形時刻歴・公称値で診断済みの同じモデルを解析する。
+/// 非線形時刻歴・材料強度で診断済みの同じモデルを解析する。
 #[allow(clippy::too_many_arguments)]
 pub fn nonlinear_time_history_with_prepared_elements(
     elements: PreparedNonlinearElements<'_>,
@@ -167,7 +161,6 @@ pub fn nonlinear_time_history_with_prepared_elements(
         elements.kind(),
         sepika_element::factory::AnalysisKind::TimeHistory
     );
-    assert_eq!(elements.basis(), StrengthBasis::Nominal);
     let mass_inputs = NonlinearTimeHistoryMassInputs::check(elements.model())?;
     sepika_math::parallelism::apply_to_faer();
     run_nonlinear_time_history(
@@ -216,12 +209,8 @@ fn run_nonlinear_time_history(
         return Ok(empty_response(model, true, cfg.apply_long_term));
     }
 
-    let wall_capacities = crate::nonlinear::wall_reference::resolve(
-        model,
-        cfg.apply_long_term,
-        StrengthBasis::Nominal,
-    )
-    .map_err(SolveError::InvalidInput)?;
+    let wall_capacities = crate::nonlinear::wall_reference::resolve(model, cfg.apply_long_term)
+        .map_err(SolveError::InvalidInput)?;
     let mut behaviors = elements.build(&wall_capacities);
     let solver_backend = crate::common::tangent::tangent_solver_backend(&behaviors);
     if matches!(solver_backend, SolverBackend::DirectSparseLu) && damping.is_tangent_based() {
@@ -782,7 +771,8 @@ fn newton_static_converge(
     )
     .map_err(|error| SolveError::InvalidInput(error.to_string()))?;
     let mut du_total = vec![0.0; n_indep];
-    for _iter in STATIC_NEWTON.iters() {
+    let mut refined = false;
+    for iter in STATIC_NEWTON.iters() {
         let k_free = assemble_k_cached_ref(
             model,
             dofmap,
@@ -805,7 +795,12 @@ fn newton_static_converge(
         let r_norm = l2_norm(&r_red);
         let f_norm = l2_norm(f_target_red);
         if STATIC_NEWTON.converged(r_norm, f_norm.max(1.0)) {
-            return Ok(Some(du_total));
+            // 長期荷重を基準に許容した残差が、無加振時の初回動的釣合いを乱すことがある。
+            if refined || STATIC_NEWTON.converged(r_norm, 1.) || iter + 1 == STATIC_NEWTON.max_iter
+            {
+                return Ok(Some(du_total));
+            }
+            refined = true;
         }
         solver
             .factorize(k_red)

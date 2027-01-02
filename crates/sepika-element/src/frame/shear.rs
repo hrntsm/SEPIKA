@@ -459,7 +459,7 @@ impl Mechanics {
                 });
                 if cut.is_ok()
                     && assessed.axial_compression_n() < 0.0
-                    && self.capacity.end(end).uses_signed_column_stress()
+                    && self.capacity.end(end).uses_axial_force()
                 {
                     trial.status.rc_column_tension = true;
                     status.as_ref().map_err(|reason| {

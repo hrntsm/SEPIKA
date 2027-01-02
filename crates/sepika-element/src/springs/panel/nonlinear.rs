@@ -76,9 +76,7 @@ impl NonlinearPanel {
             }
         }
         let planes = panel_joint_planes(model, node, &model.elements);
-        let roof = planes.len() == 2
-            && basis == crate::factory::StrengthBasis::MaterialStrength
-            && joint.panels[0].geometry.kind == PanelShapeKind::SquareBox;
+        let roof = planes.len() == 2 && joint.panels[0].geometry.kind == PanelShapeKind::SquareBox;
         if !roof && planes.len() != 1 {
             return Err(invalid(
                 "標準形式の非線形復元力には単一の載荷構面が必要です",

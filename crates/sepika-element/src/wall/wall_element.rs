@@ -3428,40 +3428,45 @@ mod capacity_issue_tests {
             model.materials[1].name = name.into();
             model.materials[1].fy = Some(fy);
             model.materials[1].strength_factor = factor;
-            let element = WallElement::try_new(&wall, &model)
-                .unwrap()
-                .with_fiber_flexure(
-                    &wall,
-                    &model,
-                    crate::factory::StrengthBasis::MaterialStrength,
-                    sepika_core::model::AnalysisKind::Incremental,
-                )
-                .unwrap();
-            let fiber = element.fiber_column.unwrap();
-            for point in &fiber.gauss_points {
-                let bars: Vec<_> = point
-                    .section
-                    .fibers
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| f.material == 1)
-                    .collect();
-                assert_eq!(bars.len(), 20);
-                let mut area = 0.0;
-                let mut yield_force = 0.0;
-                for (index, bar) in bars {
-                    assert!((bar.area - 240.0).abs() < 1e-10);
-                    let material: sepika_material::MenegottoPinto =
-                        bincode::deserialize(&point.mats[index].serialize_state()).unwrap();
-                    assert!((material.fy - expected_fy).abs() < 1e-10);
-                    let (stress, tangent) = point.mats[index].probe(0.03);
-                    assert!((stress - expected_fy).abs() < 1e-9);
-                    assert!(tangent.abs() < 1e-9);
-                    area += bar.area;
-                    yield_force += bar.area * material.fy;
+            for kind in [
+                sepika_core::model::AnalysisKind::Incremental,
+                sepika_core::model::AnalysisKind::TimeHistory,
+            ] {
+                let element = WallElement::try_new(&wall, &model)
+                    .unwrap()
+                    .with_fiber_flexure(
+                        &wall,
+                        &model,
+                        crate::factory::StrengthBasis::MaterialStrength,
+                        kind,
+                    )
+                    .unwrap();
+                let fiber = element.fiber_column.unwrap();
+                for point in &fiber.gauss_points {
+                    let bars: Vec<_> = point
+                        .section
+                        .fibers
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| f.material == 1)
+                        .collect();
+                    assert_eq!(bars.len(), 20);
+                    let mut area = 0.0;
+                    let mut yield_force = 0.0;
+                    for (index, bar) in bars {
+                        assert!((bar.area - 240.0).abs() < 1e-10);
+                        let material: sepika_material::MenegottoPinto =
+                            bincode::deserialize(&point.mats[index].serialize_state()).unwrap();
+                        assert!((material.fy - expected_fy).abs() < 1e-10);
+                        let (stress, tangent) = point.mats[index].probe(0.03);
+                        assert!((stress - expected_fy).abs() < 1e-9);
+                        assert!(tangent.abs() < 1e-9);
+                        area += bar.area;
+                        yield_force += bar.area * material.fy;
+                    }
+                    assert!((area - 4800.0).abs() < 1e-10);
+                    assert!((yield_force - expected_yield_force).abs() < 1e-8);
                 }
-                assert!((area - 4800.0).abs() < 1e-10);
-                assert!((yield_force - expected_yield_force).abs() < 1e-8);
             }
         }
     }

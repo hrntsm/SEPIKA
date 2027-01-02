@@ -1,7 +1,7 @@
 use sepika_core::dof::DofMap;
 use sepika_core::ids::{LoadCaseId, NodeId};
 use sepika_core::model::{AnalysisKind, LoadCase, LoadCaseKind, LoadCombination, Model, NodalLoad};
-use sepika_element::factory::{prepare_nonlinear_elements, StrengthBasis};
+use sepika_element::factory::prepare_nonlinear_elements;
 use sepika_job::compute::{compute_linear_static, compute_time_history};
 use sepika_job::{
     apply_auto_load_cases, prepare_model_for_analysis, AnalysisSettings, AutoLoadCaseContent,
@@ -174,9 +174,7 @@ fn nonlinear_time_history_rejects_duplicate_numbers_even_without_gravity() {
         apply_long_term: false,
         ..Default::default()
     };
-    let elements =
-        prepare_nonlinear_elements(&model, AnalysisKind::TimeHistory, StrengthBasis::Nominal)
-            .unwrap();
+    let elements = prepare_nonlinear_elements(&model, AnalysisKind::TimeHistory).unwrap();
 
     let raw = nonlinear_time_history_analysis(
         &model,
