@@ -1,6 +1,6 @@
 # 共通弾性静的応答を固定した層骨格と未同定診断を分離する
 
-Status: accepted
+Status: partially superseded by ADR-0371（第3剛性と両折点の決定・競合候補の扱い）
 
 ## 判断
 
