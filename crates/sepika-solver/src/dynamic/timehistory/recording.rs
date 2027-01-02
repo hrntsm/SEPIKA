@@ -587,7 +587,7 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
     pub(crate) fn finish(
         self,
         nonlinear: bool,
-        applied_long_term: bool,
+        gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
         wall_capacities: Vec<(ElemId, [f64; 2])>,
     ) -> ResponseResult {
         let recording = ThRecording {
@@ -612,7 +612,8 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
             history: self.history,
             recording: Some(recording),
             nonlinear,
-            applied_long_term,
+            gravity_terms: gravity_terms.to_vec(),
+            applied_long_term: !gravity_terms.is_empty(),
         }
     }
 }
@@ -667,7 +668,7 @@ mod tests {
                     member_forces,
                 );
             }
-            recorder.finish(false, false, Vec::new()).recording.unwrap()
+            recorder.finish(false, &[], Vec::new()).recording.unwrap()
         };
         for (every, expected_frames) in [(1, vec![0.0, 1.0, 2.0, 3.0, 4.0]), (4, vec![0.0, 4.0])] {
             let recording = record_all(every);

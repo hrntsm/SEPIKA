@@ -1543,7 +1543,10 @@ fn 屋上二軸パネルを含む架構で二方向の反転波を解析でき�
             Default::default(),
             &initial,
             &initial,
-            NonlinearThCfg::default(),
+            NonlinearThCfg {
+                gravity_terms: &[(model.load_cases[0].id, 1.)],
+                ..Default::default()
+            },
         )
         .unwrap()
     };
@@ -1598,7 +1601,7 @@ fn public_nonlinear_time_history_accepts_two_sided_panels_and_rejects_one_sided_
             &initial_state,
             &initial_state,
             NonlinearThCfg {
-                apply_long_term: false,
+                gravity_terms: &[],
                 ..Default::default()
             },
         );

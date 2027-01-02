@@ -227,3 +227,40 @@ fn 地震荷重が生成できなければ旧荷重や既定値で増分解析�
         matches!(compute_pushover(model, cfg), Err(JobError::InvalidInput(s)) if s.contains("Ci"))
     );
 }
+
+#[test]
+fn 同じ長期架構用組合せの増分初期変位と無加振時変位が一致する() {
+    use sepika_core::model::LoadCaseKind;
+    use sepika_solver::dynamic::timehistory::GroundMotion;
+    let mut model = perfectly_plastic_damper_model();
+    model.load_cfg.as_mut().unwrap().dampers[0].total_weight = 0.;
+    model.nodes[1].mass = Some([2., 0., 0., 0., 0., 0.]);
+    let mut snow = model.load_cases[0].clone();
+    snow.id = sepika_core::ids::LoadCaseId(77);
+    snow.kind = LoadCaseKind::Snow;
+    snow.name = "積雪".into();
+    snow.nodal = vec![NodalLoad::manual(NodeId(1), [5000., 0., 0., 0., 0., 0.])];
+    model.combinations[0].terms.push((snow.id, 0.7));
+    model.load_cases.push(snow);
+    let settings = AnalysisSettings {
+        th_nonlinear: true,
+        th_damping: 0.,
+        th_record_every: 1,
+        push_steps: 2,
+        ..Default::default()
+    };
+    let wave = GroundMotion {
+        dt: 0.01,
+        accel_x: vec![0.; 3],
+        accel_y: None,
+    };
+    let push = compute_pushover(model.clone(), settings).unwrap();
+    let history = sepika_job::compute::compute_time_history(model, settings, wave).unwrap();
+    assert_eq!(push.steps[0].load_factor, 0.);
+    // 45度の軸ばねの水平剛性は 500 N/mm。積雪の水平荷重 3500 N で 7 mm。
+    let initial_mm = push.steps[0].floor_disp[1][0];
+    assert!((initial_mm - 7.).abs() < 1e-8, "{initial_mm}");
+    for frame in history.recording.unwrap().node_disp {
+        assert!((frame[1][0] - initial_mm).abs() < 1e-8);
+    }
+}

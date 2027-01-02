@@ -76,7 +76,7 @@ pub fn linear_time_history_with_force_observer(
     let dt = wave.dt;
     let n_indep = reducer.n_indep;
     if n_indep == 0 {
-        return Ok(empty_response(model, false, false));
+        return Ok(empty_response(model, false, &[]));
     }
 
     let mut setup = LinearSetup::build(&mass, dofmap, reducer, newmark, damping, dt)?;
@@ -324,5 +324,5 @@ fn run_steps(
         );
     }
 
-    Ok(recorder.finish(false, false, Vec::new()))
+    Ok(recorder.finish(false, &[], Vec::new()))
 }

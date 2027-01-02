@@ -42,7 +42,7 @@ fn concrete_compression_limit_rejects_incomplete_nonlinear_time_history() {
         &[0.0],
         &[0.0],
         NonlinearThCfg {
-            apply_long_term: false,
+            gravity_terms: &[],
             ..Default::default()
         },
     )
@@ -100,7 +100,7 @@ fn instantaneous_samples_match_independent_newmark_displacements_and_initial_equ
             &[0.0],
             &[0.0],
             NonlinearThCfg {
-                apply_long_term: false,
+                gravity_terms: &[],
                 record_every: Some(record_every),
                 ..Default::default()
             },
@@ -176,7 +176,7 @@ fn subdivision_preserves_knots_duration_and_peaks_between_recorded_frames() {
         &[0.0],
         &[0.0],
         NonlinearThCfg {
-            apply_long_term: false,
+            gravity_terms: &[],
             record_every: Some(2),
             ..Default::default()
         },
@@ -302,7 +302,7 @@ fn singular_initial_mass_keeps_existing_zero_near_zero_and_error_contract() {
             &[0.0; 2],
             &[0.0; 2],
             NonlinearThCfg {
-                apply_long_term: false,
+                gravity_terms: &[],
                 record_every: Some(1),
                 ..Default::default()
             },

@@ -16,15 +16,15 @@ use crate::common::assemble::{assemble_validated_mass, NonlinearTimeHistoryMassI
 use crate::common::constraint::Reducer;
 use crate::common::csc_cache::{CscCache, WeightedSumGuard};
 use crate::common::elem_loop::apply_du_trial;
-use crate::common::elem_loop::apply_du_trial_with_member_loads;
 use crate::common::linear_load::prepare_nonlinear_loads;
-use crate::common::newton::{l2_norm, NewtonCriteria, STATIC_NEWTON};
+use crate::common::newton::{l2_norm, NewtonCriteria};
 use crate::common::tangent::{
     add_support_spring_f_int, assemble_k, assemble_k_cached_ref, assemble_k_with_elements,
     compute_f_int,
 };
 use crate::common::transaction::StateSnapshot;
 use crate::dynamic::damping::{Damping, DampingAccumulation, ElementStiffness};
+use crate::nonlinear::equilibrium::{StaticNewton, StaticStep};
 use sepika_core::dof::DofMap;
 use sepika_core::model::Model;
 use sepika_element::behavior::ElementBehavior;
@@ -34,34 +34,31 @@ use sepika_math::sparse::{assemble_csc, sparse_matvec, Triplet};
 
 /// 非線形時刻歴応答解析の設定（Newton 収束条件・長期荷重初期化・記録間引き）。
 #[derive(Clone, Copy, Debug)]
-pub struct NonlinearThCfg {
+pub struct NonlinearThCfg<'a> {
     /// 各時刻ステップの Newton 反復の収束規約（反復上限・相対許容誤差）。
     /// 基準ノルムは長期荷重を除いた動的外力ノルムと 1.0 の大きい方。
     pub newton: NewtonCriteria,
-    /// 時刻歴開始前に長期荷重（固定・積載等、`LoadCaseKind::is_long_term`）を
-    /// 静的 Newton 反復で載荷し、その変位・応力状態を時刻歴の初期条件とするか
-    /// （プッシュオーバーの長期載荷フェーズと同じ考え方）。長期系荷重ケースが
-    /// ないモデルでは何もしない。
-    pub apply_long_term: bool,
+    /// 呼出側で検証済みの長期架構用の有効項（ケース番号、係数）。空なら初期載荷なし。
+    pub gravity_terms: &'a [(sepika_core::ids::LoadCaseId, f64)],
     /// 詳細記録（[`super::ThRecording`]）の間引き係数。`None` は自動決定
     /// （記録フレーム数が概ね 1000 になるよう `super::recording::auto_record_every` で調整）。
     pub record_every: Option<usize>,
 }
 
-impl NonlinearThCfg {
-    /// 既定値: 長期荷重初期化あり・記録間引きは自動決定。
+impl NonlinearThCfg<'_> {
+    /// 既定値: 長期荷重の指定なし・記録間引きは自動決定。
     /// Newton 反復の上限・相対許容誤差のみ呼び出し側で指定する。
     pub fn new(max_iter: usize, tol: f64) -> Self {
         Self {
             newton: NewtonCriteria::new(max_iter, tol),
-            apply_long_term: true,
+            gravity_terms: &[],
             record_every: None,
         }
     }
 }
 
-impl Default for NonlinearThCfg {
-    /// Newton 反復 20 回・相対許容誤差 1e-6・長期荷重初期化あり・
+impl Default for NonlinearThCfg<'_> {
+    /// Newton 反復 20 回・相対許容誤差 1e-6・長期荷重の指定なし・
     /// 記録間引きは自動決定。
     fn default() -> Self {
         Self::new(20, 1e-6)
@@ -73,7 +70,7 @@ impl Default for NonlinearThCfg {
 /// 各時刻ステップで Newton 反復により内力（非線形復元力）と慣性力・減衰力・
 /// 地震外力の動的釣合いを満たす解を求める。収束時は要素状態を commit、
 /// 未収束・非有限応答時は時刻ステップ開始状態へ復元し、時刻・ステップ・理由付きエラーで停止する。
-/// `cfg.apply_long_term` が真の場合、時刻歴開始前に長期荷重を静的載荷し
+/// `cfg.gravity_terms` が空でない場合、時刻歴開始前に長期荷重を静的載荷し
 /// （プッシュオーバーの長期載荷フェーズと同じ考え方）、その変位・応力状態を初期条件とする。
 /// `initial_disp`/`initial_vel` は「長期解からの増分」としての動的初期条件で、
 /// 記録される変位は長期変位を含む全変位である。
@@ -89,7 +86,7 @@ pub fn nonlinear_time_history_analysis(
     accumulation: DampingAccumulation,
     initial_disp: &[f64],
     initial_vel: &[f64],
-    cfg: NonlinearThCfg,
+    cfg: NonlinearThCfg<'_>,
 ) -> Result<ResponseResult, SolveError> {
     nonlinear_time_history_with_force_observer(
         model,
@@ -118,7 +115,7 @@ pub fn nonlinear_time_history_with_force_observer(
     accumulation: DampingAccumulation,
     initial_disp: &[f64],
     initial_vel: &[f64],
-    cfg: NonlinearThCfg,
+    cfg: NonlinearThCfg<'_>,
     observer: Option<&mut CommittedMemberForcesObserver<'_>>,
 ) -> Result<ResponseResult, SolveError> {
     let mass_inputs = NonlinearTimeHistoryMassInputs::check(model)?;
@@ -154,7 +151,7 @@ pub fn nonlinear_time_history_with_prepared_elements(
     accumulation: DampingAccumulation,
     initial_disp: &[f64],
     initial_vel: &[f64],
-    cfg: NonlinearThCfg,
+    cfg: NonlinearThCfg<'_>,
     observer: Option<&mut CommittedMemberForcesObserver<'_>>,
 ) -> Result<ResponseResult, SolveError> {
     assert_eq!(
@@ -191,13 +188,11 @@ fn run_nonlinear_time_history(
     accumulation: DampingAccumulation,
     initial_disp: &[f64],
     initial_vel: &[f64],
-    cfg: NonlinearThCfg,
+    cfg: NonlinearThCfg<'_>,
     observer: Option<&mut CommittedMemberForcesObserver<'_>>,
 ) -> Result<ResponseResult, SolveError> {
     let model = elements.model();
-    let active_cases =
-        sepika_element::factory::time_history_long_term_cases(model, cfg.apply_long_term);
-    sepika_element::factory::ensure_rc_beam_reference_loads(model, &active_cases)
+    let gravity_case = crate::nonlinear::gravity_case(model, cfg.gravity_terms)
         .map_err(SolveError::InvalidInput)?;
 
     let input = wave.for_integration(newmark.dt)?;
@@ -206,11 +201,12 @@ fn run_nonlinear_time_history(
 
     let n_indep = reducer.n_indep;
     if model.nodes.is_empty() && model.elements.is_empty() {
-        return Ok(empty_response(model, true, cfg.apply_long_term));
+        return Ok(empty_response(model, true, cfg.gravity_terms));
     }
 
-    let wall_capacities = crate::nonlinear::wall_reference::resolve(model, cfg.apply_long_term)
-        .map_err(SolveError::InvalidInput)?;
+    let wall_capacities =
+        crate::nonlinear::wall_reference::resolve_reference(model, &gravity_case, None)
+            .map_err(SolveError::InvalidInput)?;
     let mut behaviors = elements.build(&wall_capacities);
     let solver_backend = crate::common::tangent::tangent_solver_backend(&behaviors);
     if matches!(solver_backend, SolverBackend::DirectSparseLu) && damping.is_tangent_based() {
@@ -240,24 +236,6 @@ fn run_nonlinear_time_history(
         ..
     } = NewmarkCoeffs::new(newmark, dt);
 
-    let gravity_case = sepika_core::model::LoadCase {
-        origin: Default::default(),
-        id: sepika_core::ids::LoadCaseId(0),
-        name: "時刻歴の長期荷重".into(),
-        kind: sepika_core::model::LoadCaseKind::Other,
-        nodal: model
-            .load_cases
-            .iter()
-            .filter(|case| active_cases.contains(&case.id))
-            .flat_map(|case| case.nodal.iter().cloned())
-            .collect(),
-        member: model
-            .load_cases
-            .iter()
-            .filter(|case| active_cases.contains(&case.id))
-            .flat_map(|case| case.member.iter().cloned())
-            .collect(),
-    };
     let (f0_free, gravity_member_loads) =
         prepare_nonlinear_loads(model, dofmap, &behaviors, &gravity_case)
             .map_err(SolveError::InvalidInput)?;
@@ -284,7 +262,7 @@ fn run_nonlinear_time_history(
             dofmap,
             reducer,
             &mut behaviors,
-            &f0_red,
+            &f0_free,
             &gravity_member_loads,
             &mut u,
         )?;
@@ -365,7 +343,7 @@ fn run_nonlinear_time_history(
         recorder.observe(
             0,
             0.0,
-            cfg.apply_long_term,
+            !cfg.gravity_terms.is_empty(),
             &mf_init.forces,
             &mf_init.loaded,
             &|index, length_mm| mf_init.strong_bending(index, length_mm),
@@ -648,7 +626,7 @@ fn run_nonlinear_time_history(
             recorder.observe(
                 (n + 1) as u64,
                 t_next,
-                cfg.apply_long_term,
+                !cfg.gravity_terms.is_empty(),
                 &mf_now.forces,
                 &mf_now.loaded,
                 &|index, length_mm| mf_now.strong_bending(index, length_mm),
@@ -665,7 +643,7 @@ fn run_nonlinear_time_history(
         }
     }
 
-    Ok(recorder.finish(true, cfg.apply_long_term, wall_capacities))
+    Ok(recorder.finish(true, cfg.gravity_terms, wall_capacities))
 }
 
 pub(super) fn checked_step_member_forces(
@@ -697,120 +675,46 @@ fn rollback_failed_step(
 #[path = "tests/rollback.rs"]
 mod rollback_tests;
 
-/// 長期荷重（`f0_red`、縮約空間）を静的 Newton 反復で載荷する。
-/// 全量の収束成功時のみ状態を確定し、変位を `u_out` に加算する。失敗時は載荷前へ復元する。
+/// 長期荷重を全量で載荷し、成功時だけ縮約変位と要素状態を確定する。
 #[allow(clippy::too_many_arguments)]
 fn apply_long_term_static(
     model: &Model,
     dofmap: &DofMap,
     reducer: &Reducer,
     behaviors: &mut [Box<dyn ElementBehavior>],
-    f0_red: &[f64],
+    f0_free: &[f64],
     gravity_member_loads: &[Vec<sepika_core::model::MemberLoad>],
     u_out: &mut [f64],
 ) -> Result<(), SolveError> {
     let snap = StateSnapshot::capture(behaviors);
-    match newton_static_converge(
+    let mut newton = StaticNewton::new(
+        dofmap.n_active(),
+        reducer.n_indep,
+        crate::common::tangent::tangent_solver_backend(behaviors),
+    );
+    let result = newton.converge(
         model,
         dofmap,
         reducer,
         behaviors,
-        f0_red,
+        f0_free,
         gravity_member_loads,
-        u_out,
-    ) {
-        Ok(Some(du)) => {
-            for b in behaviors.iter_mut() {
-                b.commit_state();
-            }
-            for (u, du) in u_out.iter_mut().zip(du) {
-                *u += du;
-            }
-            Ok(())
-        }
-        result => {
-            snap.restore(behaviors);
-            let detail = match result {
-                Err(error) => error.to_string(),
-                _ => "Newton反復回数の上限に達しました".into(),
-            };
-            Err(SolveError::InvalidInput(format!(
-                "長期荷重の初期載荷が収束しません: {detail}"
-            )))
-        }
+        "非線形時刻歴・長期荷重の初期載荷",
+        &reducer.expand_u(u_out),
+        StaticStep::Gravity,
+        |_, _| Ok(()),
+    );
+    if let Err(error) = result {
+        snap.restore(behaviors);
+        return Err(SolveError::InvalidInput(format!(
+            "長期荷重の初期載荷が収束しません: {error}"
+        )));
     }
-}
-
-/// 固定外力 `f_target_red`（縮約空間）に対する静的 Newton 反復。
-/// 収束時はステップ内の全修正量の累積を `Some` で返し、要素状態はトライアル反映済み・未確定のまま戻す。
-/// 収束しなければ `Ok(None)`。
-#[allow(clippy::too_many_arguments)]
-fn newton_static_converge(
-    model: &Model,
-    dofmap: &DofMap,
-    reducer: &Reducer,
-    behaviors: &mut [Box<dyn ElementBehavior>],
-    f_target_red: &[f64],
-    absolute_loads: &[Vec<sepika_core::model::MemberLoad>],
-    u_base_red: &[f64],
-) -> Result<Option<Vec<f64>>, SolveError> {
-    let n_indep = reducer.n_indep;
-    let mut solver: Box<dyn LinearSolver> =
-        make_solver(crate::common::tangent::tangent_solver_backend(behaviors));
-    let mut k_free_cache = CscCache::new();
-    let mut k_red_cache = CscCache::new();
-    let mut du_red_buf = vec![0.0f64; n_indep];
-    let mut k_free_triplets_buf: Vec<Triplet> = Vec::new();
-    let mut k_red_triplets_buf: Vec<Triplet> = Vec::new();
-    apply_du_trial_with_member_loads(
-        model,
-        dofmap,
-        behaviors,
-        &vec![0.0; dofmap.n_active()],
-        absolute_loads,
-    )
-    .map_err(|error| SolveError::InvalidInput(error.to_string()))?;
-    let mut du_total = vec![0.0; n_indep];
-    let mut refined = false;
-    for iter in STATIC_NEWTON.iters() {
-        let k_free = assemble_k_cached_ref(
-            model,
-            dofmap,
-            behaviors,
-            &mut k_free_cache,
-            &mut k_free_triplets_buf,
-        );
-        let k_red = reducer.reduce_k_cached_ref(k_free, &mut k_red_cache, &mut k_red_triplets_buf);
-        let mut f_int_free = compute_f_int(model, dofmap, behaviors);
-        {
-            let u_trial_red: Vec<f64> = (0..n_indep).map(|i| u_base_red[i] + du_total[i]).collect();
-            let u_trial_free = reducer.expand_u(&u_trial_red);
-            add_support_spring_f_int(model, dofmap, &u_trial_free, &mut f_int_free);
-        }
-        let f_int_red = reducer.reduce_f(&f_int_free);
-        let mut r_red = vec![0.0; n_indep];
-        for i in 0..n_indep {
-            r_red[i] = f_target_red[i] - f_int_red[i];
-        }
-        let r_norm = l2_norm(&r_red);
-        let f_norm = l2_norm(f_target_red);
-        if STATIC_NEWTON.converged(r_norm, f_norm.max(1.0)) {
-            // 長期荷重を基準に許容した残差が、無加振時の初回動的釣合いを乱すことがある。
-            if refined || STATIC_NEWTON.converged(r_norm, 1.) || iter + 1 == STATIC_NEWTON.max_iter
-            {
-                return Ok(Some(du_total));
-            }
-            refined = true;
-        }
-        solver
-            .factorize(k_red)
-            .map_err(|e| SolveError::Backend(format!("factor: {:?}", e)))?;
-        solver.solve_into(&r_red, &mut du_red_buf)?;
-        let du_free = reducer.expand_u(du_red_buf.as_slice());
-        for i in 0..n_indep {
-            du_total[i] += du_red_buf[i];
-        }
-        apply_du_trial(model, dofmap, behaviors, &du_free).map_err(SolveError::InvalidInput)?;
+    for behavior in behaviors {
+        behavior.commit_state();
     }
-    Ok(None)
+    for (u, du) in u_out.iter_mut().zip(newton.step_du_red) {
+        *u += du;
+    }
+    Ok(())
 }

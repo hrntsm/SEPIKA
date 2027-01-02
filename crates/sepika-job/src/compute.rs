@@ -276,12 +276,8 @@ pub(crate) fn run_pushover(
             .push_use_drift_angle
             .then_some(1.0 / cfg.push_drift_denom.max(1.0)),
     };
-    let gravity_terms = if cfg.push_apply_long_term {
-        sepika_design_jp::design_load::ultimate_gravity_terms(&work)
-            .map_err(JobError::InvalidInput)?
-    } else {
-        Vec::new()
-    };
+    let gravity_terms =
+        initial_gravity_terms(&work, cfg.push_apply_long_term).map_err(JobError::InvalidInput)?;
     let mut result = pushover_with_brittle_check::<sepika_design_jp::steel::limits::SteelLimits>(
         &work,
         &dofmap,
@@ -308,6 +304,17 @@ pub(crate) fn run_pushover(
         }
     }
     Ok(result)
+}
+
+pub(crate) fn initial_gravity_terms(
+    model: &sepika_core::model::Model,
+    enabled: bool,
+) -> Result<Vec<(sepika_core::ids::LoadCaseId, f64)>, String> {
+    if enabled {
+        sepika_design_jp::design_load::ultimate_gravity_terms(model)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 fn first_angular_frequency(analysis: &Analysis<'_>) -> JobResult<f64> {
@@ -481,10 +488,12 @@ fn compute_nonlinear_time_history(
     let n_indep = reducer.n_indep;
     let init = vec![0.0; n_indep];
     let record_every = (cfg.th_record_every > 0).then_some(cfg.th_record_every);
+    let gravity_terms =
+        initial_gravity_terms(model, cfg.th_apply_long_term).map_err(JobError::InvalidInput)?;
     let nl_cfg = sepika_solver::dynamic::timehistory::NonlinearThCfg {
         newton: sepika_solver::common::newton::NewtonCriteria::new(cfg.th_max_iter, cfg.th_tol),
 
-        apply_long_term: cfg.th_apply_long_term,
+        gravity_terms: &gravity_terms,
         record_every,
     };
     sepika_solver::dynamic::timehistory::nonlinear_time_history_with_prepared_elements(

@@ -27,7 +27,10 @@ pub struct ResponseResult {
     /// 読込時は false で補う。
     #[serde(default)]
     pub nonlinear: bool,
-    /// 長期系荷重ケースを時刻歴開始前に静的載荷し、その応力状態を初期条件としたか。
+    /// 初期載荷に用いた長期架構用組合せの有効項（ケース番号、係数）。
+    #[serde(default)]
+    pub gravity_terms: Vec<(sepika_core::ids::LoadCaseId, f64)>,
+    /// 長期架構用組合せの初期載荷を指定したか。
     /// 読込時は false で補う。
     #[serde(default)]
     pub applied_long_term: bool,

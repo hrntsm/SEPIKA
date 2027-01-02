@@ -1044,19 +1044,6 @@ pub fn rc_beam_reference_load_issues<'a>(
         }))
 }
 
-/// 非線形時刻歴の初期状態で有効な長期荷重ケース。
-pub fn time_history_long_term_cases(
-    model: &Model,
-    apply_long_term: bool,
-) -> Vec<sepika_core::ids::LoadCaseId> {
-    model
-        .load_cases
-        .iter()
-        .filter(|case| apply_long_term && case.kind.is_long_term())
-        .map(|case| case.id)
-        .collect()
-}
-
 /// 線材の材料、E・採用 G、弾性梁の剛性・端部縮約や雑壁合成の不備を部材 ID 付きで返す。
 pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Option<String> {
     use crate::frame::beam::BeamPropertyError;

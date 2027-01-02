@@ -84,8 +84,7 @@ fn prepared_frame_analysis(
 ) -> Result<PreparedFrameAnalysis, JobError> {
     use sepika_core::model::{AnalysisKind, ElementKind};
     use sepika_element::factory::{
-        nonlinear_frame_analysis_decision, rc_beam_reference_load_issues,
-        time_history_long_term_cases, FrameAnalysisMethod,
+        nonlinear_frame_analysis_decision, rc_beam_reference_load_issues, FrameAnalysisMethod,
     };
     use sepika_element::frame::{beam, fiber, rigid_arm};
     use sepika_element::wall::side_column::SideColumnEdges;
@@ -114,16 +113,11 @@ fn prepared_frame_analysis(
         }
         issues
     };
-    let increment_issues = if settings.push_apply_long_term {
-        sepika_design_jp::design_load::ultimate_gravity_terms(&model)
-            .map(|terms| issues_for(&terms.into_iter().map(|(id, _)| id).collect::<Vec<_>>()))
-    } else {
-        Ok(Default::default())
-    };
-    let history_issues = issues_for(&time_history_long_term_cases(
+    let gravity_issues = crate::compute::initial_gravity_terms(
         &model,
-        settings.th_apply_long_term,
-    ));
+        settings.push_apply_long_term || settings.th_apply_long_term,
+    )
+    .map(|terms| issues_for(&terms.into_iter().map(|(id, _)| id).collect::<Vec<_>>()));
     let decisions = model
         .elements
         .iter()
@@ -168,7 +162,9 @@ fn prepared_frame_analysis(
                     };
                     let issue = match kind {
                         None => None,
-                        Some(AnalysisKind::Incremental) => match &increment_issues {
+                        Some(AnalysisKind::Incremental) if !settings.push_apply_long_term => None,
+                        Some(AnalysisKind::TimeHistory) if !settings.th_apply_long_term => None,
+                        Some(_) => match &gravity_issues {
                             Ok(issues) => issues.get(&data.id),
                             Err(reason)
                                 if method == FrameAnalysisMethod::ConcentratedSpring
@@ -180,7 +176,6 @@ fn prepared_frame_analysis(
                             }
                             Err(_) => None,
                         },
-                        Some(AnalysisKind::TimeHistory) => history_issues.get(&data.id),
                     };
                     if let Some(reason) = issue {
                         return Err(PreparedFrameIssue::Inapplicable(reason.clone()));

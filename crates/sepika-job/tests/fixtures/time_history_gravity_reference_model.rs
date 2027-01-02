@@ -173,6 +173,7 @@ pub(super) fn frame(
         name: "常時".into(),
         terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
     }];
+    model.ultimate_gravity_combination = Some(0);
     model.validate().unwrap();
     model
 }

@@ -2791,6 +2791,11 @@ fn time_history_nonlinear_runs() {
     eprintln!("鉄骨門形架構の最大水平変位 [mm] 線形 {linear_ux:e} 非線形 {ux:e}");
     assert!((ux - linear_ux).abs() < 1e-6 * linear_ux);
     assert_eq!(th.peak_disp, direct.peak_disp);
+    assert_eq!(
+        th.gravity_terms,
+        sepika_design_jp::design_load::ultimate_gravity_terms(&app.core.model).unwrap()
+    );
+    assert!(linear.gravity_terms.is_empty());
     assert_eq!(th.time, direct.time);
     assert_eq!(th.non_converged_steps, direct.non_converged_steps);
     assert_eq!(
@@ -4086,7 +4091,7 @@ fn rc_reference_rejects_only_member_loads_applied_in_the_current_analysis() {
     app.core.model.ultimate_gravity_combination = None;
     app.run_preparation();
     let report = app.prepared_frame_analysis().unwrap();
-    let (member, prepared_reason) = app
+    let member = app
         .core
         .model
         .elements
@@ -4098,10 +4103,10 @@ fn rc_reference_rejects_only_member_loads_applied_in_the_current_analysis() {
                 .err()?;
             issue
                 .reason()
-                .contains("一定せん断・三角形")
-                .then(|| (data.id, issue.reason().to_owned()))
+                .contains("長期架構用組合せが未指定")
+                .then_some(data.id)
         })
-        .expect("時刻歴で有効な材間荷重を準備計算でも拒否");
+        .expect("未選択なら逆対称基準の適用可否は未確認");
     assert_eq!(
         report
             .decision(member, None)
@@ -4111,11 +4116,13 @@ fn rc_reference_rejects_only_member_loads_applied_in_the_current_analysis() {
             .method,
         FrameAnalysisMethod::Elastic
     );
-    assert!(matches!(
-        report.decision(member, Some(AnalysisKind::Incremental)),
-        Some(Err(sepika_job::prepare::PreparedFrameIssue::Unconfirmed(reason)))
-            if reason.contains("長期架構用組合せが未指定")
-    ));
+    for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+        assert!(matches!(
+            report.decision(member, Some(kind)),
+            Some(Err(sepika_job::prepare::PreparedFrameIssue::Unconfirmed(reason)))
+                if reason.contains("長期架構用組合せが未指定")
+        ));
+    }
     select_frame_gravity(&mut app.core.model);
     app.run_preparation();
     let report = app.prepared_frame_analysis().unwrap();
@@ -4144,17 +4151,15 @@ fn rc_reference_rejects_only_member_loads_applied_in_the_current_analysis() {
         .as_ref()
         .expect("有効な非三角部材荷重を拒否");
     assert!(
-        error.contains(&prepared_reason)
-            || app.core.model.elements.iter().any(|data| {
-                app.prepared_frame_analysis()
-                    .unwrap()
-                    .decision(data.id, Some(AnalysisKind::TimeHistory))
-                    .and_then(|decision| decision.as_ref().err())
-                    .is_some_and(|issue| {
-                        issue.reason().contains("一定せん断・三角形")
-                            && error.contains(issue.reason())
-                    })
-            }),
+        app.core.model.elements.iter().any(|data| {
+            app.prepared_frame_analysis()
+                .unwrap()
+                .decision(data.id, Some(AnalysisKind::TimeHistory))
+                .and_then(|decision| decision.as_ref().err())
+                .is_some_and(|issue| {
+                    issue.reason().contains("一定せん断・三角形") && error.contains(issue.reason())
+                })
+        }),
         "{error}"
     );
     app.core.scoped.last_error = None;

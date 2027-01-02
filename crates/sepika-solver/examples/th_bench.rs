@@ -4,7 +4,7 @@
 //! 長期荷重ケース）を solver 単体で生成し、以下 2 ケースの所要時間を計測する。
 //!
 //! - (a) 線形時刻歴（Newmark-β 平均加速度法）
-//! - (b) 非線形時刻歴（`NonlinearThCfg` 既定、集中ばね系・`ForceRegime::Fiber`）
+//! - (b) 非線形時刻歴（固定荷重を初期載荷、集中ばね系・`ForceRegime::Fiber`）
 //!
 //! 各ケースは 3 回実行して最小値を採用する（OS ノイズの影響を減らすため）。
 //! 大きな `record_every` と通常設定の時間差を、フレーム保存コストの概算として比較する。
@@ -38,7 +38,7 @@ const RECORD_EVERY_DISABLED: usize = 1_000_000_000;
 /// nx×ny スパン・nz 層の S造立体ラーメン（柱・X/Y 大梁）を生成する。
 /// 各階の節点に水平・鉛直質量を配置し、大梁に長期荷重ケース（固定荷重、
 /// 等分布荷重）を載荷する。階設定（[`Story`]）も持たせ、層間変形角の
-/// 集計や非線形解析の長期荷重初期化（`NonlinearThCfg::apply_long_term`）を
+/// 集計や非線形解析の長期荷重初期化（`NonlinearThCfg::gravity_terms`）を
 /// 実運用に近い形で通す。
 fn make_frame(nx: usize, ny: usize, nz: usize) -> Model {
     // 1節点あたりの水平・鉛直質量 [N・s²/mm]（床の分担重量を想定した概算値）。
@@ -266,7 +266,10 @@ fn main() {
                 DampingAccumulation::NonCumulative,
                 &[],
                 &[],
-                NonlinearThCfg::new(20, 1e-6),
+                NonlinearThCfg {
+                    gravity_terms: &[(LoadCaseId(0), 1.)],
+                    ..NonlinearThCfg::new(20, 1e-6)
+                },
             )
         },
     );
@@ -287,7 +290,10 @@ fn main() {
                 DampingAccumulation::NonCumulative,
                 &[],
                 &[],
-                NonlinearThCfg::new(20, 1e-6),
+                NonlinearThCfg {
+                    gravity_terms: &[(LoadCaseId(0), 1.)],
+                    ..NonlinearThCfg::new(20, 1e-6)
+                },
             )
         },
     );
@@ -332,7 +338,10 @@ fn main() {
         100.0 * (t_newmark - t_newmark_norecord) / t_newmark
     );
 
-    let mut cfg_norecord = NonlinearThCfg::new(20, 1e-6);
+    let mut cfg_norecord = NonlinearThCfg {
+        gravity_terms: &[(LoadCaseId(0), 1.)],
+        ..NonlinearThCfg::new(20, 1e-6)
+    };
     cfg_norecord.record_every = Some(RECORD_EVERY_DISABLED);
     let (t_nonlinear_norecord, _) = bench_min3(
         "(b') 非線形 record_every=大",
