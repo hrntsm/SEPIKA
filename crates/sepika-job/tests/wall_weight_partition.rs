@@ -136,14 +136,16 @@ fn analysis_jobs_reject_a_damper_attr_before_assigning_its_number_to_a_wall() {
 }
 
 #[test]
-fn preparation_distinguishes_incremental_sd490_wall_diagnostics_from_common_input_errors() {
+fn preparation_reports_one_shared_nonlinear_diagnostic_for_invalid_sd490_wall_inputs() {
     use sepika_job::{prepare_model_for_analysis, AnalysisSettings};
 
     let model = rc_wall_side_column_model::input_model();
-    for (fy, factor, expected) in [
-        (Some(490.0), None, None),
-        (Some(490.0), Some(1.1), Some("増分解析不可:")),
-        (None, Some(1.1), Some("非線形解析不可:")),
+    for (fy, factor, invalid) in [
+        (Some(490.0), None, false),
+        (Some(490.0), Some(1.0), false),
+        (Some(490.0), Some(1.1), true),
+        (None, None, true),
+        (None, Some(1.1), true),
     ] {
         let mut model = model.clone();
         model.materials[1].name = "SD490".into();
@@ -156,10 +158,13 @@ fn preparation_distinguishes_incremental_sd490_wall_diagnostics_from_common_inpu
             .iter()
             .filter(|notice| notice.contains("縦筋材料"))
             .collect();
-        if let Some(expected) = expected {
+        if invalid {
             assert_eq!(wall_notices.len(), 1, "{:?}", report.notices);
-            assert!(wall_notices[0].starts_with(expected), "{}", wall_notices[0]);
-            assert!(wall_notices[0].contains("SD490"), "{}", wall_notices[0]);
+            let notice = wall_notices[0];
+            assert_eq!(notice.code, "D03001");
+            assert_eq!(notice.position.as_deref(), Some("非線形解析"));
+            assert!(notice.starts_with("非線形解析不可:"), "{notice}");
+            assert!(notice.contains("SD490"), "{notice}");
         } else {
             assert!(wall_notices.is_empty(), "{wall_notices:?}");
         }
@@ -173,7 +178,7 @@ fn preparation_reports_invalid_native_wall_rebar_strength() {
     let mut model = rc_wall_side_column_model::input_model();
     model.materials[1].name = "SD490".into();
     model.materials[1].strength_factor = None;
-    for (fy, expected) in [(490.0, vec![]), (539.0, vec!["増分解析不可"])] {
+    for (fy, expected) in [(490.0, vec![]), (539.0, vec!["非線形解析不可"])] {
         let mut input = model.clone();
         input.materials[1].fy = Some(fy);
         let report =

@@ -491,6 +491,41 @@ mod tests {
         };
         let generated = crate::auto_loads::compute_seismic_auto_load_cases(&model, &cfg, None);
         crate::auto_loads::apply_auto_load_cases(&mut model, &generated.cases);
+        for dir in [SeismicDir::X, SeismicDir::Y] {
+            let seismic = sepika_solver::statics::analysis::SeismicCfg {
+                dir,
+                ..Default::default()
+            };
+            let full = crate::compute::compute_seismic(model.clone(), seismic, 0.2).unwrap();
+            for model_type in [
+                LumpedMassType::EquivalentShear,
+                LumpedMassType::EquivalentBendingShear,
+            ] {
+                let from_static = crate::build_lumped_mass(LumpedMassBuildInput {
+                    model_type,
+                    ..input(&model, &full, dir)
+                })
+                .unwrap();
+                let direct = crate::compute::build_linear_planar_lumped_mass(
+                    model.clone(),
+                    model_type,
+                    seismic,
+                    0.2,
+                )
+                .unwrap();
+                assert_eq!(direct.dir, dir);
+                assert_eq!(direct.stories.len(), 2);
+                for (a, b) in direct.stories.iter().zip(&from_static.stories) {
+                    near(a.mass, b.mass);
+                    near(a.skeleton.k1, b.skeleton.k1);
+                }
+                assert_eq!(direct.bending.len(), from_static.bending.len());
+                for (a, b) in direct.bending.iter().zip(&from_static.bending) {
+                    near(a.ei_x, b.ei_x);
+                    near(a.ei_y, b.ei_y);
+                }
+            }
+        }
         let ex_id = model
             .load_cases
             .iter()

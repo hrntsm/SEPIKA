@@ -273,134 +273,169 @@ pub(super) fn response_with_modes(
     let mut out = StickResponse::with_initial_frame(lm, accel.len(), &modal, damping.h);
     let mut work = super::energy::Work::new(mass.iter().zip(&a).map(|(m, a)| m * a).collect());
     let mut peak_force_scale = 0.0_f64;
+    let mut linear = if !lm.nonlinear
+        && lm
+            .spatial
+            .iter()
+            .all(|s| s.skeleton_x.is_linear_spring() && s.skeleton_y.is_linear_spring())
+    {
+        Some(super::linear::Linear::<6>::new(
+            nd,
+            |i, j| if i == j { mass[i] } else { 0. },
+            |i, j| k_init[i * nd + j],
+            dt,
+            method,
+            damping.h,
+            omega1,
+        )?)
+    } else {
+        None
+    };
+    let mut p = vec![0.; nd];
 
     for (step, &ag) in accel.iter().enumerate().skip(1) {
-        let mut p = vec![0.0; nd];
         for i in 0..n {
             p[3 * i + dir_idx] = -mass[3 * i + dir_idx] * ag;
         }
-        let u_prev = &u;
-        let v_prev = &v;
-        let a_prev = &a;
-        let mut u_tr = u.clone();
-        let mut step_converged = false;
+        if let Some(solver) = &mut linear {
+            solver.advance(
+                [&mut u, &mut v, &mut a],
+                &p,
+                step,
+                &mut peak_force_scale,
+                &mut work,
+                &mut out,
+            )?;
+        } else {
+            let u_prev = &u;
+            let v_prev = &v;
+            let a_prev = &a;
+            let mut u_tr = u.clone();
+            let mut step_converged = false;
 
-        let mut gap: Option<GapCheck> = None;
-        let mut iterations = STICK_NEWTON.iters();
-        let mut saved = None;
-        while iterations.next().is_some() || gap.is_some() {
-            let mut f_int = vec![0.0; nd];
-            let mut kt_x = vec![0.0; n];
-            let mut kt_y = vec![0.0; n];
-            for i in 0..n {
-                let rel = relative_at_rigidity(&u_tr, i, &lm.spatial);
-                let (qx, kx) = springs_x[i].trial(rel[0]);
-                let (qy, ky) = springs_y[i].trial(rel[1]);
-                kt_x[i] = kx;
-                kt_y[i] = ky;
-                let mz = lm.spatial[i].kr.max(0.0) * rel[2];
-                add_story_force(&mut f_int, i, &lm.spatial, qx, qy, mz);
-            }
-            let (a_tr, v_tr) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
-            let assemble = |for_solve: bool| {
-                assemble_spatial_k(&lm.spatial, |i, c| {
-                    let (k, k1) = match c {
-                        0 => (kt_x[i], lm.spatial[i].skeleton_x.k1),
-                        1 => (kt_y[i], lm.spatial[i].skeleton_y.k1),
-                        _ => return 1.0,
-                    };
-                    (if for_solve { k.max(1e-6) } else { k }) / k1.max(1e-9)
-                })
-            };
-            let tangent = (damping.basis != StiffnessKind::Initial).then(|| assemble(false));
-            let (k_damp, a1) =
-                damping.resolve(omega1, &k_init, tangent.as_ref().unwrap_or(&k_init), |k| {
-                    super::modal_stiffness(k, mode)
-                });
-            let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
-            if tangent.is_some() {
+            let mut gap: Option<GapCheck> = None;
+            let mut iterations = STICK_NEWTON.iters();
+            let mut saved = None;
+            while iterations.next().is_some() || gap.is_some() {
+                let mut f_int = vec![0.0; nd];
+                let mut kt_x = vec![0.0; n];
+                let mut kt_y = vec![0.0; n];
                 for i in 0..n {
-                    for (axis, kt) in [kt_x[i], kt_y[i]].into_iter().enumerate() {
-                        if let Some(delta) = crate::dynamic::damping::stiffness_delta(kt) {
-                            let b = rigidity_translation_coefficients(&lm.spatial, i, axis, 3);
-                            super::add_outer(k_damp.to_mut(), nd, &b, delta);
+                    let rel = relative_at_rigidity(&u_tr, i, &lm.spatial);
+                    let (qx, kx) = springs_x[i].trial(rel[0]);
+                    let (qy, ky) = springs_y[i].trial(rel[1]);
+                    kt_x[i] = kx;
+                    kt_y[i] = ky;
+                    let mz = lm.spatial[i].kr.max(0.0) * rel[2];
+                    add_story_force(&mut f_int, i, &lm.spatial, qx, qy, mz);
+                }
+                let (a_tr, v_tr) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
+                let assemble = |for_solve: bool| {
+                    assemble_spatial_k(&lm.spatial, |i, c| {
+                        let (k, k1) = match c {
+                            0 => (kt_x[i], lm.spatial[i].skeleton_x.k1),
+                            1 => (kt_y[i], lm.spatial[i].skeleton_y.k1),
+                            _ => return 1.0,
+                        };
+                        (if for_solve { k.max(1e-6) } else { k }) / k1.max(1e-9)
+                    })
+                };
+                let tangent = (damping.basis != StiffnessKind::Initial).then(|| assemble(false));
+                let (k_damp, a1) =
+                    damping.resolve(omega1, &k_init, tangent.as_ref().unwrap_or(&k_init), |k| {
+                        super::modal_stiffness(k, mode)
+                    });
+                let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
+                if tangent.is_some() {
+                    for i in 0..n {
+                        for (axis, kt) in [kt_x[i], kt_y[i]].into_iter().enumerate() {
+                            if let Some(delta) = crate::dynamic::damping::stiffness_delta(kt) {
+                                let b = rigidity_translation_coefficients(&lm.spatial, i, axis, 3);
+                                super::add_outer(k_damp.to_mut(), nd, &b, delta);
+                            }
                         }
                     }
                 }
-            }
-            let cv = k_matvec(&k_damp, &v_tr, nd, a1);
-            let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
-            let r = super::dynamic_residual(&p, &ma, &cv, &f_int);
-            if let Some(check) = &mut gap {
-                if let Some(found) = check.observe(&mut u_tr, &r, &cv) {
-                    if found {
-                        out.first_damping_gap_step = Some(step);
+                let cv = k_matvec(&k_damp, &v_tr, nd, a1);
+                let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
+                let r = super::dynamic_residual(&p, &ma, &cv, &f_int);
+                if let Some(check) = &mut gap {
+                    if let Some(found) = check.observe(&mut u_tr, &r, &cv) {
+                        if found {
+                            out.first_damping_gap_step = Some(step);
+                        }
+                        break;
                     }
+                    continue;
+                }
+                let (balanced, tolerance) =
+                    super::check_residual(&r, &p, &ma, &cv, &mut peak_force_scale, step, dt)?;
+                if balanced {
+                    work.record(
+                        &mut out,
+                        super::energy::Step {
+                            previous: u_prev,
+                            displacement: &u_tr,
+                            input: &p,
+                            damping: &cv,
+                            restoring: &f_int,
+                            kinetic_n_mm: super::energy::kinetic_diagonal(&mass, &v_tr),
+                        },
+                        springs_x.iter().chain(&springs_y),
+                    )?;
+                    step_converged = true;
                     break;
                 }
-                continue;
-            }
-            let (balanced, tolerance) =
-                super::check_residual(&r, &p, &ma, &cv, &mut peak_force_scale, step, dt)?;
-            if balanced {
-                work.record(
-                    &mut out,
-                    super::energy::Step {
-                        previous: u_prev,
-                        displacement: &u_tr,
-                        input: &p,
-                        damping: &cv,
-                        restoring: &f_int,
-                        kinetic_n_mm: super::energy::kinetic_diagonal(&mass, &v_tr),
-                    },
-                    springs_x.iter().chain(&springs_y),
-                )?;
-                step_converged = true;
-                break;
-            }
-            let kt = match &tangent {
-                Some(k) if kt_x.iter().chain(&kt_y).all(|&k| k >= 1e-6) => k,
-                _ => &assemble(true),
-            };
-            let mut keff = vec![0.0; nd * nd];
-            let cd = newmark.c2 * a1;
-            for i in 0..nd {
-                for j in 0..nd {
-                    keff[i * nd + j] = kt[i * nd + j] + cd * k_damp[i * nd + j];
+                let kt = match &tangent {
+                    Some(k) if kt_x.iter().chain(&kt_y).all(|&k| k >= 1e-6) => k,
+                    _ => &assemble(true),
+                };
+                let mut keff = vec![0.0; nd * nd];
+                let cd = newmark.c2 * a1;
+                for i in 0..nd {
+                    for j in 0..nd {
+                        keff[i * nd + j] = kt[i * nd + j] + cd * k_damp[i * nd + j];
+                    }
+                    keff[i * nd + i] += newmark.c1 * mass[i];
                 }
-                keff[i * nd + i] += newmark.c1 * mass[i];
+                let du = solve_dense(&keff, &r, nd);
+                if iterations.is_empty()
+                    && !damping.basis.is_initial()
+                    && out.first_damping_gap_step.is_none()
+                {
+                    gap = GapCheck::new(&u_tr, &du, &r, &cv, tolerance);
+                }
+                for i in 0..nd {
+                    u_tr[i] += du[i];
+                }
+                if gap.is_some() {
+                    saved = Some((u_tr.clone(), springs_x.clone(), springs_y.clone()));
+                }
             }
-            let du = solve_dense(&keff, &r, nd);
-            if iterations.is_empty()
-                && !damping.basis.is_initial()
-                && out.first_damping_gap_step.is_none()
-            {
-                gap = GapCheck::new(&u_tr, &du, &r, &cv, tolerance);
+            if let Some(state) = saved {
+                (u_tr, springs_x, springs_y) = state;
             }
-            for i in 0..nd {
-                u_tr[i] += du[i];
+            if !step_converged {
+                out.energy.clear();
+                out.non_converged_steps += 1;
             }
-            if gap.is_some() {
-                saved = Some((u_tr.clone(), springs_x.clone(), springs_y.clone()));
+            for s in springs_x.iter_mut().chain(springs_y.iter_mut()) {
+                s.commit();
             }
+            (a, v) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
+            u = u_tr;
         }
-        if let Some(state) = saved {
-            (u_tr, springs_x, springs_y) = state;
-        }
-        if !step_converged {
-            out.energy.clear();
-            out.non_converged_steps += 1;
-        }
-        for s in springs_x.iter_mut().chain(springs_y.iter_mut()) {
-            s.commit();
-        }
-        (a, v) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
-        u = u_tr;
 
         for i in 0..n {
             let [dx, dy, _] = relative_at_rigidity(&u, i, &lm.spatial);
-            let (qx, _) = springs_x[i].probe(dx);
-            let (qy, _) = springs_y[i].probe(dy);
+            let (qx, qy) = if linear.is_some() {
+                (
+                    lm.spatial[i].skeleton_x.k1 * dx,
+                    lm.spatial[i].skeleton_y.k1 * dy,
+                )
+            } else {
+                (springs_x[i].probe(dx).0, springs_y[i].probe(dy).0)
+            };
             out.record_story_peaks(i, [dx, dy], [qx, qy]);
         }
         let frame = u.as_chunks::<3>().0.to_vec();
