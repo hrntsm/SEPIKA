@@ -67,6 +67,21 @@
 
 補正質量の偏りは、同じ四柱を1剛床とした独立例で確認する。各柱の断面積 2,000 mm²、長さ 3,000 mm、鋼の設計単位重量 78.5 kN/m³ から各柱頭に 235.5 N。A だけに 471 N 加えると重心は (666.667, 1,333.333) mm。柱自体は要素質量が担い、補正分は A の 0.0480286336 t のみ。A から代表までの距離の二乗は 20,000,000/9 mm² なので、回転慣性は 106,730.297 t·mm²。代表から見た A の位置での剛体変位から、X・Y 並進と Z 回転の連成はそれぞれ +64.038178、−32.019089 t·mm。質量行列の対称な2位置で照合する。
 
+## 立体架構の応答への影響
+
+[実モデルの回帰試験](../../crates/sepika-app/tests/full_model.rs)の `snapshot_key_scalars` で、
+補正質点の並進・回転連成項だけを質量行列から除く対照と、連成項を含む結果を比較した。
+除いた場合は変更前の記録と全項目が一致した。含めた場合に変わったのは次の8値で、
+地震用重量・静的変位・検定結果など他の記録値は同じだった。
+
+| 項目 | 連成項なし | 連成項あり |
+| --- | --- | --- |
+| 固有周期 1～3 次 [s] | 0.5448、0.4959、0.4487 | 0.5439、0.4961、0.4498 |
+| X 方向線形時刻歴の最大絶対 X 変位 [mm] | 68.17 | 64.84 |
+| 層間変形角 4 層分 [rad] | 0.005579、0.005310、0.003167、0.002087 | 0.006092、0.005809、0.003469、0.0006271 |
+
+この比較は連成項の影響を切り分ける数値回帰である。質量行列の連成項は上記の四柱例で独立に照合した。
+
 ## 再現と未確認範囲
 
 [四柱の統合試験](../../crates/sepika-job/tests/planar_lumped_floor_scope.rs)と[重量の再生成試験](../../crates/sepika-job/tests/seismic_freshness.rs)を実行する。旧 #1706 の観測は修正前の `c77d5dcc3` にある `two_diaphragms_require_unique_ownership_and_explicit_user_weights` を参照。
@@ -74,6 +89,7 @@
 ```bash
 cargo test --locked -p sepika-job --test planar_lumped_floor_scope -- --nocapture
 cargo test --locked -p sepika-job --test seismic_freshness
+cargo test --locked -p sepika-app --test full_model snapshot_key_scalars
 ```
 
 この四柱照合は上階1層、同一 SL、標準 X・Y 地震力、地震用積載と鋼柱自重の質量を対象とする。別 SL、複数層、壁・ダンパー・副剛床の指定 Ci、立体固有値・時刻歴応答、利用者操作による入力、法令の個別適合および実建物や実験との Validation は未確認。
