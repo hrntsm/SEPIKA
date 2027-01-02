@@ -531,6 +531,7 @@ pub(super) fn dummy_th(time: Vec<f64>) -> sepika_solver::dynamic::timehistory::R
         time,
         peak_disp: vec![],
         story_drift_angle: vec![],
+        peak_reference_drift_mm: Default::default(),
         history: Default::default(),
         recording: None,
         nonlinear: false,

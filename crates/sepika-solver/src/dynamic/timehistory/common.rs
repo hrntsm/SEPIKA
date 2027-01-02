@@ -214,6 +214,7 @@ pub(crate) fn empty_response(
         time: vec![],
         peak_disp: vec![[0.0; 6]; model.nodes.len()],
         story_drift_angle: vec![0.0; model.layer_count()],
+        peak_reference_drift_mm: Default::default(),
         history: ResponseHistory::default(),
         recording: None,
         nonlinear,

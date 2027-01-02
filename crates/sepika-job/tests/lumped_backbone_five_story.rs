@@ -148,12 +148,26 @@ fn wave(t: f64) -> f64 {
 }
 use sepika_solver::{
     dynamic::lumped_mass::{LumpedMassType::*, StoryFitMethod, ThirdStiffness},
-    nonlinear::pushover::PushoverTermination,
+    dynamic::{
+        story_ductility::{FirstYieldDuctility, StoryYieldBasis, YieldLocation},
+        timehistory::GroundMotion,
+    },
+    nonlinear::pushover::{PushoverSign, PushoverTermination},
     statics::analysis::SeismicCfg,
 };
 
 #[test]
 fn five_story_steel_frame_identifies_both_springs_and_computes_peak_responses() {
+    compare_five_story(false);
+}
+
+#[test]
+#[ignore = "正負の増分解析を実効800分割で行う長時間の照合"]
+fn fine_increments_verify_first_yield_in_both_directions() {
+    compare_five_story(true);
+}
+
+fn compare_five_story(refine: bool) {
     let m = building();
     let cfg = AnalysisSettings {
         push_apply_long_term: false,
@@ -170,6 +184,124 @@ fn five_story_steel_frame_identifies_both_springs_and_computes_peak_responses() 
     let po = compute_pushover(m.clone(), cfg).unwrap();
     assert_eq!(po.termination, PushoverTermination::TargetReached);
     let accel: Vec<_> = (0..=1600).map(|i| 8.0 * wave(i as f64 * 0.005)).collect();
+    let frame = compute_time_history(
+        m.clone(),
+        AnalysisSettings {
+            th_nonlinear: true,
+            th_apply_long_term: false,
+            th_record_every: 37,
+            th_tol: 1e-8,
+            ..cfg
+        },
+        GroundMotion {
+            dt: 0.005,
+            accel_x: accel.clone(),
+            accel_y: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(frame.non_converged_steps, 0);
+    assert_eq!(frame.time.len(), 3201);
+    let coarse = StoryYieldBasis::new(&m, &po).unwrap();
+    let refined = refine.then(|| {
+        // 水平荷重を1/8にして100分割し、骨格同定に用いた履歴の16倍の分解能で初降伏を照合する。
+        let mut fine_model = m.clone();
+        let loads = sepika_job::compute_seismic_auto_load_cases(&m, &cfg, None);
+        assert_eq!(loads.cases.len(), 2);
+        sepika_job::apply_auto_load_cases(&mut fine_model, &loads.cases);
+        for case in &mut fine_model.load_cases {
+            for load in &mut case.nodal {
+                load.scale(0.125);
+            }
+        }
+        let dofs = sepika_core::dof::DofMap::build(&fine_model);
+        let reducer = sepika_solver::common::constraint::Reducer::build(&fine_model, &dofs);
+        let fine = |sign| {
+            let p = sepika_solver::nonlinear::pushover::pushover_with_brittle_check::<
+                sepika_design_jp::steel::limits::SteelLimits,
+            >(
+                &fine_model,
+                &dofs,
+                &reducer,
+                cfg.push_dir,
+                sign,
+                100,
+                90,
+                po.target.unwrap(),
+                &[],
+                false,
+                cfg.ductility_method,
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(p.termination, PushoverTermination::TargetReached);
+            let basis = StoryYieldBasis::new(&m, &p).unwrap();
+            assert_eq!(basis.sign, sign);
+            basis
+        };
+        let refined = fine(PushoverSign::Positive);
+        let negative = fine(PushoverSign::Negative);
+        for i in 0..4 {
+            let f = refined.first_yield(i).unwrap();
+            let n = negative.first_yield(i).unwrap();
+            assert!((f.drift_mm - n.drift_mm).abs() < 1e-6);
+            assert!(
+                (f.drift_mm - [16.101, 27.761, 25.792, 24.205][i]).abs() < 0.002,
+                "{f:?}"
+            );
+        }
+        assert!(negative.first_yield(4).is_none());
+        refined
+    });
+    let basis = refined.as_ref().unwrap_or(&coarse);
+    for i in 0..4 {
+        let f = basis.first_yield(i).unwrap();
+        let location = if i == 0 {
+            YieldLocation::ColumnBase
+        } else {
+            YieldLocation::LowerGirder
+        };
+        assert_eq!(f.ends.len(), 4);
+        assert!(f.ends.iter().all(|e| e.location == location));
+        assert!(
+            (coarse.first_yield(i).unwrap().drift_mm - [16.246, 28.195, 25.793, 24.630][i]).abs()
+                < 0.002
+        );
+    }
+    assert!(basis.first_yield(4).is_none());
+    let report = |name: &str, values: Vec<FirstYieldDuctility>, expected: [f64; 4]| {
+        assert_eq!(values.len(), 5);
+        for (i, r) in values.iter().enumerate() {
+            if i == 4 {
+                assert_eq!(r.ductility, None);
+            } else {
+                assert!(
+                    (r.ductility.unwrap() - expected[i]).abs() < 0.001,
+                    "{name} 第{}層 {r:?}",
+                    i + 1
+                );
+            }
+            let val = |v: Option<f64>| v.map_or(String::new(), |p| format!("{p:.7}"));
+            println!(
+                "初降伏,{},{name},{},{:.7},{},{}",
+                if refine { 800 } else { 50 },
+                i + 1,
+                r.peak_mm,
+                val(basis.first_yield(i).map(|f| f.drift_mm)),
+                val(r.ductility)
+            );
+        }
+    };
+    report(
+        "立体",
+        basis.for_frame(&frame).unwrap(),
+        if refine {
+            [1.504, 1.106, 1.139, 1.009]
+        } else {
+            [1.490, 1.089, 1.139, 0.992]
+        },
+    );
     let fixed = |secant_ratio| StoryFitMethod::FixedThird {
         third: ThirdStiffness::EndFraction(0.1),
         secant_ratio,
@@ -202,6 +334,26 @@ fn five_story_steel_frame_identifies_both_springs_and_computes_peak_responses() 
             ("B探索", fixed(None), [47.94, 46.96]),
         ] {
             let result = run(method, Some(&accel)).unwrap_or_else(|e| panic!("{typ:?} {name} {e}"));
+            let expected = match (typ, name, refine) {
+                (EquivalentShear, "C", false) => [1.208, 1.154, 1.348, 1.004],
+                (EquivalentShear, "B割線", false) => [1.204, 1.166, 1.338, 0.999],
+                (EquivalentShear, "B探索", false) => [1.220, 1.145, 1.345, 0.998],
+                (EquivalentBendingShear, "C", false) => [1.211, 1.155, 1.333, 0.995],
+                (EquivalentBendingShear, "B割線", false) => [1.207, 1.168, 1.322, 0.990],
+                (EquivalentBendingShear, "B探索", false) => [1.223, 1.145, 1.331, 0.989],
+                (EquivalentShear, "C", true) => [1.219, 1.172, 1.348, 1.022],
+                (EquivalentShear, "B割線", true) => [1.215, 1.185, 1.338, 1.017],
+                (EquivalentShear, "B探索", true) => [1.231, 1.163, 1.345, 1.015],
+                (EquivalentBendingShear, "C", true) => [1.222, 1.173, 1.333, 1.012],
+                (EquivalentBendingShear, "B割線", true) => [1.218, 1.186, 1.322, 1.008],
+                (EquivalentBendingShear, "B探索", true) => [1.234, 1.163, 1.331, 1.007],
+                _ => unreachable!(),
+            };
+            report(
+                &format!("{typ:?}_{name}"),
+                basis.for_lumped(&result).unwrap(),
+                expected,
+            );
             let r = result.response.unwrap();
             assert_eq!(r.non_converged_steps, 0);
             assert_eq!(r.time.len(), 3201);
@@ -236,4 +388,135 @@ fn five_story_steel_frame_identifies_both_springs_and_computes_peak_responses() 
             }
         }
     }
+}
+
+#[test]
+fn shared_girder_and_reversed_column_base_use_each_layers_own_gravity_relative_drift() {
+    use sepika_solver::nonlinear::pushover::{HingeEvent, HingeLevel::*};
+    let mut m = building();
+    m.elements[0].nodes.reverse();
+    let mut po = compute_pushover(
+        m.clone(),
+        AnalysisSettings {
+            push_apply_long_term: false,
+            push_steps: 5,
+            push_load_factor_limit: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // 荷重ゼロ時の初期変位を含む負加力の記録。ステップ番号と配列添字は異なる。
+    po.steps.truncate(3);
+    po.capacity_curve.truncate(3);
+    let history = po.confirmed_history.as_mut().unwrap();
+    history.truncate(3);
+    for (i, d) in [[2., 3.], [-2., -6.], [-9., -12.]].into_iter().enumerate() {
+        let step = [0, 7, 9][i];
+        po.steps[i].load_factor = i as f64;
+        po.capacity_curve[i].step = step;
+        po.capacity_curve[i].story_drift[..2].copy_from_slice(&d);
+        history[i].step = step;
+        history[i].sign = PushoverSign::Negative;
+    }
+    let hinge = |elem, pos, step, level| HingeEvent {
+        elem: ElemId(elem),
+        pos,
+        step,
+        level,
+        ductility: 1.0,
+    };
+    po.hinges = vec![
+        hinge(1, 0., 9, Yield),
+        hinge(1, 0., 0, Crack),
+        hinge(0, 0., 0, Yield),
+        hinge(8, 0., 0, Yield),
+        hinge(1, 0., 7, Ultimate),
+        hinge(1, 0., 7, Yield),
+        hinge(0, 1., 9, Yield),
+    ];
+    let shared = StoryYieldBasis::new(&m, &po).unwrap();
+    for (i, loc, mm) in [
+        (0, YieldLocation::UpperGirder, 4.),
+        (1, YieldLocation::LowerGirder, 9.),
+    ] {
+        let y = shared.first_yield(i).unwrap();
+        assert_eq!(y.step, 7);
+        assert_eq!(y.ends.len(), 1);
+        assert_eq!(y.ends[0].location, loc);
+        assert_eq!(y.drift_mm, mm);
+    }
+    po.hinges.push(hinge(0, 1., 7, Yield));
+    let tied = StoryYieldBasis::new(&m, &po).unwrap();
+    let ends = &tied.first_yield(0).unwrap().ends;
+    assert_eq!(ends.len(), 2);
+    assert!(ends
+        .iter()
+        .any(|e| e.location == YieldLocation::ColumnBase && e.end == 1));
+    po.hinges.push(hinge(0, 1., 0, Yield));
+    assert_eq!(
+        StoryYieldBasis::new(&m, &po)
+            .unwrap()
+            .first_yield(0)
+            .unwrap()
+            .drift_mm,
+        0.
+    );
+    use sepika_solver::dynamic::lumped_mass::{
+        LumpedMassModel, LumpedMassResult, StickDim, StickResponse, StorySpatial, StoryStick,
+        StoryTrilinear,
+    };
+    let k = StoryTrilinear {
+        k1: 1.,
+        d1: 1.,
+        q1: 1.,
+        d2: 2.,
+        q2: 2.,
+        d3: 3.,
+        q3: 3.,
+    };
+    let mut model = LumpedMassModel::from_stories(
+        EquivalentShear,
+        (0..5)
+            .map(|i| StoryStick {
+                story: StoryId(i),
+                mass: 40.,
+                height: 3000.,
+                skeleton: k,
+            })
+            .collect(),
+    );
+    model.dim = StickDim::Spatial;
+    model.spatial = vec![
+        StorySpatial {
+            j: 1.,
+            mass_xy: [0., 1000.],
+            rigidity_xy: [0., -500.],
+            k1_x: 1.,
+            k1_y: 1.,
+            kr: 1.,
+            skeleton_x: k,
+            skeleton_y: k
+        };
+        5
+    ];
+    // 代表節点の変位は下から 6 mm、-12 mm。剛心や重心の値とは異なる。
+    let mut u = vec![[0.; 3]; 5];
+    u[0] = [4., 0., 0.002];
+    u[1] = [-10., 0., -0.002];
+    let spatial = LumpedMassResult {
+        model,
+        modal: Default::default(),
+        response: Some(StickResponse {
+            time: vec![0.],
+            floor_disp: vec![u],
+            ..Default::default()
+        }),
+    };
+    let ratios = shared.for_lumped(&spatial).unwrap();
+    assert_eq!(ratios[0].ductility, Some(1.5));
+    assert_eq!(ratios[1].ductility, Some(2.0));
+    let at_zero = StoryYieldBasis::new(&m, &po).unwrap();
+    assert_eq!(at_zero.for_lumped(&spatial).unwrap()[0].ductility, None);
+    po.capacity_curve.pop();
+    assert!(StoryYieldBasis::new(&m, &po).is_err());
 }

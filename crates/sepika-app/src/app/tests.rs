@@ -7112,6 +7112,24 @@ fn test_time_history_and_pushover_run_preparation() {
 }
 
 #[test]
+fn 初降伏基準の層塑性率は同じ建物の表示ケースと増分解析から出力する() {
+    let mut app = App::default();
+    app.load_model(with_explicit_pushover_gravity(crate::sample::portal_frame()));
+    app.generate_stories_action();
+    app.core.analysis_cfg.th_duration = 0.5;
+    app.core.analysis_cfg.push_steps = 5;
+    app.run_pushover();
+    app.run_time_history_sample();
+    let csv = crate::summary::build_report_csv(&app);
+    let section = csv.split("[初降伏基準の層塑性率]").nth(1).unwrap();
+    assert!(section.contains("立体,X,"), "{section}");
+    assert!(!section.contains("直前"));
+    app.core.model.materials[0].young *= 0.5;
+    let changed = crate::summary::build_report_csv(&app);
+    assert!(!changed.contains("立体,X,"));
+}
+
+#[test]
 fn test_time_history_upsert_replaces_result_by_case_id() {
     use sepika_core::model::VibrationThDir;
 

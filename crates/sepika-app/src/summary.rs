@@ -1094,9 +1094,141 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
+    push_first_yield_ductility(&mut out, app, results);
     out.push_str("\n[計算診断]\n");
     out.push_str(&app.diagnostic_csv());
     out
+}
+
+fn push_first_yield_ductility(out: &mut String, app: &App, results: &ResultsBundle) {
+    use crate::app::ResultInputKey;
+    use sepika_solver::dynamic::{
+        lumped_mass::{StickDim, StoryFitMethod},
+        story_ductility::{FirstYieldDuctility, StoryYieldBasis, YieldLocation},
+    };
+    let lumped = results.lumped.as_ref().filter(|r| r.response.is_some());
+    if results.time_history.is_none() && lumped.is_none() {
+        return;
+    }
+    out.push_str("\n[初降伏基準の層塑性率]\n");
+    if app.core.scoped.staleness.results_stale {
+        out.push_str("未算定,解析結果が現在の入力と一致しません\n");
+        return;
+    }
+    out.push_str("系,方向,加力符号,層,初降伏部材ID・端,確定ステップ,初降伏時全層間変位[mm],最大全層間変位[mm],層塑性率,未算定理由\n");
+    let check = |key: Option<ResultInputKey>| {
+        app.require_result_input(key.ok_or("表示中の時刻歴ケースがありません")?)
+    };
+    for dir in [SeismicDir::X, SeismicDir::Y] {
+        let stick = lumped.filter(|r| r.model.dim == StickDim::Spatial || r.model.dir == dir);
+        if results.time_history.is_none() && stick.is_none() {
+            continue;
+        }
+        let basis = results
+            .pushover_for_dir(dir)
+            .ok_or_else(|| "増分解析結果なし".to_string())
+            .and_then(|po| {
+                app.require_result_input(ResultInputKey::Pushover(dir))?;
+                StoryYieldBasis::new(&app.core.model, po)
+            })
+            .and_then(|b| {
+                if b.direction == dir {
+                    Ok(b)
+                } else {
+                    Err("増分解析の方向不一致".into())
+                }
+            });
+        let basis = match basis {
+            Ok(b) => b,
+            Err(e) => {
+                out.push_str(&format!("全系,{dir:?},,,,,,,,{}\n", csv_cell(&e)));
+                continue;
+            }
+        };
+        let sign = basis.sign.label();
+        let mut write_rows = |name: &str, rows: Result<Vec<FirstYieldDuctility>, String>| {
+            let rows = match rows {
+                Ok(v) => v,
+                Err(e) => {
+                    out.push_str(&format!("{name},{dir:?},{sign},,,,,,,{}\n", csv_cell(&e)));
+                    return;
+                }
+            };
+            for (i, r) in rows.iter().enumerate() {
+                let first = basis.first_yield(i);
+                let mut source = String::new();
+                let mut step = String::new();
+                let mut drift = String::new();
+                if let Some(f) = first {
+                    step = f.step.to_string();
+                    drift = format!("{:.6}", f.drift_mm);
+                    source = f
+                        .ends
+                        .iter()
+                        .map(|e| {
+                            let loc = match e.location {
+                                YieldLocation::ColumnBase => "柱脚",
+                                YieldLocation::UpperGirder => "上側大梁",
+                                YieldLocation::LowerGirder => "下側大梁",
+                            };
+                            format!("{loc}{}-{}", e.elem.0, ["i", "j"][e.end])
+                        })
+                        .collect::<Vec<_>>()
+                        .join("・");
+                }
+                let (mu, reason) = match r.ductility {
+                    Some(v) => (format!("{v:.6}"), ""),
+                    None if first.is_none() => (String::new(), "対象材端の初降伏記録なし"),
+                    None => (String::new(), "初降伏時変位がゼロまたは算定不能"),
+                };
+                out.push_str(&format!(
+                    "{name},{dir:?},{sign},{},{source},{step},{drift},{:.6},{mu},{reason}\n",
+                    i + 1,
+                    r.peak_mm
+                ));
+            }
+        };
+        if let Some(th) = &results.time_history {
+            write_rows(
+                "立体",
+                check(
+                    app.core
+                        .scoped
+                        .view_vibration_case
+                        .map(ResultInputKey::TimeHistory),
+                )
+                .and_then(|_| basis.for_frame(th)),
+            );
+        }
+        if let Some(r) = stick {
+            let method = match r
+                .model
+                .identifications
+                .first()
+                .map(|id| id.fit.options.method)
+            {
+                Some(StoryFitMethod::Joint) => "・両折点と第3剛性の同時同定",
+                Some(StoryFitMethod::FixedThird {
+                    secant_ratio: Some(_),
+                    ..
+                }) => "・割線剛性比指定",
+                Some(StoryFitMethod::FixedThird {
+                    secant_ratio: None, ..
+                }) => "・両折点自動探索",
+                None => "",
+            };
+            write_rows(
+                &format!("{}{method}", r.model.model_type.label()),
+                check(
+                    app.core
+                        .scoped
+                        .view_lumped_vibration_case
+                        .map(ResultInputKey::LumpedTimeHistory),
+                )
+                .and_then(|_| basis.for_lumped(r)),
+            );
+        }
+    }
 }
 
 fn push_pushover_report(
