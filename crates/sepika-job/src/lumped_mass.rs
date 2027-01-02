@@ -32,8 +32,7 @@ pub struct LumpedMassBuildInput<'a> {
     pub source: LumpedStiffnessSource,
     pub dir: SeismicDir,
     pub nonlinear: bool,
-    pub secant_ratio: f64,
-    pub target_drift_angle: f64,
+    pub fit_method: sepika_solver::dynamic::lumped_mass::StoryFitMethod,
     pub res_x: Option<&'a StaticOnce>,
     pub res_y: Option<&'a StaticOnce>,
     pub po_x: Option<&'a PushoverResult>,
@@ -172,8 +171,7 @@ fn identification_error(
             model_type: inp.model_type,
             dim: inp.dim,
             dir,
-            target_drift_angle: inp.target_drift_angle,
-            secant_ratio: inp.secant_ratio,
+            fit_method: inp.fit_method,
             manual_intervals: inp.model.lumped_skeleton_intervals.clone(),
             source_targets: if inp.dim == StickDim::Spatial {
                 vec![
@@ -534,8 +532,7 @@ mod tests {
             source: LumpedStiffnessSource::StoryQd,
             dir,
             nonlinear,
-            secant_ratio: 0.75,
-            target_drift_angle: 1.0 / 200.0,
+            fit_method: Default::default(),
             res_x: None,
             res_y: None,
             po_x: None,
@@ -863,7 +860,6 @@ mod tests {
                 inp.res_y = Some(&res_y);
                 inp.po_x = Some(&po_x);
                 inp.po_y = Some(&po_y);
-                inp.target_drift_angle = 6.0 / 3000.0;
                 let lm = build_lumped_mass(inp).unwrap();
                 assert_eq!(lm.stories.len(), 2);
                 assert_eq!(lm.spatial.len(), 2);
@@ -924,7 +920,6 @@ mod tests {
             inp.res_y = Some(&res_y);
             inp.po_x = Some(&failed_x);
             inp.po_y = Some(&failed_y);
-            inp.target_drift_angle = 6.0 / 3000.0;
             let JobError::LumpedIdentification(failure) = build_lumped_mass(inp).unwrap_err()
             else {
                 panic!("専用診断が必要")

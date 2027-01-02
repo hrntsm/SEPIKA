@@ -16,7 +16,10 @@ mod time_history;
 pub use bending::{bending_drifts, bending_shear_element, bending_shear_time_history};
 pub use eigen::{lumped_mass_eigen, LumpedMassModal, ModalParticipation};
 pub use energy::EnergySample;
-pub use identification::{identify_story_trilinear, StoryFit, StoryFitError, StoryFitOptions};
+pub use identification::{
+    identify_story_trilinear, StoryFit, StoryFitError, StoryFitMethod, StoryFitOptions,
+    ThirdStiffness,
+};
 pub use model::{
     build_lumped_mass_model, LumpedMassModel, LumpedMassType, LumpedStiffnessSource, StickDim,
     StoryBending, StoryIdentification, StorySpatial, StoryStick, StoryTrilinear,
@@ -97,8 +100,7 @@ pub struct LumpedMassIdentificationFailure {
     pub dim: StickDim,
     /// 同定に失敗した対象方向。入力の加振方向とは独立。
     pub dir: crate::statics::analysis::SeismicDir,
-    pub target_drift_angle: f64,
-    pub secant_ratio: f64,
+    pub fit_method: StoryFitMethod,
     pub manual_intervals: Vec<sepika_core::model::LumpedSkeletonInterval>,
     pub source_targets: Vec<(
         crate::statics::analysis::SeismicDir,

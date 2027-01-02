@@ -83,7 +83,7 @@ pub struct StoryTrilinear {
     /// 第2折点 (δ2, Q2)。
     pub d2: f64,
     pub q2: f64,
-    /// 第3折点＝終局 (δ3, Q3)。
+    /// 第3点（同定上限） (δ3, Q3)。
     pub d3: f64,
     pub q3: f64,
 }

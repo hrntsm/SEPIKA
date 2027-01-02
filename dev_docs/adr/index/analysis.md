@@ -2,6 +2,8 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0372](../0372-first-yield-story-ductility.md) | 上下大梁・柱脚の初降伏基準による立体と質点系の比較 | — |
+| [0371](../0371-trilinear-identification.md) | 層骨格の同定上限点・面積の保存と競合候補の警告付き採用 | — |
 | [0370](../0370-common-nonlinear-strength.md) | 増分・時刻歴の材料強度を統一し、矩形RC柱・梁のせん断と屋上二軸仕口パネルを共用 | — |
 | [0369](../0369-rc-beam-time-history-strength.md) | 矩形RC梁の時刻歴の主筋強度を保有水平耐力計算と統一 | [0370](../0370-common-nonlinear-strength.md) |
 | [0342](../0342-story-plan.md) | 階高の一括変更、補助レベル、剛床の所属・専用代表・重量の再集計 | — |
@@ -32,7 +34,7 @@
 | [0177](../0177-remove-shell-elements.md) | シェル要素による解析を廃止する | — |
 | [0108](../0108-eccentric-brace-buckling-length.md) | 偏心ブレースの接続と座屈長さの分離。直接指定の要件は後続へ | [0114](../0114-steel-buckling-length-defaults.md) |
 | [0104](../0104-remove-axial-geometric-stiffness.md) | 軸力による幾何剛性を削除し、材料非線形と軸力を維持する | — |
-| [0098](../0098-fixed-elastic-story-yield.md) | 共通弾性静的応答を固定した層骨格と未同定診断を分離する | — |
+| [0098](../0098-fixed-elastic-story-yield.md) | 初期剛性の固定、せん断成分の分離、未同定診断と入力識別 | [0371](../0371-trilinear-identification.md) |
 | [0086](../0086-initial-stiffness-damping.md) | 非線形時刻歴の初期剛性比例減衰。幾何剛性の転送を除く | [0104](../0104-remove-axial-geometric-stiffness.md) |
 | [0079](../0079-bending-shear-stick.md) | 曲げせん断型を弾性曲げと履歴せん断の直列要素で扱う | — |
 | [0078](../0078-equilibrated-cholesky-condition-estimate.md) | 平衡化後の推定逆条件数で正定値求解の数値条件を診断する | — |

@@ -2,8 +2,8 @@
 
 use super::{static_drifts_mm, target_drift_mm};
 use crate::dynamic::lumped_mass::{
-    bending_drifts, identify_story_trilinear, LumpedMassModel, StickDim, StoryFitOptions,
-    StoryIdentification,
+    bending_drifts, identify_story_trilinear, LumpedMassModel, StickDim, StoryFitMethod,
+    StoryFitOptions, StoryIdentification, ThirdStiffness,
 };
 use crate::nonlinear::pushover::{
     story_reference_node, CapacityPoint, PushoverResult, PushoverStep,
@@ -129,8 +129,7 @@ impl<'a> IdentificationSource<'a> {
         dir: SeismicDir,
         base: &LumpedMassModel,
         bending: Option<(&[f64], &[f64])>,
-        target_drift_angle: f64,
-        secant_ratio: f64,
+        method: StoryFitMethod,
     ) -> Result<Vec<StoryIdentification>, SolveError> {
         let (last, fraction) = self.limit();
         let model = self.model;
@@ -175,7 +174,6 @@ impl<'a> IdentificationSource<'a> {
         } else {
             (zeros.clone(), zeros.clone())
         };
-        let mut total = vec![Vec::new(); layers.len()];
         let mut curves = vec![Vec::new(); layers.len()];
         for j in 0..=last {
             let cp = &po.capacity_curve[j];
@@ -203,7 +201,6 @@ impl<'a> IdentificationSource<'a> {
                 zeros.clone()
             };
             for i in 0..layers.len() {
-                total[i].push(drift[i] - d0[i]);
                 curves[i].push((drift[i] - d0[i] - db[i], q[i]));
             }
         }
@@ -231,38 +228,34 @@ impl<'a> IdentificationSource<'a> {
                 let dfit = blend(curves[i][last - 1].0, curves[i][last].0);
                 let qfit = blend(curves[i][last - 1].1, curves[i][last].1);
                 curves[i][last] = (dfit, qfit);
-                total[i][last] = blend(total[i][last - 1], total[i][last]);
-                let target = target_drift_mm(target_drift_angle, l.height);
-                let mut area_limit = None;
-                for j in 1..=last {
-                    if let Some(f) = crossing(total[i][j - 1], total[i][j], target) {
-                        area_limit =
-                            Some(curves[i][j - 1].0 + f * (curves[i][j].0 - curves[i][j - 1].0));
-                        break;
+                let manual_interval = if matches!(
+                    method,
+                    StoryFitMethod::FixedThird {
+                        third: ThirdStiffness::StoryInterval,
+                        ..
                     }
-                }
-                let da = area_limit.ok_or_else(|| {
-                    fail(
-                        "目標全層間変形角までのデータ不足。面積評価上限への追加解析が必要です"
-                            .into(),
-                    )
-                })?;
-                let manual: Vec<_> = model
-                    .lumped_skeleton_intervals
-                    .iter()
-                    .filter(|s| s.story == l.bottom && s.dir == manual_dir)
-                    .collect();
-                if manual.len() > 1 {
-                    return Err(fail("手動同定区間が重複しています".into()));
-                }
+                ) {
+                    let mut manual = model
+                        .lumped_skeleton_intervals
+                        .iter()
+                        .filter(|s| s.story == l.bottom && s.dir == manual_dir);
+                    let interval = manual
+                        .next()
+                        .ok_or_else(|| fail("第3剛性の算定区間が未指定です".into()))?;
+                    if manual.next().is_some() {
+                        return Err(fail("手動同定区間が重複しています".into()));
+                    }
+                    Some(interval.interval_mm)
+                } else {
+                    None
+                };
                 let fit = identify_story_trilinear(
                     &curves[i],
                     StoryFitOptions {
                         initial_stiffness: initial[i],
-                        secant_ratio,
-                        area_limit: da,
+                        method,
                         identification_limit: dfit,
-                        manual_interval: manual.first().map(|s| s.interval_mm),
+                        manual_interval,
                     },
                 )
                 .map_err(|e| fail(e.to_string()))?;

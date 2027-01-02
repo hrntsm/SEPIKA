@@ -44,10 +44,8 @@ pub struct AnalysisSettings {
     pub push_omit_gravity_bending: bool,
     /// 質点系モデル生成: モデル化タイプ（等価せん断型など）。
     pub lumped_mass_type: sepika_solver::dynamic::lumped_mass::LumpedMassType,
-    /// 質点系モデル生成: 第1折点判定の割線剛性比（0..1、既定 0.75）。
-    pub lumped_secant_ratio: f64,
-    /// 等面積を評価する全層間変形角 `[rad]`。既定は1/200。
-    pub lumped_target_drift_angle: f64,
+    /// 非線形骨格の同定方法。既定は両折点と第3剛性の同時同定。
+    pub lumped_fit_method: sepika_solver::dynamic::lumped_mass::StoryFitMethod,
     /// 時刻歴: 減衰比
     pub th_damping: f64,
     /// 立体時刻歴の入力間隔 `[s]`（CSV・サンプル波）。
@@ -245,15 +243,6 @@ impl AnalysisSettings {
         }
     }
 
-    /// 手動同定を開始するときの区間 \[mm\]。未指定の層の自動選定には使わない。
-    pub fn initial_lumped_interval_mm(&self, height_mm: f64) -> [f64; 2] {
-        let target_mm = sepika_solver::dynamic::lumped_mass::reduction::target_drift_mm(
-            self.lumped_target_drift_angle,
-            height_mm,
-        );
-        [target_mm, target_mm * 1.5]
-    }
-
     /// 二次元では層 Q/δ、三次元では指定された層並進剛性の定義を返す。
     pub fn lumped_stiffness_source(&self) -> LumpedStiffnessSource {
         match self.lumped_dim {
@@ -286,8 +275,7 @@ impl Default for AnalysisSettings {
             push_apply_long_term: true,
             push_omit_gravity_bending: false,
             lumped_mass_type: sepika_solver::dynamic::lumped_mass::LumpedMassType::default(),
-            lumped_secant_ratio: 0.75,
-            lumped_target_drift_angle: 1.0 / 200.0,
+            lumped_fit_method: Default::default(),
             th_damping: 0.02,
             th_dt: 0.01,
             th_duration: 10.0,
@@ -339,12 +327,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manual_interval_starts_at_configured_total_drift() {
-        let settings = AnalysisSettings {
-            lumped_target_drift_angle: 0.004,
-            ..Default::default()
-        };
-        assert_eq!(settings.initial_lumped_interval_mm(3000.0), [12.0, 18.0]);
+    fn nonlinear_backbone_defaults_to_joint_identification() {
+        assert_eq!(
+            AnalysisSettings::default().lumped_fit_method,
+            sepika_solver::dynamic::lumped_mass::StoryFitMethod::Joint
+        );
     }
 
     #[test]

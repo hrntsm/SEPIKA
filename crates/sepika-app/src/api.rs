@@ -191,6 +191,7 @@ pub mod analysis {
     pub use sepika_solver::dynamic::damping::StiffnessKind;
     pub use sepika_solver::dynamic::lumped_mass::{
         LumpedMassResult, LumpedMassType, LumpedStiffnessSource, StickDim, StickResponse,
+        StoryFitMethod, ThirdStiffness,
     };
     pub use sepika_solver::dynamic::timehistory::NewmarkMethod;
     pub use sepika_solver::dynamic::timehistory::{

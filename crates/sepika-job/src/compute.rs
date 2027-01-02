@@ -174,7 +174,6 @@ pub fn build_linear_planar_lumped_mass(
     use sepika_solver::statics::analysis::SeismicDir;
     let model = prepare_seismic_model(model)?;
     let response = seismic_response(&model, cfg, period_s, false)?;
-    let defaults = AnalysisSettings::default();
     crate::build_lumped_mass(crate::LumpedMassBuildInput {
         model_type,
         model: &model,
@@ -182,8 +181,7 @@ pub fn build_linear_planar_lumped_mass(
         source: LumpedStiffnessSource::StoryQd,
         dir: cfg.dir,
         nonlinear: false,
-        secant_ratio: defaults.lumped_secant_ratio,
-        target_drift_angle: defaults.lumped_target_drift_angle,
+        fit_method: Default::default(),
         res_x: (cfg.dir == SeismicDir::X).then_some(&response),
         res_y: (cfg.dir == SeismicDir::Y).then_some(&response),
         po_x: None,
@@ -528,8 +526,7 @@ pub fn compute_lumped_mass(
         source: cfg.lumped_stiffness_source(),
         dir: cfg.lumped_dir,
         nonlinear: cfg.lumped_nonlinear,
-        secant_ratio: cfg.lumped_secant_ratio,
-        target_drift_angle: cfg.lumped_target_drift_angle,
+        fit_method: cfg.lumped_fit_method,
         res_x: res_x.as_ref(),
         res_y: res_y.as_ref(),
         po_x: po_x.as_ref(),

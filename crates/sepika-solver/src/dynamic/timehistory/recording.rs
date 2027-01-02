@@ -274,6 +274,8 @@ pub(crate) struct ThRecorder<'a, 'env> {
     time: Vec<f64>,
     peak_disp_free: Vec<f64>,
     story_drift_angle: Vec<f64>,
+    reference_drifts: [Vec<ReferenceDrift>; 2],
+    peak_reference_drift_mm: [Vec<f64>; 2],
     history: ResponseHistory,
     history_mass: f64,
 
@@ -287,7 +289,26 @@ pub(crate) struct ThRecorder<'a, 'env> {
     story_y: StoryResponse,
 }
 
+struct ReferenceDrift {
+    top: Option<u32>,
+    bottom: Option<u32>,
+    gravity_mm: f64,
+}
+
+impl ReferenceDrift {
+    fn drift_mm(&self, u_free: &[f64]) -> f64 {
+        let disp = |i: Option<u32>| i.map_or(0.0, |i| u_free[i as usize]);
+        disp(self.top) - disp(self.bottom)
+    }
+}
+
 impl<'a, 'env> ThRecorder<'a, 'env> {
+    pub(super) fn set_gravity_drift(&mut self, gravity: &[f64]) {
+        for r in self.reference_drifts.iter_mut().flatten() {
+            r.gravity_mm = r.drift_mm(gravity);
+        }
+    }
+
     /// `wave` は検証済みの地動入力。`m_r` は自由 DOF 空間の `M·r` を X・Y 順に渡す。
     /// `record_every` が `None` の場合は [`auto_record_every`] で自動決定する。
     pub(crate) fn new(
@@ -415,6 +436,24 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
             time: Vec::with_capacity(n_steps + 1),
             peak_disp_free: vec![0.0; dofmap.n_active()],
             story_drift_angle: vec![0.0; model.layer_count()],
+            reference_drifts: std::array::from_fn(|axis| {
+                let dof = |sid: sepika_core::ids::StoryId| {
+                    let node = crate::nonlinear::pushover::story_reference_node(
+                        model,
+                        &model.stories[sid.index()],
+                    )?;
+                    dofmap.active(node.index() * DOF_PER_NODE + axis)
+                };
+                layers
+                    .iter()
+                    .map(|l| ReferenceDrift {
+                        top: dof(l.top),
+                        bottom: dof(l.bottom),
+                        gravity_mm: 0.0,
+                    })
+                    .collect()
+            }),
+            peak_reference_drift_mm: std::array::from_fn(|_| vec![0.0; n_story]),
             history,
             history_mass,
             frame_time: Vec::new(),
@@ -541,6 +580,15 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
         for (peak, disp) in self.peak_disp_free.iter_mut().zip(u_free) {
             *peak = peak.max(disp.abs());
         }
+        for (refs, peaks) in self
+            .reference_drifts
+            .iter()
+            .zip(&mut self.peak_reference_drift_mm)
+        {
+            for (r, peak) in refs.iter().zip(peaks) {
+                *peak = peak.max((r.drift_mm(u_free) - r.gravity_mm).abs());
+            }
+        }
         update_story_drift(self.model, self.dofmap, u_free, &mut self.story_drift_angle);
         record_history_step(
             &mut self.history,
@@ -609,6 +657,7 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
                 .dofmap
                 .expand_to_nodes(&self.peak_disp_free, self.model.nodes.len()),
             story_drift_angle: self.story_drift_angle,
+            peak_reference_drift_mm: self.peak_reference_drift_mm,
             history: self.history,
             recording: Some(recording),
             nonlinear,
@@ -623,6 +672,46 @@ mod tests {
     use sepika_core::dof::Dof6Mask;
     use sepika_core::ids::{NodeId, StoryId};
     use sepika_core::model::{Node, Story};
+
+    #[test]
+    fn reference_drift_keeps_both_axes_between_frames_and_removes_gravity_only() {
+        let mut model = two_story_density_mass_model(7.85e-9);
+        for n in &mut model.nodes[1..] {
+            n.restraint = Dof6Mask::FREE;
+        }
+        let dm = DofMap::build(&model);
+        let zeros = vec![0.; dm.n_active()];
+        let wave = GroundMotion {
+            dt: 1.,
+            accel_x: vec![0.; 3],
+            accel_y: None,
+        };
+        let mut rec = ThRecorder::new(&model, &dm, &wave, [&zeros, &zeros], Some(2), None);
+        let disp = |xy: [[f64; 2]; 2]| {
+            let mut u = zeros.clone();
+            for (i, p) in xy.iter().enumerate() {
+                for (axis, &v) in p.iter().enumerate() {
+                    u[dm.active((i + 1) * DOF_PER_NODE + axis).unwrap() as usize] = v;
+                }
+            }
+            u
+        };
+        let gravity = disp([[2., 1.], [3., 4.]]);
+        rec.set_gravity_drift(&gravity);
+        for (i, u) in [
+            disp([[3., 1.], [4., 4.]]),
+            disp([[2., -5.], [-1., 5.]]),
+            gravity,
+        ]
+        .iter()
+        .enumerate()
+        {
+            rec.record_step(i as u64, i as f64, &zeros, u, &zeros, &zeros, &[None, None]);
+        }
+        let result = rec.finish(true, true, Vec::new());
+        assert_eq!(result.peak_reference_drift_mm, [vec![1., 4.], vec![6., 7.]]);
+        assert_eq!(result.recording.unwrap().frame_time, [0., 2.]);
+    }
 
     #[test]
     fn axial_force_peaks_keep_both_signs_with_concurrent_forces_without_frame_decimation() {
