@@ -242,14 +242,16 @@ fn restoring(
         let d = dot(&a.b, u);
         let kb = 12.0 * a.ei / a.h.powi(3);
         let (q, kt, s) = if nonlinear {
+            // 除荷時の微小な曲げ変位を毎回 d - s で再構成すると、桁落ちで力の釣合いを満たせない。
             let mut s = a.deformation;
+            let mut bending_mm = d - s;
             let mut converged = false;
             let mut q = 0.0;
             let mut tangent = 0.0;
             for _ in 0..60 {
                 (q, tangent) = a.spring.trial(s);
-                let residual = kb * (d - s) - q;
-                if residual.abs() <= 1e-10 * (q.abs() + kb * (d - s).abs()).max(1.0) {
+                let residual = kb * bending_mm - q;
+                if residual.abs() <= 1e-10 * (q.abs() + kb * bending_mm.abs()).max(1.0) {
                     converged = true;
                     break;
                 }
@@ -259,7 +261,8 @@ fn restoring(
                         index + 1
                     )));
                 }
-                s += residual / (kb + tangent);
+                bending_mm -= residual / (kb + tangent);
+                s = d - bending_mm;
             }
             if !converged {
                 return Err(SolveError::NonConvergence(format!(
@@ -1024,6 +1027,17 @@ mod tests {
                 near(kx[c], modes.omega2[j] * mx[c]);
             }
         }
+    }
+
+    #[test]
+    fn 微小な曲げ変位でも直列ばねの力が釣り合う() {
+        let mut lm = model(false);
+        lm.nonlinear = true;
+        lm.bending[0].ei_y = 2.0e12;
+        let mut ax = axes(&lm).unwrap();
+        let (f, _) = restoring(&lm, &mut ax, &[1.0, 0.0], true).unwrap();
+        // せん断剛性 3 N/mm と曲げ剛性 3×10¹² N/mm の直列ばね。
+        assert!((f[0] - 2.999_999_999_997).abs() < 1.0e-12);
     }
 
     #[test]

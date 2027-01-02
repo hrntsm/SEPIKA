@@ -26,14 +26,7 @@ fn fit_inner(
     check_source_design(po, dir, &source).map_err(JobError::InvalidInput)?;
     let elastic = static_of(inp, dir)?;
     source
-        .identify(
-            elastic,
-            dir,
-            base,
-            bending,
-            inp.target_drift_angle,
-            inp.secant_ratio,
-        )
+        .identify(elastic, dir, base, bending, inp.fit_method)
         .map_err(|error| JobError::InvalidInput(error.to_string()))
 }
 

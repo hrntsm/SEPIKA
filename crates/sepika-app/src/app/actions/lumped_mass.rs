@@ -211,8 +211,7 @@ impl App {
             c.lumped_stiffness_source(),
             c.lumped_dir,
             c.lumped_nonlinear,
-            c.lumped_secant_ratio,
-            c.lumped_target_drift_angle,
+            c.lumped_nonlinear.then_some(c.lumped_fit_method),
             c.lumped_n_modes,
             self.lumped_prerequisite_identity(),
         ))
@@ -336,6 +335,13 @@ impl App {
                     self.report_error("開始時の質点系振動ケースが存在しないか入力識別が変更されたため、解析結果を破棄しました。");
                     return;
                 }
+                for item in &result.model.identifications {
+                    if item.fit.unstable_yield {
+                        let [lo, hi] = item.fit.yield_range_mm;
+                        let story = &self.core.model.stories[item.story.index()].name;
+                        self.append_analysis_notice(format!("警告 階 {story} / {:?} 等価降伏変位の同定が不安定です。採用 {:.4} mm、競合候補 {:.4}〜{:.4} mm。塑性率を過小評価する可能性があります。",item.dir,item.fit.skeleton.d2,lo,hi));
+                    }
+                }
                 let mut bundle = self.take_results_for_analysis();
                 bundle.lumped_identification_failure = None;
                 bundle.lumped_input_identity = build_identity;
@@ -447,13 +453,15 @@ mod tests {
         use sepika_core::model::Story;
         use sepika_solver::dynamic::lumped_mass::*;
         let fit = identify_story_trilinear(
-            &[(1.0, 100.0), (3.0, 140.0), (6.0, 155.0), (10.0, 175.0)],
+            &[(2.0, 200.0), (5.0, 320.0), (10.0, 519.0)],
             StoryFitOptions {
                 initial_stiffness: 100.0,
-                secant_ratio: 0.75,
-                area_limit: 6.0,
+                method: StoryFitMethod::FixedThird {
+                    third: ThirdStiffness::EndFraction(0.4),
+                    secant_ratio: None,
+                },
                 identification_limit: 10.0,
-                manual_interval: Some([4.0, 10.0]),
+                manual_interval: None,
             },
         )
         .unwrap();
@@ -502,10 +510,16 @@ mod tests {
         app.load_model(building);
         app.core.analysis_cfg.lumped_mass_type = LumpedMassType::EquivalentBendingShear;
         app.core.analysis_cfg.lumped_nonlinear = true;
-        app.core.analysis_cfg.lumped_target_drift_angle = 0.002;
+        let initial_model = app.lumped_model_input_identity();
+        let initial_wave = app
+            .lumped_time_history_input(acceleration.clone(), "独立骨格".into())
+            .source;
+        app.core.analysis_cfg.lumped_fit_method = fit.options.method;
+        assert_ne!(initial_model, app.lumped_model_input_identity());
         let mut source = app
             .lumped_time_history_input(acceleration, "独立骨格".into())
             .source;
+        assert_ne!(initial_wave.identity, source.identity);
         app.bind_time_history_source(&mut source, true);
         app.accept_time_history_reference(&source, true);
         app.apply_lumped_mass_result(
@@ -520,6 +534,12 @@ mod tests {
             app.core.scoped.last_error.is_none(),
             "{:?}",
             app.core.scoped.last_error
+        );
+        assert!(fit.unstable_yield);
+        let notice = app.core.scoped.last_notice.as_deref().unwrap();
+        assert!(
+            notice.contains("過小評価") && notice.contains("競合候補"),
+            "{notice}"
         );
         let path = crate::app::tests::test_tmp().join("issue1087_identified.ovika");
         app.save_project_to(path.clone());
@@ -544,6 +564,10 @@ mod tests {
             .lumped
             .as_ref()
             .unwrap();
+        assert_eq!(
+            restored.core.analysis_cfg.lumped_fit_method,
+            fit.options.method
+        );
         assert_eq!(result.model.identifications[0].fit, fit);
         assert_eq!(
             result.model.identifications[0].bending_yield_drift,
