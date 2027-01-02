@@ -2,6 +2,7 @@
 
 | ADR | 現在も有効な判断と適用範囲 | 変更部分の判断 |
 | --- | --- | --- |
+| [0372](../0372-first-yield-story-ductility.md) | 上下大梁・柱脚の初降伏基準による立体と質点系の比較 | — |
 | [0371](../0371-trilinear-identification.md) | 層骨格の同定上限点・面積の保存と競合候補の警告付き採用 | — |
 | [0370](../0370-common-nonlinear-strength.md) | 増分・時刻歴の材料強度を統一し、矩形RC柱・梁のせん断と屋上二軸仕口パネルを共用 | — |
 | [0369](../0369-rc-beam-time-history-strength.md) | 矩形RC梁の時刻歴の主筋強度を保有水平耐力計算と統一 | [0370](../0370-common-nonlinear-strength.md) |
