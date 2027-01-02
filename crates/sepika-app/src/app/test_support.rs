@@ -143,6 +143,10 @@ pub fn select_holding_points(app: &mut App) {
     }
 }
 
+pub fn time_history_portal_frame() -> sepika_core::model::Model {
+    with_explicit_frame_gravity(without_panel_zones(crate::sample::portal_frame()))
+}
+
 pub fn without_panel_zones(mut model: sepika_core::model::Model) -> sepika_core::model::Model {
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     model

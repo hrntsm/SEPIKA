@@ -1123,9 +1123,7 @@ mod tests {
     #[test]
     fn 固有値と線形非線形時刻歴を別々に保持し未収束回数は対象ケースだけに示す() {
         let mut app = App::default();
-        let mut model = crate::sample::portal_frame();
-        model.panel_zone = sepika_core::model::PanelZoneMode::None;
-        app.load_model(model);
+        app.load_model(crate::app::test_support::time_history_portal_frame());
         app.generate_stories_action();
         app.run_eigen(1);
         app.core.analysis_cfg.th_duration = 0.1;

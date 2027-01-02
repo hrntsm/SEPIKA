@@ -1003,7 +1003,7 @@ fn test_time_history_rayleigh_requires_two_modes() {
 #[test]
 fn test_nonlinear_time_history_flow_records_story_response() {
     let mut app = App::default();
-    app.load_model(without_panel_zones(crate::sample::portal_frame()));
+    app.load_model(time_history_portal_frame());
     app.generate_stories_action();
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -1097,7 +1097,7 @@ fn test_story_shear_layer0_matches_history_base_shear() {
 #[test]
 fn test_nonlinear_time_history_with_long_term_flow() {
     let mut app = App::default();
-    app.load_model(without_panel_zones(crate::sample::portal_frame()));
+    app.load_model(time_history_portal_frame());
     app.generate_stories_action();
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -1296,7 +1296,7 @@ fn test_async_pushover_job_flow() {
 #[test]
 fn test_async_time_history_job_flow() {
     let mut app = App::default();
-    app.load_model(without_panel_zones(crate::sample::portal_frame()));
+    app.load_model(time_history_portal_frame());
     app.core.analysis_cfg.th_duration = 2.0;
     let wave = App::sample_wave(&app.core.analysis_cfg).unwrap();
 
