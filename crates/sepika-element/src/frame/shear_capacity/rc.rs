@@ -12,7 +12,6 @@ use sepika_section::rc_capacity::{ArakawaDemand, RcCapacityInput};
 pub(super) struct RcSection {
     inputs: [Option<[RcCapacityInput; 2]>; 2],
     is_column: bool,
-    pushover: bool,
     gross_area_mm2: f64,
     axial_roundoff_n: f64,
 }
@@ -57,16 +56,11 @@ impl RcSection {
         self.is_column
     }
 
-    pub(super) fn uses_signed_column_stress(&self) -> bool {
-        self.is_column && self.pushover
-    }
-
     pub(super) fn from_model(
         model: &Model,
         elem: &ElementData,
         shape: &SectionShape,
         material: &Material,
-        pushover: bool,
     ) -> Result<Self, String> {
         let fc = material
             .fc
@@ -127,9 +121,6 @@ impl RcSection {
 
         let (inputs, b_mm, d_mm, is_column) = match shape {
             SectionShape::RcBeamRect { b, d, rebar } => {
-                if !pushover && model.beam_has_slab(elem) {
-                    return Err("スラブ付きRC梁の非線形せん断の適用条件を確認できません".into());
-                }
                 rebar.validate(*b, *d).map_err(|e| e.to_string())?;
                 let strong = direction(
                     clear_spans_mm[0],
@@ -173,21 +164,17 @@ impl RcSection {
         Ok(Self {
             inputs,
             is_column,
-            pushover,
             gross_area_mm2,
             axial_roundoff_n,
         })
     }
 
     fn axial_stress(&self, compression_n: f64) -> Result<f64, String> {
-        if self.is_column && !self.pushover && compression_n < -self.axial_roundoff_n {
-            return Err("RC柱に引張軸力が作用して荒川mean式の適用範囲外です".into());
-        }
         if !self.is_column && compression_n.abs() > self.axial_roundoff_n {
             return Err("RC梁に軸力が作用して荒川mean式の適用範囲外です".into());
         }
         Ok(if self.is_column {
-            (if self.pushover && compression_n < -self.axial_roundoff_n {
+            (if compression_n < -self.axial_roundoff_n {
                 compression_n
             } else {
                 compression_n.max(0.0)
@@ -369,14 +356,13 @@ mod tests {
         RcSection {
             inputs: [Some([input; 2]); 2],
             is_column: true,
-            pushover: false,
             gross_area_mm2: 240_000.0,
             axial_roundoff_n: 1e-7,
         }
     }
 
     #[test]
-    fn compression_changes_the_shear_boundary_and_tension_is_inapplicable() {
+    fn compression_raises_and_tension_reduces_the_shear_boundary() {
         let section = column();
         let shear_n = [458_569.036_373_128, 0.0];
         let moments_nmm = [486_083_178.555_515_7, 0.0];
@@ -389,14 +375,9 @@ mod tests {
                 .utilization
                 > 1.0
         );
-        assert!(section.limit(shear_n, -1.0, moments_nmm).is_err());
-        let pushover = RcSection {
-            pushover: true,
-            ..section
-        };
-        let tension = pushover.limit(shear_n, -1_200_000.0, moments_nmm).unwrap();
+        let tension = section.limit(shear_n, -1_200_000.0, moments_nmm).unwrap();
         assert!((shear_n[0] / tension.utilization - 273_069.036_373_128).abs() < 1e-6);
-        assert!(pushover.limit(shear_n, -2_400_000.0, moments_nmm).is_err());
+        assert!(section.limit(shear_n, -2_400_000.0, moments_nmm).is_err());
     }
 
     #[test]

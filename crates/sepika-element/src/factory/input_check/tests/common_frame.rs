@@ -139,8 +139,13 @@ fn unloaded_stiffness_mass_and_loaded_response_match_linear() {
             )];
             let reference = linear.loaded_response(&du.data, &loads, None).unwrap();
             for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
-                let mut b =
-                    build_nonlinear_behavior(data, &model, StrengthBasis::Nominal, kind, None);
+                let mut b = build_nonlinear_behavior(
+                    data,
+                    &model,
+                    StrengthBasis::MaterialStrength,
+                    kind,
+                    None,
+                );
                 let dk = relative(&k.data, &b.tangent_stiffness(&ctx).data);
                 assert!(dk < 1e-12, "{kind:?} {end:?} K {dk}");
                 for opt in [MassOption::Lumped, MassOption::Consistent] {
@@ -164,13 +169,13 @@ fn unloaded_stiffness_mass_and_loaded_response_match_linear() {
 }
 
 #[test]
-fn 時刻歴の主筋ファイバーはrc梁だけ材料強度を使う() {
-    for (column, expected_mpa) in [(false, 379.5), (true, 345.)] {
+fn 時刻歴の主筋ファイバーはrc柱と梁で同じ材料強度を使う() {
+    for column in [false, true] {
         let model = fixture(true, column, ForceRegime::Fiber);
         let fibers = crate::factory::hinge_view::analysis_plastic_fibers(
             &model.elements[0],
             &model,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             AnalysisKind::TimeHistory,
             0,
         )
@@ -178,23 +183,19 @@ fn 時刻歴の主筋ファイバーはrc梁だけ材料強度を使う() {
         .unwrap();
         let bars: Vec<_> = fibers.iter().filter(|f| f.sigma_t > 0.).collect();
         assert!(!bars.is_empty());
-        assert!(bars.iter().all(|f| (f.sigma_t - expected_mpa).abs() < 1e-8));
+        assert!(bars.iter().all(|f| (f.sigma_t - 379.5).abs() < 1e-8));
     }
 }
 
 #[test]
 fn both_factories_follow_the_same_reversal_and_restart() {
-    check_all(|mut model| {
-        if model.sections[0].frame_use == Some(FrameSectionUse::Girder)
-            && model.materials[0].category == MaterialCategory::Concrete
-        {
-            model.materials[1].strength_factor = Some(1.);
-        }
+    check_all(|model| {
         let data = &model.elements[0];
         let ctx = Ctx { model: &model };
         let linear = crate::frame::beam::BeamElement::new(data, &model);
-        let [mut a, mut b] = [AnalysisKind::Incremental, AnalysisKind::TimeHistory]
-            .map(|kind| build_nonlinear_behavior(data, &model, StrengthBasis::Nominal, kind, None));
+        let [mut a, mut b] = [AnalysisKind::Incremental, AnalysisKind::TimeHistory].map(|kind| {
+            build_nonlinear_behavior(data, &model, StrengthBasis::MaterialStrength, kind, None)
+        });
         let separate = model.uses_rc_column_springs(data, AnalysisKind::Incremental);
         assert_eq!(a.rc_column_ends().is_some(), separate);
         assert!(b.rc_column_ends().is_none());
@@ -210,7 +211,9 @@ fn both_factories_follow_the_same_reversal_and_restart() {
             let target = if data.force_regime == ForceRegime::Fiber
                 && model.materials[0].category == MaterialCategory::Concrete
             {
-                target * 0.4
+                target * 0.45
+            } else if model.materials[0].category == MaterialCategory::Steel {
+                target * 1.2
             } else {
                 target
             };
@@ -265,7 +268,7 @@ fn both_factories_follow_the_same_reversal_and_restart() {
                 b = build_nonlinear_behavior(
                     data,
                     &model,
-                    StrengthBasis::Nominal,
+                    StrengthBasis::MaterialStrength,
                     AnalysisKind::TimeHistory,
                     None,
                 );
@@ -284,7 +287,7 @@ fn both_factories_follow_the_same_reversal_and_restart() {
             let view = crate::factory::build_hinge_view(
                 data,
                 &model,
-                StrengthBasis::Nominal,
+                StrengthBasis::MaterialStrength,
                 AnalysisKind::Incremental,
                 0.,
                 8,

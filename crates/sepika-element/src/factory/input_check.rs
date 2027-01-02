@@ -264,12 +264,12 @@ pub fn nonlinear_input_issues(model: &Model) -> Vec<String> {
     nonlinear_input_issues_for_kind(model, sepika_core::model::AnalysisKind::Incremental)
 }
 
-/// 公称値（時刻歴の矩形RC梁主筋は材料強度）で、実行する解析の履歴則・材料・幾何を診断する。
+/// 材料強度で、実行する解析の履歴則・材料・幾何を診断する。
 pub fn nonlinear_input_issues_for_kind(
     model: &Model,
     kind: sepika_core::model::AnalysisKind,
 ) -> Vec<String> {
-    nonlinear_input_issues_with_basis(model, kind, super::StrengthBasis::Nominal)
+    nonlinear_input_issues_with_basis(model, kind, StrengthBasis::MaterialStrength)
 }
 
 fn nonlinear_input_issues_with_basis(
@@ -348,7 +348,6 @@ fn nonlinear_element_input_issue(
         return member_strength_issue(elem, model, Elastic, basis);
     }
     let concentrated = method == Some(ConcentratedSpring);
-    let bending_basis = basis.for_member_bending(elem, model, kind);
     if let Some(issue) = rc_reference_target_diagnostic(elem, model, concentrated) {
         return Some(issue);
     }
@@ -362,7 +361,7 @@ fn nonlinear_element_input_issue(
         ElementKind::Wall => crate::wall::wall_element::WallElement::nonlinear_wall_capacity_issue(
             elem, model, basis, kind,
         ),
-        ElementKind::Beam => nonlinear_rebar_input_issue(elem, model, bending_basis, concentrated)
+        ElementKind::Beam => nonlinear_rebar_input_issue(elem, model, basis, concentrated)
             .or_else(|| member_strength_issue(elem, model, method.expect("線材の方式判定"), basis))
             .or_else(|| {
                 if concentrated {
@@ -377,7 +376,7 @@ fn nonlinear_element_input_issue(
                         elem,
                         model,
                         super::springs::resolve_member_hysteresis(elem, model, kind),
-                        bending_basis,
+                        basis,
                     )
                 } else {
                     None
@@ -421,10 +420,9 @@ pub fn nonlinear_frame_analysis_decision(
     data: &ElementData,
     model: &Model,
     kind: AnalysisKind,
-    basis: StrengthBasis,
     index: &WallSideColumnIndex,
 ) -> Option<Result<FrameAnalysisMethod, String>> {
-    frame_decision(data, model, kind, basis, index)
+    frame_decision(data, model, kind, StrengthBasis::MaterialStrength, index)
         .map(|decision| decision.map(|decision| decision.method))
 }
 
@@ -467,7 +465,7 @@ pub(super) fn frame_decision(
                             nonlinear_rebar_input_issue(
                                 &member,
                                 model,
-                                basis.for_member_bending(&member, model, kind),
+                                basis,
                                 method == FrameAnalysisMethod::ConcentratedSpring,
                             )
                         }
@@ -593,7 +591,6 @@ pub fn rc_beam_reference_input_issue(
     basis: super::StrengthBasis,
 ) -> Option<String> {
     model.resolved_rc_beam_reference(data.id)?;
-    let basis = basis.for_member_bending(data, model, kind);
     let method = frame_analysis_method(data, model, Some(kind));
     if method == Some(FrameAnalysisMethod::Elastic) {
         return None;
@@ -629,12 +626,12 @@ pub fn ensure_nonlinear_input(model: &Model) -> Result<(), String> {
     ensure_nonlinear_input_for_kind(model, sepika_core::model::AnalysisKind::Incremental)
 }
 
-/// 公称値（時刻歴の矩形RC梁主筋は材料強度）で解析種別を指定して理由付き入力診断を行う。
+/// 材料強度で解析種別を指定して理由付き入力診断を行う。
 pub fn ensure_nonlinear_input_for_kind(
     model: &Model,
     kind: sepika_core::model::AnalysisKind,
 ) -> Result<(), String> {
-    ensure_nonlinear_input_with_basis(model, kind, super::StrengthBasis::Nominal)
+    ensure_nonlinear_input_with_basis(model, kind, StrengthBasis::MaterialStrength)
 }
 
 /// 当該解析種別と実使用強度基準に整合する理由付き入力診断。
@@ -650,16 +647,19 @@ pub fn ensure_nonlinear_input_with_basis(
 pub fn prepare_nonlinear_elements(
     model: &Model,
     kind: AnalysisKind,
-    basis: StrengthBasis,
 ) -> Result<super::PreparedNonlinearElements<'_>, String> {
     let mut decisions = Vec::with_capacity(model.elements.len());
-    ensure_no_nonlinear_issues(inspect_nonlinear_inputs(model, kind, basis, |decision| {
-        decisions.push(decision);
-    }))?;
+    ensure_no_nonlinear_issues(inspect_nonlinear_inputs(
+        model,
+        kind,
+        StrengthBasis::MaterialStrength,
+        |decision| {
+            decisions.push(decision);
+        },
+    ))?;
     Ok(super::PreparedNonlinearElements {
         model,
         kind,
-        basis,
         decisions,
     })
 }

@@ -241,9 +241,7 @@ pub(crate) fn build_section_fibers(
     let shape = model.element_section(data).and_then(|s| s.shape.as_ref());
     let fc = mat_ref.and_then(|m| m.fc);
     let (concrete_e, steel_e) = fiber_young_moduli(data, model);
-    let rebar_factor = basis
-        .for_member_bending(data, model, kind)
-        .main_rebar_factor(model.element_rebar_material(data));
+    let rebar_factor = basis.main_rebar_factor(model.element_rebar_material(data));
     let strength = fiber_strength_params_from_yield(data, model, yield_, rebar_factor);
     let concrete_rule = crate::factory::resolve_fiber_concrete_hysteresis(data, model, kind);
     let (mut section, mut mats) = build_gauss_fibers(
@@ -847,12 +845,9 @@ impl FiberBeam {
         basis: crate::factory::StrengthBasis,
         kind: AnalysisKind,
     ) -> Result<Self, String> {
-        if let Some(reason) = crate::factory::member_rebar_material_strength_issue(
-            data,
-            model,
-            basis.for_member_bending(data, model, kind),
-            false,
-        ) {
+        if let Some(reason) =
+            crate::factory::member_rebar_material_strength_issue(data, model, basis, false)
+        {
             return Err(reason);
         }
         let beam_props = crate::frame::beam::BeamElement::try_new(data, model)?;
@@ -868,12 +863,9 @@ impl FiberBeam {
             let member =
                 model.member_at_position(data, sepika_core::model::MemberPosition::end(end));
             let sec = model.element_section(&member);
-            if let Some(reason) = crate::factory::member_rebar_material_strength_issue(
-                &member,
-                model,
-                basis.for_member_bending(&member, model, kind),
-                false,
-            ) {
+            if let Some(reason) =
+                crate::factory::member_rebar_material_strength_issue(&member, model, basis, false)
+            {
                 return Err(reason);
             }
             if let Some(material) = model.element_material(&member) {

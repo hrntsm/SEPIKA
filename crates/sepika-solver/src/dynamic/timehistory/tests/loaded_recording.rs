@@ -81,7 +81,7 @@ fn member(model: &Model) -> Box<dyn ElementBehavior> {
     build_nonlinear_behavior(
         &model.elements[0],
         model,
-        StrengthBasis::Nominal,
+        StrengthBasis::MaterialStrength,
         AnalysisKind::TimeHistory,
         None,
     )
@@ -183,7 +183,7 @@ fn loaded_recording_point_force_keeps_left_limit_and_both_ends() {
             &model.elements[0],
             &model,
             300.0,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             AnalysisKind::TimeHistory,
         );
         beam.eval_sections = vec![0., 0.5, 0.5001, 1.];
@@ -335,7 +335,7 @@ fn loaded_recording_rejects_bad_owner_before_legacy_getters_and_restores_step() 
                         &model.elements[i],
                         &model,
                         300.0,
-                        StrengthBasis::Nominal,
+                        StrengthBasis::MaterialStrength,
                         AnalysisKind::TimeHistory,
                     ),
                     failure: if i == 1 { failure } else { 0 },
@@ -384,7 +384,7 @@ fn loaded_recording_rejects_count_mismatch_and_preserves_nonowner_sections() {
             &model.elements[0],
             &model,
             300.0,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             AnalysisKind::TimeHistory,
         ),
         failure: 12,

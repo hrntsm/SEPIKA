@@ -432,7 +432,6 @@ fn compute_nonlinear_time_history(
     let elements = sepika_element::factory::prepare_nonlinear_elements(
         model,
         sepika_core::model::AnalysisKind::TimeHistory,
-        sepika_element::factory::StrengthBasis::Nominal,
     )
     .map_err(|e| {
         JobError::InvalidInput(format!("非線形時刻歴（部材耐力を算定できません）:\n{e}"))

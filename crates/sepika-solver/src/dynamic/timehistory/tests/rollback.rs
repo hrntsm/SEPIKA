@@ -3,6 +3,7 @@ use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::*;
 use sepika_core::model::*;
 use sepika_element::factory::build_nonlinear_behavior;
+use sepika_element::factory::StrengthBasis;
 
 fn model() -> Model {
     Model {
@@ -89,7 +90,7 @@ fn loaded_behaviors(model: &Model, wall: bool) -> Vec<Box<dyn ElementBehavior>> 
         return vec![build_nonlinear_behavior(
             data,
             model,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             AnalysisKind::TimeHistory,
             None,
         )];
@@ -98,7 +99,7 @@ fn loaded_behaviors(model: &Model, wall: bool) -> Vec<Box<dyn ElementBehavior>> 
         data,
         model,
         100.,
-        StrengthBasis::Nominal,
+        StrengthBasis::MaterialStrength,
         AnalysisKind::TimeHistory,
     );
     member.configure_wall_release([0., 0., 1.]).unwrap();
@@ -271,7 +272,7 @@ fn long_term_full_load_commits_fixed_member_state_once_and_failure_restores_all_
     actual.push(build_nonlinear_behavior(
         &duplicate,
         &model,
-        StrengthBasis::Nominal,
+        StrengthBasis::MaterialStrength,
         sepika_element::factory::AnalysisKind::TimeHistory,
         None,
     ));

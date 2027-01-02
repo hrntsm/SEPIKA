@@ -135,12 +135,8 @@ fn 長期曲げを省略した鋼管ばねは両軸の固定端曲げを保持�
     face[5] = -m;
     face[10] = -m;
     face[11] = m;
-    let prepared = crate::factory::prepare_nonlinear_elements(
-        &model,
-        AnalysisKind::Incremental,
-        StrengthBasis::Nominal,
-    )
-    .unwrap();
+    let prepared =
+        crate::factory::prepare_nonlinear_elements(&model, AnalysisKind::Incremental).unwrap();
     for omit in [false, true] {
         let mut beam = prepared
             .build_with_frame_reference(&[], &Default::default(), &[omit.then_some(face)])
@@ -162,6 +158,23 @@ fn 長期曲げを省略した鋼管ばねは両軸の固定端曲げを保持�
                 .unwrap();
             assert!(beam.steel_end_plasticity().unwrap()[0].has_plastic_rotation);
         }
+    }
+}
+
+#[test]
+fn 鋼管の軸降伏は増分と時刻歴で同じ板厚の材料強度を使う() {
+    let mut model = pipe_model();
+    model.materials[0].name = "STK400".into();
+    model.materials[0].fy = Some(400.);
+    for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+        let mut beam = crate::factory::prepare_nonlinear_elements(&model, kind)
+            .unwrap()
+            .build(&[])
+            .remove(0);
+        beam.update_state(&displacement(&[(6, 10.)]), true, &Ctx { model: &model })
+            .unwrap();
+        // 外径200 mm、板厚8 mm、材料強度258.5 N/mm²。
+        close(face_forces(beam.as_ref())[6], 1_247_388.212_664, 1e-4);
     }
 }
 

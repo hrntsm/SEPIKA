@@ -10,7 +10,6 @@ use sepika_element::wall::wall_element::WallElement;
 pub(crate) fn resolve_with_gravity_terms(
     model: &Model,
     terms: &[(LoadCaseId, f64)],
-    basis: StrengthBasis,
     seismic: [&LoadCase; 2],
 ) -> Result<Vec<(ElemId, [f64; 2])>, String> {
     let mut work = model.clone();
@@ -27,16 +26,15 @@ pub(crate) fn resolve_with_gravity_terms(
             load.kind = load.kind.scaled(*factor);
         }
     }
-    resolve_reference(&work, !terms.is_empty(), basis, Some(seismic))
+    resolve_reference(&work, !terms.is_empty(), Some(seismic))
 }
 
 /// 対象壁がなければ静的求解・Ai生成を行わない。全壁の正負が成功した場合だけ値を返す。
 pub(crate) fn resolve(
     model: &Model,
     apply_long_term: bool,
-    basis: StrengthBasis,
 ) -> Result<Vec<(ElemId, [f64; 2])>, String> {
-    resolve_reference(model, apply_long_term, basis, None)
+    resolve_reference(model, apply_long_term, None)
 }
 
 fn reference_walls(model: &Model) -> impl Iterator<Item = &sepika_core::model::ElementData> {
@@ -55,7 +53,6 @@ pub fn needs_wall_reference(model: &Model) -> bool {
 fn resolve_reference(
     model: &Model,
     apply_long_term: bool,
-    basis: StrengthBasis,
     seismic: Option<[&LoadCase; 2]>,
 ) -> Result<Vec<(ElemId, [f64; 2])>, String> {
     let walls: Vec<_> = reference_walls(model).collect();
@@ -201,8 +198,14 @@ fn resolve_reference(
             ratios[0].ok_or_else(|| format!("壁 ID {} 正局所分岐が不足しています", w.id.0))?,
             ratios[1].ok_or_else(|| format!("壁 ID {} 負局所分岐が不足しています", w.id.0))?,
         ];
-        let qu = WallElement::directional_shear_capacity_at_reference(w, model, basis, ng, ratios)
-            .map_err(rc_context)?;
+        let qu = WallElement::directional_shear_capacity_at_reference(
+            w,
+            model,
+            StrengthBasis::MaterialStrength,
+            ng,
+            ratios,
+        )
+        .map_err(rc_context)?;
         if qu.iter().any(|v| !v.is_finite() || *v <= 0.0) {
             return Err(format!(
                 "壁 ID {}: 全局所分岐のQuは有限正値が必要です",
@@ -294,11 +297,11 @@ mod tests {
             assert!(state.moment_nmm.abs() < 1e-4, "{state:?}");
             assert!(state.moment_nmm.abs() / (state.shear_n.abs() * state.depth_mm) < 1e-12);
         }
-        let actual = resolve(&model, false, StrengthBasis::Nominal).unwrap();
+        let actual = resolve(&model, false).unwrap();
         let lower_bound = WallElement::directional_shear_capacity_at_reference(
             &model.elements[4],
             &model,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             0.0,
             [1.0; 2],
         )
@@ -323,13 +326,8 @@ mod tests {
         ] {
             let mut model = model.clone();
             model.stress_cfg.rc_wall_shear_method = method;
-            let error = resolve_reference(
-                &model,
-                false,
-                StrengthBasis::Nominal,
-                Some([&no_lateral, &no_lateral]),
-            )
-            .unwrap_err();
+            let error =
+                resolve_reference(&model, false, Some([&no_lateral, &no_lateral])).unwrap_err();
             assert!(error.contains("Q=0でM/(QD)が未解決"), "{method:?}: {error}");
         }
     }
@@ -372,7 +370,7 @@ mod tests {
                 DuctilityMethod::default(),
             )
             .unwrap();
-            let expected = resolve(&model, false, StrengthBasis::MaterialStrength).unwrap();
+            let expected = resolve(&model, false).unwrap();
             assert_eq!(result.wall_capacities, expected);
             let expected_n = match method {
                 sepika_core::model::RcWallShearMethod::ArakawaMin => 2_653_948.664319789,
@@ -390,10 +388,7 @@ mod tests {
             if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[2].shape {
                 bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.004));
             }
-            assert_eq!(
-                resolve(&model, false, StrengthBasis::MaterialStrength).unwrap(),
-                expected
-            );
+            assert_eq!(resolve(&model, false).unwrap(), expected);
             if let Some(SectionShape::RcWall { thickness, bars }) = &mut model.sections[2].shape {
                 bars.horizontal.pitch_mm = bars.horizontal.dia.area_mm2() / (*thickness * (0.012));
             }
@@ -429,11 +424,11 @@ mod tests {
         model.load_cases.extend(pair);
         // 生成済みの参照荷重を使えば、壁脚の静的求解に階重量の再読込は不要。
         model.stories[1].seismic_weight = None;
-        let capacity = resolve(&model, true, StrengthBasis::Nominal).unwrap();
+        let capacity = resolve(&model, true).unwrap();
         assert_eq!(capacity.len(), 1);
         assert!(capacity[0].1.iter().all(|q| *q > 0.0));
         model.load_cases.pop();
-        let error = resolve(&model, true, StrengthBasis::Nominal).unwrap_err();
+        let error = resolve(&model, true).unwrap_err();
         assert!(error.contains("EX・EY"), "{error}");
     }
 
@@ -463,11 +458,11 @@ mod tests {
         close(e.shear_n.abs(), 200_000.0);
         close(e.moment_nmm.abs(), 540_000_000.0);
         close(e.compression_n, 0.0);
-        let q = resolve(&m, true, StrengthBasis::Nominal).unwrap();
+        let q = resolve(&m, true).unwrap();
         let explicit = WallElement::directional_shear_capacity_at_reference(
             &m.elements[4],
             &m,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             800_000.0,
             [2700.0 / 4600.0; 2],
         )
@@ -479,10 +474,10 @@ mod tests {
     fn off_empty_gravity_and_distributed_axial_gravity_keep_face_values_and_input_unchanged() {
         let mut m = fixture::expanded_model();
         let before = serde_json::to_vec(&m).unwrap();
-        let off = resolve(&m, false, StrengthBasis::Nominal).unwrap();
+        let off = resolve(&m, false).unwrap();
         assert_eq!(serde_json::to_vec(&m).unwrap(), before);
         m.load_cases.clear();
-        assert_eq!(resolve(&m, true, StrengthBasis::Nominal).unwrap(), off);
+        assert_eq!(resolve(&m, true).unwrap(), off);
         m.load_cases = vec![LoadCase {
             origin: Default::default(),
             id: LoadCaseId(0),
@@ -502,14 +497,14 @@ mod tests {
         }];
         let g = direct_state(&m, m.load_cases[0].clone());
         close(g.compression_n, 270_000.0);
-        let q = resolve(&m, true, StrengthBasis::Nominal).unwrap();
+        let q = resolve(&m, true).unwrap();
         assert!(q[0].1[0] > off[0].1[0]);
     }
     #[test]
     fn rotated_reference_does_not_follow_push_direction_and_failure_is_atomic() {
         let original = fixture::expanded_model();
         let before = serde_json::to_vec(&original).unwrap();
-        let expected = resolve(&original, true, StrengthBasis::Nominal).unwrap();
+        let expected = resolve(&original, true).unwrap();
         assert_eq!(serde_json::to_vec(&original).unwrap(), before);
         for angle in [std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_4] {
             let mut m = original.clone();
@@ -526,24 +521,22 @@ mod tests {
             for e in &mut m.elements {
                 e.local_axis.ref_vector = rotate(e.local_axis.ref_vector);
             }
-            let actual = resolve(&m, true, StrengthBasis::Nominal).unwrap();
+            let actual = resolve(&m, true).unwrap();
             close(actual[0].1[0], expected[0].1[0]);
             close(actual[0].1[1], expected[0].1[1]);
         }
         let mut bad = original.clone();
         bad.elements[1].end_cond = [sepika_core::model::EndCondition::Pinned; 2];
-        let reason = resolve(&bad, true, StrengthBasis::Nominal).unwrap_err();
+        let reason = resolve(&bad, true).unwrap_err();
         assert!(
             reason.contains("側柱 ID 1") && reason.contains("元端条件"),
             "{reason}"
         );
         bad = original;
         bad.stories[1].seismic_weight = None;
-        assert!(resolve(&bad, true, StrengthBasis::Nominal).is_err());
+        assert!(resolve(&bad, true).is_err());
         bad.elements.pop();
-        assert!(resolve(&bad, true, StrengthBasis::Nominal)
-            .unwrap()
-            .is_empty());
+        assert!(resolve(&bad, true).unwrap().is_empty());
     }
 
     #[test]
@@ -612,13 +605,13 @@ mod tests {
         let expected = WallElement::directional_shear_capacity_at_reference(
             &m.elements[4],
             &m,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             ng,
             ratios,
         )
         .unwrap();
         close(expected[0], expected[1]);
-        let actual = resolve(&m, true, StrengthBasis::Nominal).unwrap();
+        let actual = resolve(&m, true).unwrap();
         close(actual[0].1[0], expected[0]);
         close(actual[0].1[1], expected[1]);
     }
@@ -637,7 +630,7 @@ mod tests {
                     w2: 10.0,
                 },
             ));
-            let error = resolve(&m, true, StrengthBasis::Nominal).unwrap_err();
+            let error = resolve(&m, true).unwrap_err();
             assert!(error.contains("壁 ID 4"), "{error}");
             assert!(error.contains(&format!("ID {}", elem.0)), "{error}");
         }
@@ -662,7 +655,7 @@ mod tests {
         }
         m.elements[5].rigid_zone.face_i = None;
         let before = serde_json::to_vec(&m).unwrap();
-        let error = resolve(&m, true, StrengthBasis::Nominal).unwrap_err();
+        let error = resolve(&m, true).unwrap_err();
         assert!(error.contains("壁 ID 9"), "{error}");
         assert_eq!(serde_json::to_vec(&m).unwrap(), before);
     }

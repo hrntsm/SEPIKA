@@ -643,10 +643,48 @@ fn rc_column_end_hoop_spacing_sets_both_directional_shear_limits() {
 }
 
 #[test]
+fn 矩形柱は両解析で圧縮と引張の反転を中央と端部のせん断耐力に反映する() {
+    let mut model = rc_column_model();
+    model.sections[0].frame_use = Some(FrameSectionUse::Column);
+    let mut end = model.sections[0].clone();
+    end.id = SectionId(1);
+    model.sections.push(end);
+    model.set_member_end_sections(ElemId(0), [Some(SectionId(1)), None]);
+    let ctx = Ctx { model: &model };
+    for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+        let mut beam = crate::factory::prepare_nonlinear_elements(&model, kind)
+            .unwrap()
+            .build(&[])
+            .remove(0);
+        let mut previous = 0.;
+        let mut compression = [0.; 2];
+        for axial_mm in [-0.02, 0.02, -0.02] {
+            let mut du = transverse_mm(if previous == 0. { 0.012 } else { 0. }, 0.);
+            du.data[6] = axial_mm - previous;
+            beam.update_state(&du, false, &ctx).unwrap();
+            assert!(beam.internal_force(&ctx).data[7].abs() > 1.);
+            for (i, end) in beam.member_shear_status().unwrap().ends.iter().enumerate() {
+                let result = end.as_ref().unwrap().as_ref().unwrap();
+                assert!(result.limit_n > 0.);
+                if previous == 0. {
+                    compression[i] = result.limit_n;
+                } else if axial_mm > 0. {
+                    assert!(result.limit_n < compression[i]);
+                } else {
+                    assert!((result.limit_n - compression[i]).abs() < 1.);
+                }
+            }
+            beam.commit_state();
+            previous = axial_mm;
+        }
+    }
+}
+
+#[test]
 fn rc_column_uses_each_trial_compression_at_the_same_face() {
     let model = rc_column_model();
     let ctx = Ctx { model: &model };
-    let mut behavior = build(&model, AnalysisKind::Incremental);
+    let mut behavior = build(&model, AnalysisKind::TimeHistory);
     let mut first = transverse_mm(0.012, 0.008);
     first.data[6] = -0.02;
     let loads = [MemberLoad {
@@ -701,9 +739,11 @@ fn rc_column_uses_each_trial_compression_at_the_same_face() {
     behavior.update_state(&tension, false, &ctx).unwrap();
     let status = behavior.member_shear_status().unwrap();
     assert!(status.span_issue.is_none());
-    assert!(status.ends.iter().all(|end| end
-        .as_ref()
-        .is_some_and(|e| { e.as_ref().is_err_and(|reason| reason.contains("引張軸力")) })));
+    assert!(status.rc_column_tension);
+    assert!(status
+        .ends
+        .iter()
+        .all(|end| end.as_ref().unwrap().as_ref().unwrap().limit_n < low));
 }
 
 #[test]

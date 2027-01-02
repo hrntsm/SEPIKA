@@ -305,12 +305,7 @@ fn spring_view(
     end: usize,
 ) -> HingeView {
     let rule = resolve_member_hysteresis(data, model, kind);
-    let springs = build_flexural_springs(
-        data,
-        model,
-        rule,
-        basis.for_member_bending(data, model, kind),
-    );
+    let springs = build_flexural_springs(data, model, rule, basis);
     let backbone = &springs[end].1;
     let mn = backbone.mn;
     let points = backbone.points_with_mn(axial_force_compression_positive);
@@ -449,12 +444,7 @@ pub(crate) fn analysis_plastic_fibers(
     if !fiber_yield_covers_shape(sec.shape.as_ref(), &yield_) {
         return Ok(None);
     }
-    let strength = fiber_strength_params(
-        data,
-        model,
-        basis.for_member_bending(data, model, kind),
-        yield_,
-    );
+    let strength = fiber_strength_params(data, model, basis, yield_);
     let (section, mats) = build_section_fibers(
         data, end, model, basis, yield_, kind, sec.width, sec.depth, FIBER_NW, FIBER_ND,
     )?;

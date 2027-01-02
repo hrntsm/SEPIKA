@@ -1687,7 +1687,7 @@ fn corner_frame_tangent_and_small_sway_match_linear_before_gravity() {
     use crate::common::elem_loop::apply_du_trial;
     use crate::common::tangent::{assemble_k, compute_f_int};
     use sepika_core::model::AnalysisKind;
-    use sepika_element::factory::{prepare_nonlinear_elements, StrengthBasis};
+    use sepika_element::factory::prepare_nonlinear_elements;
 
     for rc in [true, false] {
         for regime in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
@@ -1697,9 +1697,7 @@ fn corner_frame_tangent_and_small_sway_match_linear_before_gravity() {
             let du = [1e-5, 2e-9];
             assert_eq!(map.n_active(), du.len());
             for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
-                let mut elements = prepare_nonlinear_elements(&model, kind, StrengthBasis::Nominal)
-                    .unwrap()
-                    .build(&[]);
+                let mut elements = prepare_nonlinear_elements(&model, kind).unwrap().build(&[]);
                 let initial = assemble_k(&model, &map, &elements);
                 apply_du_trial(&model, &map, &mut elements, &du).unwrap();
                 let forces = compute_f_int(&model, &map, &elements);

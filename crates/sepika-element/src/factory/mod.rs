@@ -247,28 +247,15 @@ fn with_panel_offset(
 /// 部材耐力算定に用いる材料強度の基準。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum StrengthBasis {
-    /// 公称値。時刻歴のRC梁主筋には材料強度を用いる。
-    #[default]
+    /// 公称値での個別照合用。
     Nominal,
-    /// 材種と用途に応じた材料強度。
+    /// 増分・非線形時刻歴で共通の材料強度。
+    #[default]
     MaterialStrength,
 }
 
 impl StrengthBasis {
-    pub(crate) fn for_member_bending(
-        self,
-        data: &ElementData,
-        model: &Model,
-        kind: AnalysisKind,
-    ) -> Self {
-        if kind == AnalysisKind::TimeHistory && springs::uses_rc_alpha_reference(data, model) {
-            Self::MaterialStrength
-        } else {
-            self
-        }
-    }
-
-    /// 鋼材の採用降伏応力度 [N/mm²]。保有水平耐力計算では断面の実板厚を使う。
+    /// 鋼材の採用降伏応力度 [N/mm²]。材料強度には断面の実板厚を使う。
     pub(crate) fn steel_yield_mpa(
         self,
         data: &ElementData,
@@ -302,8 +289,7 @@ impl StrengthBasis {
 /// 壁上下の剛梁は要素表現と `ForceRegime` によらず弾性梁とする。
 /// 線形弾性解析は [`build_behavior`]（弾性 `BeamElement`）を使う。
 /// 部材耐力算定に用いる材料強度の基準は `basis` で指定する。
-/// 時刻歴応答解析は [`StrengthBasis::Nominal`]、
-/// 保有水平耐力計算は [`StrengthBasis::MaterialStrength`] を渡す。
+/// 増分・非線形時刻歴では [`StrengthBasis::MaterialStrength`] を渡す。
 /// 線材の方式が共通診断で適用外なら、診断文付きでpanicする。
 /// RC耐震壁の `wall_capacity` には事前解決した局所正負の順のQu `[N]` の有限正値を渡す。
 /// RC耐震壁で値が欠落・不正の場合や要素の入力が適用外の場合は、診断文付きでpanicする。
@@ -349,7 +335,6 @@ pub fn build_nonlinear_behavior(
 pub struct PreparedNonlinearElements<'a> {
     model: &'a Model,
     kind: AnalysisKind,
-    basis: StrengthBasis,
     decisions: Vec<Option<input_check::FrameDecision>>,
 }
 
@@ -360,10 +345,6 @@ impl<'a> PreparedNonlinearElements<'a> {
 
     pub fn kind(&self) -> AnalysisKind {
         self.kind
-    }
-
-    pub fn basis(&self) -> StrengthBasis {
-        self.basis
     }
 
     /// モデルと同じ部材順で生成する。RC耐震壁の Qu は ID ごとに局所正負順 \[N\] で渡す。
@@ -393,7 +374,7 @@ impl<'a> PreparedNonlinearElements<'a> {
                 build_nonlinear_element(
                     data,
                     self.model,
-                    self.basis,
+                    StrengthBasis::MaterialStrength,
                     self.kind,
                     qu,
                     decision.clone(),
@@ -446,9 +427,8 @@ fn build_nonlinear_element(
                 FrameAnalysisMethod::ConcentratedSpring => {
                     let elem = crate::frame::beam::BeamElement::new(data, model);
                     let rule = resolve_member_hysteresis(data, model, kind);
-                    let bending_basis = basis.for_member_bending(data, model, kind);
                     let [(spring_i, i), (spring_j, j)] =
-                        build_flexural_springs(data, model, rule, bending_basis);
+                        build_flexural_springs(data, model, rule, basis);
                     let mut beam = crate::frame::concentrated::ConcentratedSpringBeam::new(
                         elem, spring_i, spring_j,
                     );

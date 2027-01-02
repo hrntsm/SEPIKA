@@ -814,6 +814,84 @@ mod tests {
     }
 
     #[test]
+    fn 単一構面と屋上二軸を両解析に適用する() {
+        use crate::factory::{ensure_nonlinear_input_for_kind, prepare_nonlinear_elements};
+        use sepika_core::model::AnalysisKind;
+        for roof in [false, true] {
+            let (mut model, _) = square_steel_cross_joint_model();
+            if roof {
+                model.elements.pop();
+                model.nodes[2].coord = [5000., 0., 3000.];
+            }
+            if let Some(SectionShape::SteelBox { corner_r, .. }) = &mut model.sections[1].shape {
+                *corner_r = Some(40.);
+            }
+            let mut steel = model.materials[0].clone();
+            steel.id = MaterialId(1);
+            steel.name = "SN400B".into();
+            model.sections[0].material = Some(steel.id);
+            model.materials.push(steel);
+            for section in &mut model.sections {
+                let mut actual = section
+                    .shape
+                    .clone()
+                    .unwrap()
+                    .to_section(section.id, "試験断面".into());
+                actual.material = section.material;
+                actual.frame_use = section.frame_use;
+                *section = actual;
+            }
+            crate::springs::panel_gen::apply_auto_panel_zones(&mut model).unwrap();
+            let index = model
+                .elements
+                .iter()
+                .position(|e| e.kind == ElementKind::PanelZone)
+                .unwrap();
+            for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+                ensure_nonlinear_input_for_kind(&model, kind).unwrap();
+                let mut elements = prepare_nonlinear_elements(&model, kind).unwrap().build(&[]);
+                let panel = &mut elements[index];
+                assert_eq!(
+                    panel.panel_column_sections().unwrap().len(),
+                    if roof { 1 } else { 2 }
+                );
+                if roof {
+                    let axial_capacity_n = 324.5 * model.sections[1].area;
+                    for (x, y, ratio) in [
+                        (0.01, 0.01, -0.8),
+                        (-0.02, 0., 0.),
+                        (0., -0.02, 0.8),
+                        (0.02, 0., -0.8),
+                    ] {
+                        let du = LocalVec {
+                            data: smallvec::smallvec![x, y],
+                        };
+                        panel
+                            .update_panel_state(&du, ratio * axial_capacity_n, vec![])
+                            .unwrap();
+                        let r = panel.roof_panel_response().unwrap();
+                        let [mx, my] = r.moment_n_mm;
+                        assert!(r.plastic_loading);
+                        assert!((mx.hypot(my) - r.plastic_n_mm).abs() < 1.);
+                        if ratio != 0. {
+                            assert!((r.plastic_n_mm - 1_073_726_862.).abs() < 1.);
+                        } else {
+                            assert!(r.plastic_n_mm > 1_073_726_862.);
+                        }
+                        panel.commit_state();
+                    }
+                    let zero = LocalVec {
+                        data: smallvec::smallvec![0., 0.],
+                    };
+                    assert!(panel
+                        .update_panel_state(&zero, axial_capacity_n, vec![])
+                        .is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn 屋上二軸パネルの円形降伏面と除荷および連成接線() {
         let (mut model, data) = square_steel_cross_joint_model();
         model.elements.pop();

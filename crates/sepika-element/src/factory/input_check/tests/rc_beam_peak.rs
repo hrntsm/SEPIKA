@@ -24,7 +24,7 @@ fn increment(beam: &BeamElement, angles_rad: [f64; 2]) -> LocalVec {
 #[test]
 fn 最大点指向型のrc梁は降伏前後の反転で両端のモーメントと追加角が釣り合う() {
     use AnalysisKind::{Incremental, TimeHistory};
-    use StrengthBasis::{MaterialStrength, Nominal};
+    use StrengthBasis::MaterialStrength;
     // i, j 端の曲げ [N·mm]。0.012 rad からの除荷では、端ごとに選んだ目標への直線上で 0 と −0.003 rad を照合する。
     for (factor, directional, peak, unloaded, yielded, after_yield, at_prior_angle) in [
         (
@@ -80,10 +80,10 @@ fn 最大点指向型のrc梁は降伏前後の反転で両端のモーメント
         let data = &model.elements[0];
         let ctx = Ctx { model: &model };
         let elastic = BeamElement::new(data, &model);
-        for (kind, basis) in [(Incremental, MaterialStrength), (TimeHistory, Nominal)] {
-            ensure_nonlinear_input_with_basis(&model, kind, basis).unwrap();
+        for kind in [Incremental, TimeHistory] {
+            ensure_nonlinear_input_for_kind(&model, kind).unwrap();
             for sign in [1., -1.] {
-                let mut beam = build_nonlinear_behavior(data, &model, basis, kind, None);
+                let mut beam = build_nonlinear_behavior(data, &model, MaterialStrength, kind, None);
                 let mut previous = [0.; 2];
                 let mut previous_m = [0.; 2];
                 let half = (peak[0] - peak[1]) / 2.;
@@ -198,7 +198,7 @@ fn 最大点指向型のrc梁は片端のひび割れ後に両端の曲げがゼ
         let mut beam = build_nonlinear_behavior(
             data,
             &model,
-            StrengthBasis::Nominal,
+            StrengthBasis::MaterialStrength,
             AnalysisKind::TimeHistory,
             None,
         );

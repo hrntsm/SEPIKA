@@ -1497,6 +1497,77 @@ fn beam_736_preparation_and_nonlinear_entries_return_stiffness_diagnostics() {
 }
 
 #[test]
+fn 屋上二軸パネルを含む架構で二方向の反転波を解析できる() {
+    use sepika_solver::dynamic::damping::Damping;
+    use sepika_solver::dynamic::timehistory::{
+        nonlinear_time_history_analysis, GroundMotion, NewmarkCfg, NonlinearThCfg,
+    };
+    let mut model = panel_757_space_frame(0., 0.);
+    model.materials[0].density = 7.85e-9;
+    model.elements.retain(|e| e.kind != ElementKind::PanelZone);
+    let mut column = SectionShape::SteelBox {
+        height: 400.,
+        width: 400.,
+        thick: 16.,
+        horizontal_thick: 16.,
+        corner_r: Some(40.),
+    }
+    .to_section(SectionId(1), "柱".into());
+    column.frame_use = Some(FrameSectionUse::Column);
+    column.material = Some(MaterialId(0));
+    model.sections[1] = column;
+    model.load_cases.truncate(1);
+    model.load_cases[0].kind = sepika_core::model::LoadCaseKind::Dead;
+    let panels = sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut model).unwrap();
+    assert_eq!(panels.len(), 1);
+    let dof = DofMap::build(&model);
+    let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dof);
+    let run = |scale: f64| {
+        let wave = GroundMotion {
+            dt: 0.005,
+            accel_x: vec![0., 100., -100., 0., 100., -100., 0., 0., 0.],
+            accel_y: Some(
+                [0., 0., 100., -100., 0., 100., -100., 0., 0.]
+                    .map(|v| v * scale)
+                    .to_vec(),
+            ),
+        };
+        let initial = vec![0.; dof.n_active()];
+        nonlinear_time_history_analysis(
+            &model,
+            &dof,
+            &reducer,
+            &wave,
+            &NewmarkCfg::average_accel(),
+            &Damping::MassProportional { h: 0., omega: 1. },
+            Default::default(),
+            &initial,
+            &initial,
+            NonlinearThCfg::default(),
+        )
+        .unwrap()
+    };
+    let both = run(1.);
+    assert_eq!(both.non_converged_steps, 0);
+    assert!(both.applied_long_term);
+    let opposite = run(-1.);
+    let a = both.recording.unwrap();
+    let b = opposite.recording.unwrap();
+    assert_eq!(a.frame_time.len(), 9);
+    for axis in 0..2 {
+        assert!(a
+            .node_disp
+            .iter()
+            .any(|frame| (frame[0][axis] - a.node_disp[0][0][axis]).abs() > 1e-6));
+    }
+    assert!(a
+        .node_disp
+        .iter()
+        .zip(&b.node_disp)
+        .any(|(x, y)| (x[0][1] - y[0][1]).abs() > 1e-6));
+}
+
+#[test]
 fn public_nonlinear_time_history_accepts_two_sided_panels_and_rejects_one_sided_panels() {
     use sepika_solver::dynamic::damping::{Damping, DampingAccumulation};
     use sepika_solver::dynamic::timehistory::{

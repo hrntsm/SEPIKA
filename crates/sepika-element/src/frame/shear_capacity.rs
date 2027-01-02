@@ -1,4 +1,4 @@
-//! 増分解析で用いる線材のせん断降伏条件。
+//! 非線形解析で用いる線材のせん断降伏条件。
 
 mod box_section;
 mod rc;
@@ -107,14 +107,8 @@ impl ShearCapacity {
             .ok_or("せん断降伏を確認する断面形状がありません")?;
         let material = model.element_material(elem).ok_or("材料が未割当です")?;
         if kind == StructureKind::Rc {
-            return RcSection::from_model(
-                model,
-                elem,
-                shape,
-                material,
-                basis == StrengthBasis::MaterialStrength,
-            )
-            .map(|section| Some(Self(Capacity::Rc(Box::new(section)))));
+            return RcSection::from_model(model, elem, shape, material)
+                .map(|section| Some(Self(Capacity::Rc(Box::new(section)))));
         }
         if basis == StrengthBasis::MaterialStrength {
             if let Some(reason) = steel_product_shape_issue(&material.name, Some(shape)) {
@@ -208,10 +202,6 @@ impl ShearCapacity {
 
     pub(crate) fn uses_axial_force(&self) -> bool {
         matches!(&self.0, Capacity::Rc(section) if section.uses_axial_force())
-    }
-
-    pub(crate) fn uses_signed_column_stress(&self) -> bool {
-        matches!(&self.0, Capacity::Rc(section) if section.uses_signed_column_stress())
     }
 
     /// 実際の断面力での適用範囲を確認する。軸力は圧縮正 [N]。

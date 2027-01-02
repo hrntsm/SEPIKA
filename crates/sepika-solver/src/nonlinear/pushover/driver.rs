@@ -29,7 +29,7 @@ use crate::statics::analysis::SeismicDir;
 use sepika_core::dof::DofMap;
 use sepika_core::model::{MemberLoad, Model};
 use sepika_element::behavior::{ElementBehavior, ElementUpdateError};
-use sepika_element::factory::{prepare_nonlinear_elements, StrengthBasis};
+use sepika_element::factory::prepare_nonlinear_elements;
 use sepika_math::solver::{make_solver, LinearSolver, SolverBackend};
 
 /// 増分解析を結果なしで停止した理由。
@@ -255,12 +255,8 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
 
     let mut st = SolverState::new(n_active, reducer.n_indep);
 
-    let elements = prepare_nonlinear_elements(
-        model,
-        sepika_core::model::AnalysisKind::Incremental,
-        sepika_element::factory::StrengthBasis::MaterialStrength,
-    )
-    .map_err(PushoverError::InvalidInput)?;
+    let elements = prepare_nonlinear_elements(model, sepika_core::model::AnalysisKind::Incremental)
+        .map_err(PushoverError::InvalidInput)?;
     let active_cases: Vec<_> = gravity_terms.iter().map(|(id, _)| *id).collect();
     sepika_element::factory::ensure_rc_beam_reference_loads(model, &active_cases)
         .map_err(PushoverError::InvalidInput)?;
@@ -275,7 +271,6 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
     let wall_capacities = crate::nonlinear::wall_reference::resolve_with_gravity_terms(
         model,
         gravity_terms,
-        StrengthBasis::MaterialStrength,
         [&ex, &ey],
     )
     .map_err(PushoverError::Analysis)?;

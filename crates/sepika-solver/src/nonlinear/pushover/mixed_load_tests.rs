@@ -4,6 +4,7 @@ use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{ElementKind, ForceRegime, LocalAxis, MemberLoadKind};
 use sepika_element::behavior::Ctx;
 use sepika_element::factory::build_nonlinear_behavior;
+use sepika_element::factory::StrengthBasis;
 
 fn mixed_model() -> Model {
     let mut model = super::super::tests::prepared_wall_story_model_with(4000., 1000.);
@@ -92,20 +93,12 @@ fn 連成壁の正負繰返しで壁脚応力と終局耐力が各確定荷重�
     let reducer = Reducer::build(&model, &map);
     let [ex, ey] = crate::nonlinear::seismic_cases(&model).unwrap();
     let terms = &model.combinations[0].terms;
-    let capacities = crate::nonlinear::wall_reference::resolve_with_gravity_terms(
-        &model,
-        terms,
-        StrengthBasis::MaterialStrength,
-        [&ex, &ey],
-    )
-    .unwrap();
+    let capacities =
+        crate::nonlinear::wall_reference::resolve_with_gravity_terms(&model, terms, [&ex, &ey])
+            .unwrap();
     let loads = PhysicalPushoverLoads::new(&model, terms, ex).unwrap();
-    let prepared = prepare_nonlinear_elements(
-        &model,
-        sepika_core::model::AnalysisKind::Incremental,
-        StrengthBasis::MaterialStrength,
-    )
-    .unwrap();
+    let prepared =
+        prepare_nonlinear_elements(&model, sepika_core::model::AnalysisKind::Incremental).unwrap();
     for count in [16, 32, 64] {
         let mut elements = prepared.build(&capacities);
         let mut state = SolverState::new(map.n_active(), reducer.n_indep);
@@ -206,12 +199,7 @@ fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() 
     let reducer = Reducer::build(&model, &map);
     let mut reference = model.clone();
     reference.load_cases[0].member.clear();
-    let capacities = crate::nonlinear::wall_reference::resolve(
-        &reference,
-        true,
-        StrengthBasis::MaterialStrength,
-    )
-    .unwrap();
+    let capacities = crate::nonlinear::wall_reference::resolve(&reference, true).unwrap();
     let mut behaviors: Vec<_> = model
         .elements
         .iter()
