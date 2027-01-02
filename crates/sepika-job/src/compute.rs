@@ -131,24 +131,64 @@ pub fn compute_seismic(
     cfg: sepika_solver::statics::analysis::SeismicCfg,
     t: f64,
 ) -> JobResult<sepika_solver::statics::linear::StaticOnce> {
+    let model = prepare_seismic_model(model)?;
+    seismic_response(&model, cfg, t, true)
+}
+
+fn prepare_seismic_model(model: sepika_core::model::Model) -> JobResult<sepika_core::model::Model> {
     model
         .validate_load_case_ids()
         .map_err(JobError::InvalidInput)?;
-    let (model, _) = expand_walls(model)?;
-    match Analysis::prepare(&model) {
-        Ok(analysis) => {
-            let (mut result, case) = analysis
-                .seismic_static_with_period_and_case(cfg, t)
-                .map_err(|e| JobError::Solve(format!("{e:?}")))?;
-            crate::parallel_seismic::add_seismic_responses(
-                &model,
-                &analysis,
-                std::iter::once((&case, &mut result)),
-            );
-            Ok(result)
-        }
-        Err(e) => Err(JobError::Prepare(format!("{e:?}"))),
+    expand_walls(model).map(|(model, _)| model)
+}
+
+fn seismic_response(
+    model: &sepika_core::model::Model,
+    cfg: sepika_solver::statics::analysis::SeismicCfg,
+    period_s: f64,
+    include_story_metrics: bool,
+) -> JobResult<sepika_solver::statics::linear::StaticOnce> {
+    let analysis = Analysis::prepare(model).map_err(|e| JobError::Prepare(format!("{e:?}")))?;
+    let (mut result, case) = analysis
+        .seismic_static_with_period_and_case(cfg, period_s)
+        .map_err(|e| JobError::Solve(format!("{e:?}")))?;
+    if include_story_metrics {
+        crate::parallel_seismic::add_seismic_responses(
+            model,
+            &analysis,
+            std::iter::once((&case, &mut result)),
+        );
     }
+    Ok(result)
+}
+
+/// 前処理済みモデルから指定方向の地震静的解析（Ai 用周期 [s]）だけで二次元線形質点系を生成する。
+/// 既に EX・EY がある場合は関連する静的結果を [`crate::build_lumped_mass`] に渡して再利用する。
+pub fn build_linear_planar_lumped_mass(
+    model: sepika_core::model::Model,
+    model_type: sepika_solver::dynamic::lumped_mass::LumpedMassType,
+    cfg: sepika_solver::statics::analysis::SeismicCfg,
+    period_s: f64,
+) -> JobResult<sepika_solver::dynamic::lumped_mass::LumpedMassModel> {
+    use sepika_solver::dynamic::lumped_mass::{LumpedStiffnessSource, StickDim};
+    use sepika_solver::statics::analysis::SeismicDir;
+    let model = prepare_seismic_model(model)?;
+    let response = seismic_response(&model, cfg, period_s, false)?;
+    let defaults = AnalysisSettings::default();
+    crate::build_lumped_mass(crate::LumpedMassBuildInput {
+        model_type,
+        model: &model,
+        dim: StickDim::Planar,
+        source: LumpedStiffnessSource::StoryQd,
+        dir: cfg.dir,
+        nonlinear: false,
+        secant_ratio: defaults.lumped_secant_ratio,
+        target_drift_angle: defaults.lumped_target_drift_angle,
+        res_x: (cfg.dir == SeismicDir::X).then_some(&response),
+        res_y: (cfg.dir == SeismicDir::Y).then_some(&response),
+        po_x: None,
+        po_y: None,
+    })
 }
 
 fn sync_standard_seismic_cases(

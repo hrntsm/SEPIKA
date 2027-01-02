@@ -6,6 +6,7 @@ mod bending;
 mod eigen;
 mod energy;
 mod identification;
+mod linear;
 mod model;
 pub mod reduction;
 mod response;

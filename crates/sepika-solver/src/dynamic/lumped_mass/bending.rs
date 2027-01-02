@@ -59,8 +59,7 @@ pub fn bending_shear_element(h: f64, ei: f64, ks: f64) -> Result<[[f64; 4]; 4], 
     if [h, ei, ks].iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return Err(invalid("曲げせん断要素の h・EI・Ks が不正です"));
     }
-    let kb = 12.0 * ei / h.powi(3);
-    let kt = 1.0 / (1.0 / kb + 1.0 / ks);
+    let (_, kt) = series_stiffness(h, ei, ks);
     let b = [-1.0, -h / 2.0, 1.0, -h / 2.0];
     let r = [0.0, -1.0, 0.0, 1.0];
     Ok(std::array::from_fn(|i| {
@@ -154,8 +153,9 @@ fn dot(b: &[(usize, f64)], u: &[f64]) -> f64 {
 struct Axis {
     b: Vec<(usize, f64)>,
     r: Vec<(usize, f64)>,
-    ei: f64,
-    h: f64,
+    kb_n_per_mm: f64,
+    elastic_n_per_mm: f64,
+    rotation_n_mm: f64,
     sk: StoryTrilinear,
     spring: HysteresisMaterial,
     shear: f64,
@@ -213,11 +213,13 @@ fn axes(lm: &LumpedMassModel) -> Result<Vec<Axis>, SolveError> {
                 b.push(((i - 1) * ns + r, -s.height / 2.0 * sign));
                 rv.push(((i - 1) * ns + r, -sign));
             }
+            let (kb_n_per_mm, elastic_n_per_mm) = series_stiffness(s.height, ei, sk.k1);
             out.push(Axis {
                 b,
                 r: rv,
-                ei,
-                h: s.height,
+                kb_n_per_mm,
+                elastic_n_per_mm,
+                rotation_n_mm: ei / s.height,
                 sk,
                 spring: story_spring(&sk),
                 shear: 0.0,
@@ -227,6 +229,11 @@ fn axes(lm: &LumpedMassModel) -> Result<Vec<Axis>, SolveError> {
         }
     }
     Ok(out)
+}
+
+fn series_stiffness(h_mm: f64, ei_n_mm2: f64, ks_n_per_mm: f64) -> (f64, f64) {
+    let kb = 12.0 * ei_n_mm2 / h_mm.powi(3);
+    (kb, 1.0 / (1.0 / kb + 1.0 / ks_n_per_mm))
 }
 
 fn restoring(
@@ -240,7 +247,7 @@ fn restoring(
     let mut k = vec![0.0; nd * nd];
     for (index, a) in axes.iter_mut().enumerate() {
         let d = dot(&a.b, u);
-        let kb = 12.0 * a.ei / a.h.powi(3);
+        let kb = a.kb_n_per_mm;
         let (q, kt, s) = if nonlinear {
             let mut s = a.deformation;
             let mut converged = false;
@@ -269,13 +276,13 @@ fn restoring(
             }
             (q, kb * tangent / (kb + tangent), s)
         } else {
-            let kt = 1.0 / (1.0 / kb + 1.0 / a.sk.k1);
+            let kt = a.elastic_n_per_mm;
             (kt * d, kt, kt * d / a.sk.k1)
         };
         a.damping_delta_n_per_mm = crate::dynamic::damping::stiffness_delta(kt);
         a.shear = q;
         a.deformation = s;
-        let moment = a.ei / a.h * dot(&a.r, u);
+        let moment = a.rotation_n_mm * dot(&a.r, u);
         for &(i, v) in &a.b {
             f[i] += q * v;
         }
@@ -283,7 +290,7 @@ fn restoring(
             f[i] += moment * v;
         }
         add_outer(&mut k, nd, &a.b, kt);
-        add_outer(&mut k, nd, &a.r, a.ei / a.h);
+        add_outer(&mut k, nd, &a.r, a.rotation_n_mm);
     }
     if stride(lm) == 5 {
         for (i, s) in lm.spatial.iter().enumerate() {
@@ -439,6 +446,21 @@ pub(super) fn response_with_modes(
     method: NewmarkMethod,
     damping: StiffnessDamping,
 ) -> Result<(LumpedMassModal, StickResponse), SolveError> {
+    if lm.dim == StickDim::Planar {
+        response_banded::<4>(lm, n_modes, accel, dt, method, damping)
+    } else {
+        response_banded::<10>(lm, n_modes, accel, dt, method, damping)
+    }
+}
+
+fn response_banded<const W: usize>(
+    lm: &LumpedMassModel,
+    n_modes: usize,
+    accel: &[f64],
+    dt: f64,
+    method: NewmarkMethod,
+    damping: StiffnessDamping,
+) -> Result<(LumpedMassModal, StickResponse), SolveError> {
     let mass = mass(lm)?;
     let ns = stride(lm);
     let n = lm.stories.len();
@@ -476,90 +498,119 @@ pub(super) fn response_with_modes(
     out.bending_rotations.push(vec![[0.0; 2]; n]);
     let mut shear_drift = StickDirPeaks::zeros(n);
     let mut peak_scale = 0.0_f64;
+    let mut linear = if lm.nonlinear {
+        None
+    } else {
+        Some(super::linear::Linear::<W>::new(
+            nd,
+            |i, j| mass[i * nd + j],
+            |i, j| ki[i * nd + j],
+            dt,
+            method,
+            damping.h,
+            omega1,
+        )?)
+    };
+    let mut p = vec![0.; nd];
     for (step, &ag) in accel.iter().enumerate().skip(1) {
-        let p: Vec<_> = mg.iter().map(|m| -m * ag).collect();
-        let mut trial = u.clone();
-        let mut converged = false;
-        let mut gap: Option<GapCheck> = None;
-        let mut iterations = STICK_NEWTON.iters();
-        let mut detected = false;
-        while iterations.next().is_some() || gap.is_some() {
-            let (f, kt) = match restoring(lm, &mut ax, &trial, lm.nonlinear) {
-                Ok(state) => state,
-                Err(_) if gap.is_some() => break,
-                Err(error) => return Err(error),
-            };
-            let (at, vt) = newmark.update_kinematics(&u, &v, &a, &trial);
-            let ma = mul(&mass, &at);
-            let (k_damp, cc) =
-                damping.resolve(omega1, &ki, &kt, |k| super::modal_stiffness(k, &mode));
-            let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
-            if !damping.basis.is_initial() {
-                for axis in &ax {
-                    if let Some(delta) = axis.damping_delta_n_per_mm {
-                        add_outer(k_damp.to_mut(), nd, &axis.b, delta);
+        for (p, m) in p.iter_mut().zip(&mg) {
+            *p = -m * ag;
+        }
+        if let Some(solver) = &mut linear {
+            solver.advance(
+                [&mut u, &mut v, &mut a],
+                &p,
+                step,
+                &mut peak_scale,
+                &mut work,
+                &mut out,
+            )?;
+            for x in &mut ax {
+                x.shear = x.elastic_n_per_mm * dot(&x.b, &u);
+                x.deformation = x.shear / x.sk.k1;
+            }
+        } else {
+            let mut trial = u.clone();
+            let mut converged = false;
+            let mut gap: Option<GapCheck> = None;
+            let mut iterations = STICK_NEWTON.iters();
+            let mut detected = false;
+            while iterations.next().is_some() || gap.is_some() {
+                let (f, kt) = match restoring(lm, &mut ax, &trial, lm.nonlinear) {
+                    Ok(state) => state,
+                    Err(_) if gap.is_some() => break,
+                    Err(error) => return Err(error),
+                };
+                let (at, vt) = newmark.update_kinematics(&u, &v, &a, &trial);
+                let ma = mul(&mass, &at);
+                let (k_damp, cc) =
+                    damping.resolve(omega1, &ki, &kt, |k| super::modal_stiffness(k, &mode));
+                let mut k_damp = std::borrow::Cow::Borrowed(k_damp.as_slice());
+                if !damping.basis.is_initial() {
+                    for axis in &ax {
+                        if let Some(delta) = axis.damping_delta_n_per_mm {
+                            add_outer(k_damp.to_mut(), nd, &axis.b, delta);
+                        }
                     }
                 }
-            }
-            let cv: Vec<_> = mul(&k_damp, &vt).into_iter().map(|x| cc * x).collect();
-            let r = super::dynamic_residual(&p, &ma, &cv, &f);
-            if let Some(check) = &mut gap {
-                if let Some(found) = check.observe(&mut trial, &r, &cv) {
-                    detected = found;
+                let cv: Vec<_> = mul(&k_damp, &vt).into_iter().map(|x| cc * x).collect();
+                let r = super::dynamic_residual(&p, &ma, &cv, &f);
+                if let Some(check) = &mut gap {
+                    if let Some(found) = check.observe(&mut trial, &r, &cv) {
+                        detected = found;
+                        break;
+                    }
+                    continue;
+                }
+                let (balanced, tolerance) =
+                    super::check_residual(&r, &p, &ma, &cv, &mut peak_scale, step, dt)?;
+                if balanced {
+                    let kinetic_n_mm = 0.5
+                        * mul(&mass, &vt)
+                            .iter()
+                            .zip(&vt)
+                            .map(|(mv, v)| mv * v)
+                            .sum::<f64>();
+                    work.record(
+                        &mut out,
+                        super::energy::Step {
+                            previous: &u,
+                            displacement: &trial,
+                            input: &p,
+                            damping: &cv,
+                            restoring: &f,
+                            kinetic_n_mm,
+                        },
+                        ax.iter().filter(|_| lm.nonlinear).map(|x| &x.spring),
+                    )?;
+                    converged = true;
                     break;
                 }
-                continue;
-            }
-            let (balanced, tolerance) =
-                super::check_residual(&r, &p, &ma, &cv, &mut peak_scale, step, dt)?;
-            if balanced {
-                let kinetic_n_mm = 0.5
-                    * mul(&mass, &vt)
-                        .iter()
-                        .zip(&vt)
-                        .map(|(mv, v)| mv * v)
-                        .sum::<f64>();
-                work.record(
-                    &mut out,
-                    super::energy::Step {
-                        previous: &u,
-                        displacement: &trial,
-                        input: &p,
-                        damping: &cv,
-                        restoring: &f,
-                        kinetic_n_mm,
-                    },
-                    ax.iter().filter(|_| lm.nonlinear).map(|x| &x.spring),
-                )?;
-                converged = true;
-                break;
-            }
-            let ke: Vec<_> = (0..nd * nd)
-                .map(|i| kt[i] + newmark.c1 * mass[i] + newmark.c2 * cc * k_damp[i])
-                .collect();
-            let du = solve(&ke, &r)?;
-            if iterations.is_empty() && !damping.basis.is_initial() {
-                gap = GapCheck::new(&trial, &du, &r, &cv, tolerance);
-            }
-            for i in 0..nd {
-                trial[i] += du[i];
-            }
-        }
-        if !converged {
-            return Err(SolveError::NonConvergence(format!(
-                "曲げせん断時刻歴 step {step}・t={} s の釣合いが未収束です。{}",
-                step as f64 * dt,
-                if detected {
-                    crate::dynamic::timehistory::gap::GAP_MESSAGE
-                } else {
-                    ""
+                let ke: Vec<_> = (0..nd * nd)
+                    .map(|i| kt[i] + newmark.c1 * mass[i] + newmark.c2 * cc * k_damp[i])
+                    .collect();
+                let du = solve(&ke, &r)?;
+                if iterations.is_empty() && !damping.basis.is_initial() {
+                    gap = GapCheck::new(&trial, &du, &r, &cv, tolerance);
                 }
-            )));
-        }
-        (a, v) = newmark.update_kinematics(&u, &v, &a, &trial);
-        u = trial;
-        for x in &mut ax {
-            if lm.nonlinear {
+                for i in 0..nd {
+                    trial[i] += du[i];
+                }
+            }
+            if !converged {
+                return Err(SolveError::NonConvergence(format!(
+                    "曲げせん断時刻歴 step {step}・t={} s の釣合いが未収束です。{}",
+                    step as f64 * dt,
+                    if detected {
+                        crate::dynamic::timehistory::gap::GAP_MESSAGE
+                    } else {
+                        ""
+                    }
+                )));
+            }
+            (a, v) = newmark.update_kinematics(&u, &v, &a, &trial);
+            u = trial;
+            for x in &mut ax {
                 x.spring.commit();
             }
         }
@@ -676,6 +727,78 @@ mod tests {
     }
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9 * b.abs().max(1.0), "{a} != {b}");
+    }
+
+    #[test]
+    fn 線形専用解と弾性域の反復解が多層の両方向で一致する() {
+        use crate::dynamic::damping::StiffnessKind;
+        for spatial in [false, true] {
+            for kind in [
+                LumpedMassType::EquivalentShear,
+                LumpedMassType::EquivalentBendingShear,
+            ] {
+                let mut lm = model(spatial);
+                lm.model_type = kind;
+                lm.stories.push(StoryStick {
+                    story: StoryId(1),
+                    mass: 1.5,
+                    ..lm.stories[0]
+                });
+                lm.bending.push(lm.bending[0]);
+                if spatial {
+                    lm.spatial.push(StorySpatial {
+                        mass_xy: [0.1, -0.2],
+                        rigidity_xy: [-0.1, 0.3],
+                        ..lm.spatial[0]
+                    });
+                }
+                for dir in [SeismicDir::X, SeismicDir::Y] {
+                    lm.dir = dir;
+                    for method in [NewmarkMethod::Average, NewmarkMethod::Linear] {
+                        let run = |lm: &LumpedMassModel| {
+                            super::super::lumped_mass_response_with_modes(
+                                lm,
+                                2,
+                                &[1., -4., 2., -5., 3., 0.],
+                                0.1,
+                                method,
+                                StiffnessDamping {
+                                    h: 0.03,
+                                    basis: StiffnessKind::TangentConstantH,
+                                },
+                            )
+                            .unwrap()
+                            .1
+                        };
+                        lm.nonlinear = false;
+                        let direct = run(&lm);
+                        lm.nonlinear = true;
+                        let iterative = run(&lm);
+                        assert_eq!(direct.time, iterative.time);
+                        assert_eq!(direct.energy.len(), 6);
+                        assert_eq!(iterative.energy.len(), 6);
+                        for (a, b) in direct.energy.iter().zip(&iterative.energy) {
+                            near(a.kinetic_n_mm, b.kinetic_n_mm);
+                            near(a.damping_n_mm, b.damping_n_mm);
+                            near(a.restoring_n_mm, b.restoring_n_mm);
+                        }
+                        for (a, b) in direct
+                            .directional
+                            .iter()
+                            .flatten()
+                            .zip(iterative.directional.iter().flatten())
+                        {
+                            for (x, y) in a.samples.iter().zip(&b.samples) {
+                                near(x.drift_mm, y.drift_mm);
+                                near(x.absolute_accel_mm_s2, y.absolute_accel_mm_s2);
+                                near(x.inertia_shear_n, y.inertia_shear_n);
+                                near(x.restoring_shear_n, y.restoring_shear_n);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
