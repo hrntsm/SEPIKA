@@ -291,8 +291,7 @@ fn prepared_rc_frame(comparison_stiffness: bool) -> Model {
     .unwrap();
     let mut m = sepika_core::wall_expand::with_wall_elements(&m).into_owned();
     // 剛床の加力位置と階外力を比較元の表示値に固定する。
-    m.nodes[12].coord[..2].copy_from_slice(&[8008.9, 7439.1]);
-    m.nodes[25].coord[..2].copy_from_slice(&[7588., 7128.2]);
+    set_comparison_load_points(&mut m, &RC_LOAD_POINTS_MM);
     for (axis, name) in [EX_CASE_NAME, EY_CASE_NAME].into_iter().enumerate() {
         let c = m.load_cases.iter_mut().find(|c| c.name == name).unwrap();
         for l in &mut c.nodal {
@@ -1541,6 +1540,7 @@ fn rc架構の床と雑壁を残して断面性能と層間変形角と地震時
         }
     }
 
+    set_comparison_load_points(&mut m, &RC_LOAD_POINTS_MM);
     check_seismic_with_walls(&m);
     check_eccentricity_with_walls(&m);
 }
@@ -1798,8 +1798,7 @@ fn rc例題の上下二層の腰壁と垂れ壁を柱から切って照合する
         }
         // 骨組XMLの代表節点と水平力。再読込時の屋上階の重心差を除く。
         let mut model = sepika_core::wall_expand::with_wall_elements(&m).into_owned();
-        model.nodes[12].coord[..2].copy_from_slice(&[8008.9, 7439.1]);
-        model.nodes[25].coord[..2].copy_from_slice(&[7595.9, 7139.7]);
+        set_comparison_load_points(&mut model, &[RC_LOAD_POINTS_MM[0], (25, [7595.9, 7139.7])]);
         let solver = Analysis::prepare(&model).unwrap();
         for (axis, name) in [EX_CASE_NAME, EY_CASE_NAME].into_iter().enumerate() {
             let mut c = model
@@ -1999,6 +1998,7 @@ fn rc例題の剛心と偏心率と剛性率() {
     configure_indicators(&mut m);
     assert_eq!(m.stress_cfg.irregularity.walls.len(), 12);
     let report = prepare_model_for_analysis(&mut m, &AnalysisSettings::default(), None).unwrap();
+    set_comparison_load_points(&mut m, &RC_LOAD_POINTS_MM);
     for count in [5, 4] {
         assert!(report.notices.iter().any(|n| n.contains(&format!(
             "方立て壁{count}区間を認識。偏心率・剛性率に別途加算"

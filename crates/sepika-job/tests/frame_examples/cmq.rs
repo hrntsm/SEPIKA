@@ -102,6 +102,12 @@ fn model_for(s: bool) -> Model {
                 push_node(&mut m, [0., 4900. * y as f64, z], false);
                 m.nodes[id.index()].story = Some(StoryId(i as u32));
                 m.stories[i].node_ids.push(id);
+                let Constraint::RigidDiaphragm { story, slaves, .. } = &mut m.constraints[i - 1]
+                else {
+                    unreachable!()
+                };
+                assert_eq!(*story, m.stories[i].id);
+                slaves.push(id);
                 member(
                     &mut m,
                     n as u32,
@@ -762,6 +768,7 @@ fn 階別の地震用重量と設計地震力() {
             .iter()
             .all(|s| s.seismic_weight.is_none() && s.weight_override.is_none()));
         let r = prepare_model_for_analysis(&mut m, &settings, None).unwrap();
+        assert_eq!(r.frame_preparation.weight_failure(), None);
         let t = sepika_solver::statics::analysis::approximate_period_s(&m);
         let p = build_preparation_result(&m, &settings, &r.panels, Ok(t), (0, 0)).unwrap();
         let seismic = p.seismic.expect("標準地震力を自動算定できる");
