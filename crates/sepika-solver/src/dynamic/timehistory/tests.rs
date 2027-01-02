@@ -1297,7 +1297,7 @@ fn test_nonlinear_record_every_thinning() {
 }
 
 #[test]
-fn rc_reference_actual_entries_use_material_strength_for_pushover_and_nominal_for_th() {
+fn rc梁の不正な主筋強度係数は増分と時刻歴の両方で拒否する() {
     use sepika_core::model::{HysteresisModel, RcBeamReference};
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, SectionShape};
     let mut model = sdof_model();
@@ -1363,7 +1363,7 @@ fn rc_reference_actual_entries_use_material_strength_for_pushover_and_nominal_fo
             "{reason}"
         );
         let dt = 0.01;
-        let response = nonlinear_time_history_analysis(
+        let th_reason = nonlinear_time_history_analysis(
             &model,
             &dofmap,
             &reducer,
@@ -1383,9 +1383,12 @@ fn rc_reference_actual_entries_use_material_strength_for_pushover_and_nominal_fo
             &[0.0],
             NonlinearThCfg::new(20, 1e-6),
         )
-        .unwrap();
-        assert!(!response.time.is_empty());
-        assert_eq!(response.non_converged_steps, 0);
+        .unwrap_err()
+        .to_string();
+        assert!(
+            th_reason.contains("材種 SD345") && th_reason.contains("1.0～1.1"),
+            "{th_reason}"
+        );
     }
 }
 

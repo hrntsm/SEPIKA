@@ -247,14 +247,27 @@ fn with_panel_offset(
 /// 部材耐力算定に用いる材料強度の基準。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum StrengthBasis {
-    /// 公称値。時刻歴応答解析など。
+    /// 公称値。時刻歴のRC梁主筋には材料強度を用いる。
     #[default]
     Nominal,
-    /// 保有水平耐力計算用の材料強度。
+    /// 材種と用途に応じた材料強度。
     MaterialStrength,
 }
 
 impl StrengthBasis {
+    pub(crate) fn for_member_bending(
+        self,
+        data: &ElementData,
+        model: &Model,
+        kind: AnalysisKind,
+    ) -> Self {
+        if kind == AnalysisKind::TimeHistory && springs::uses_rc_alpha_reference(data, model) {
+            Self::MaterialStrength
+        } else {
+            self
+        }
+    }
+
     /// 鋼材の採用降伏応力度 [N/mm²]。保有水平耐力計算では断面の実板厚を使う。
     pub(crate) fn steel_yield_mpa(
         self,
@@ -433,8 +446,9 @@ fn build_nonlinear_element(
                 FrameAnalysisMethod::ConcentratedSpring => {
                     let elem = crate::frame::beam::BeamElement::new(data, model);
                     let rule = resolve_member_hysteresis(data, model, kind);
+                    let bending_basis = basis.for_member_bending(data, model, kind);
                     let [(spring_i, i), (spring_j, j)] =
-                        build_flexural_springs(data, model, rule, basis);
+                        build_flexural_springs(data, model, rule, bending_basis);
                     let mut beam = crate::frame::concentrated::ConcentratedSpringBeam::new(
                         elem, spring_i, spring_j,
                     );

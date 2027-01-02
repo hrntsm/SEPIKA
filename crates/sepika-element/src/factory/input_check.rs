@@ -264,7 +264,7 @@ pub fn nonlinear_input_issues(model: &Model) -> Vec<String> {
     nonlinear_input_issues_for_kind(model, sepika_core::model::AnalysisKind::Incremental)
 }
 
-/// 公称値で当該解析種別の履歴則と共通材料・幾何を診断する。未実行側の履歴則は拒否根拠にしない。
+/// 公称値（時刻歴の矩形RC梁主筋は材料強度）で、実行する解析の履歴則・材料・幾何を診断する。
 pub fn nonlinear_input_issues_for_kind(
     model: &Model,
     kind: sepika_core::model::AnalysisKind,
@@ -348,6 +348,7 @@ fn nonlinear_element_input_issue(
         return member_strength_issue(elem, model, Elastic, basis);
     }
     let concentrated = method == Some(ConcentratedSpring);
+    let bending_basis = basis.for_member_bending(elem, model, kind);
     if let Some(issue) = rc_reference_target_diagnostic(elem, model, concentrated) {
         return Some(issue);
     }
@@ -361,7 +362,7 @@ fn nonlinear_element_input_issue(
         ElementKind::Wall => crate::wall::wall_element::WallElement::nonlinear_wall_capacity_issue(
             elem, model, basis, kind,
         ),
-        ElementKind::Beam => nonlinear_rebar_input_issue(elem, model, basis, concentrated)
+        ElementKind::Beam => nonlinear_rebar_input_issue(elem, model, bending_basis, concentrated)
             .or_else(|| member_strength_issue(elem, model, method.expect("線材の方式判定"), basis))
             .or_else(|| {
                 if concentrated {
@@ -376,7 +377,7 @@ fn nonlinear_element_input_issue(
                         elem,
                         model,
                         super::springs::resolve_member_hysteresis(elem, model, kind),
-                        basis,
+                        bending_basis,
                     )
                 } else {
                     None
@@ -466,7 +467,7 @@ pub(super) fn frame_decision(
                             nonlinear_rebar_input_issue(
                                 &member,
                                 model,
-                                basis,
+                                basis.for_member_bending(&member, model, kind),
                                 method == FrameAnalysisMethod::ConcentratedSpring,
                             )
                         }
@@ -592,6 +593,7 @@ pub fn rc_beam_reference_input_issue(
     basis: super::StrengthBasis,
 ) -> Option<String> {
     model.resolved_rc_beam_reference(data.id)?;
+    let basis = basis.for_member_bending(data, model, kind);
     let method = frame_analysis_method(data, model, Some(kind));
     if method == Some(FrameAnalysisMethod::Elastic) {
         return None;
@@ -627,7 +629,7 @@ pub fn ensure_nonlinear_input(model: &Model) -> Result<(), String> {
     ensure_nonlinear_input_for_kind(model, sepika_core::model::AnalysisKind::Incremental)
 }
 
-/// 公称値で解析種別を指定して理由付き入力診断を行う。材料強度基準には `ensure_nonlinear_input_with_basis` を使う。
+/// 公称値（時刻歴の矩形RC梁主筋は材料強度）で解析種別を指定して理由付き入力診断を行う。
 pub fn ensure_nonlinear_input_for_kind(
     model: &Model,
     kind: sepika_core::model::AnalysisKind,
@@ -725,7 +727,7 @@ pub(crate) fn member_rebar_material_strength_issue(
         _ => "Fy には正の有限値 [N/mm²] が必要です",
     };
     Some(format!(
-        "部材 ID {} の主筋の材料 ID {}「{}」の保有水平耐力計算用の入力を確認してください。{reason}",
+        "部材 ID {} の主筋の材料 ID {}「{}」の材料強度の入力を確認してください。{reason}",
         data.id.0, material.id.0, material.name
     ))
 }

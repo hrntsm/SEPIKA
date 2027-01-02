@@ -164,8 +164,32 @@ fn unloaded_stiffness_mass_and_loaded_response_match_linear() {
 }
 
 #[test]
+fn 時刻歴の主筋ファイバーはrc梁だけ材料強度を使う() {
+    for (column, expected_mpa) in [(false, 379.5), (true, 345.)] {
+        let model = fixture(true, column, ForceRegime::Fiber);
+        let fibers = crate::factory::hinge_view::analysis_plastic_fibers(
+            &model.elements[0],
+            &model,
+            StrengthBasis::Nominal,
+            AnalysisKind::TimeHistory,
+            0,
+        )
+        .unwrap()
+        .unwrap();
+        let bars: Vec<_> = fibers.iter().filter(|f| f.sigma_t > 0.).collect();
+        assert!(!bars.is_empty());
+        assert!(bars.iter().all(|f| (f.sigma_t - expected_mpa).abs() < 1e-8));
+    }
+}
+
+#[test]
 fn both_factories_follow_the_same_reversal_and_restart() {
-    check_all(|model| {
+    check_all(|mut model| {
+        if model.sections[0].frame_use == Some(FrameSectionUse::Girder)
+            && model.materials[0].category == MaterialCategory::Concrete
+        {
+            model.materials[1].strength_factor = Some(1.);
+        }
         let data = &model.elements[0];
         let ctx = Ctx { model: &model };
         let linear = crate::frame::beam::BeamElement::new(data, &model);

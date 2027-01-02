@@ -1459,6 +1459,49 @@ fn unspecified_rc_basis_preserves_the_existing_fiber_path() {
 }
 
 #[test]
+fn rc梁の時刻歴と増分で主筋の材料強度を一度だけ反映する() {
+    use crate::behavior::{Ctx, LocalVec};
+    use crate::factory::{build_hinge_view, build_nonlinear_behavior, StrengthBasis};
+    use sepika_core::model::AnalysisKind;
+
+    let mut model = explicit_rc_reference_fixture();
+    for (factor, my_nmm) in [
+        (None, 351_058_752.),
+        (Some(1.), 319_144_320.),
+        (Some(1.05), 335_101_536.),
+    ] {
+        model.materials[1].strength_factor = factor;
+        let data = &model.elements[0];
+        let axis = crate::frame::beam::BeamElement::new(data, &model).axis;
+        for (kind, basis) in [
+            (AnalysisKind::Incremental, StrengthBasis::MaterialStrength),
+            (AnalysisKind::TimeHistory, StrengthBasis::Nominal),
+        ] {
+            let view = build_hinge_view(data, &model, basis, kind, 0., 8, 24).unwrap();
+            assert!((view.total_backbone.unwrap()[2][1] - my_nmm).abs() < 1e-5);
+            let mut beam = build_nonlinear_behavior(data, &model, basis, kind, None);
+            let ctx = Ctx { model: &model };
+            let mut local = [0.; 12];
+            local[5] = 0.012;
+            local[11] = 0.012;
+            beam.update_state(
+                &LocalVec {
+                    data: axis.rotate_to_global(&local).into_iter().collect(),
+                },
+                true,
+                &ctx,
+            )
+            .unwrap();
+            let force = beam.internal_force(&ctx);
+            let end_forces = axis.rotate_to_local(&std::array::from_fn(|i| force.data[i]));
+            for moment_nmm in [end_forces[5], end_forces[11]] {
+                assert!((moment_nmm - my_nmm).abs() < 0.1, "{moment_nmm}");
+            }
+        }
+    }
+}
+
+#[test]
 fn rc_reference_backbone_diagnostics_follow_the_actual_strength_basis() {
     use crate::factory::StrengthBasis;
     use sepika_core::model::AnalysisKind;
@@ -1494,13 +1537,6 @@ fn rc_reference_backbone_diagnostics_follow_the_actual_strength_basis() {
             view(&model, StrengthBasis::Nominal).total_backbone.as_ref(),
             Some(&nominal)
         );
-        let _nominal = crate::factory::build_nonlinear_behavior(
-            &model.elements[0],
-            &model,
-            StrengthBasis::Nominal,
-            AnalysisKind::TimeHistory,
-            None,
-        );
         let reason = ensure_nonlinear_input_with_basis(
             &model,
             AnalysisKind::Incremental,
@@ -1508,6 +1544,10 @@ fn rc_reference_backbone_diagnostics_follow_the_actual_strength_basis() {
         )
         .unwrap_err();
         let unavailable = view(&model, StrengthBasis::MaterialStrength);
+        assert_eq!(
+            ensure_nonlinear_input_for_kind(&model, AnalysisKind::TimeHistory).unwrap_err(),
+            reason
+        );
         assert!(unavailable.backbone.is_none());
         assert!(unavailable.total_backbone.is_none());
         assert!(reason.contains(&unavailable.unavailability_reason.unwrap()));
@@ -1686,6 +1726,18 @@ fn directional_half_span_keeps_the_actual_end_sections_and_local_signs() {
             .unwrap();
             assert!(!view.assumed_center_section);
             assert!((view.negative_backbone.unwrap()[2][1] - expected).abs() < 1e-5);
+            let th = crate::factory::build_hinge_view_at_end(
+                &model.elements[0],
+                &model,
+                StrengthBasis::Nominal,
+                AnalysisKind::TimeHistory,
+                0.,
+                [8, 24],
+                idx,
+            )
+            .unwrap();
+            let my_nmm = if idx == 0 { 234_039_168. } else { 351_058_752. };
+            assert!((th.negative_backbone.unwrap()[2][1] - my_nmm).abs() < 1e-5);
         }
     }
 }
