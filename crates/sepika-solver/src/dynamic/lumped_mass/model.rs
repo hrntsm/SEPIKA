@@ -135,6 +135,11 @@ impl StoryTrilinear {
             })
     }
 
+    // 手入力の履歴骨格と、従来の減衰剛性の下限を下回るばねは既存の反復経路に残す。
+    pub(super) fn is_linear_spring(&self) -> bool {
+        self.k1 >= 1e-9 && *self == Self::elastic(self.k1)
+    }
+
     /// 線形ばね相当（折点を十分遠くに置いた弾性トリリニア）。
     pub fn elastic(k1: f64) -> Self {
         let k = k1.max(0.0);
