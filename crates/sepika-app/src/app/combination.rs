@@ -90,7 +90,17 @@ impl StoredCombination {
         self.response
             .get_or_init(|| {
                 let response = self.compose(bundle)?;
-                let display_error = validate_combined_forces(&response)
+                let active = self.terms.iter().filter_map(|(key, k)| {
+                    if *k == 0.0 {
+                        return None;
+                    }
+                    bundle
+                        .statics
+                        .iter()
+                        .find(|(id, _)| id == key)
+                        .map(|(_, case)| case)
+                });
+                let display_error = validate_combined_forces(&response, active)
                     .err()
                     .map(|err| err.to_string());
                 Ok(Arc::new(Combined {

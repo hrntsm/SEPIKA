@@ -6355,6 +6355,7 @@ name = "sepika-load"
 version = "0.0.1"
 dependencies = [
  "approx",
+ "libm",
  "sepika-core",
  "serde",
 ]
@@ -6411,6 +6412,8 @@ dependencies = [
  "approx",
  "bincode",
  "faer",
+ "num-rational",
+ "num-traits",
  "rayon",
  "sepika-core",
  "sepika-element",

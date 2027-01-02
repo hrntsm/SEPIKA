@@ -109,60 +109,50 @@ pub(super) fn superpose(
     let mut result = base.map_or_else(Vec::new, |(res, _)| {
         res.steel_panel_column_face_forces.clone()
     });
-    for cut in &mut result {
-        if let Ok(value) = &mut cut.axial_n {
-            *value = 0.0;
-        }
-        for side in cut.forces.iter_mut().flatten() {
-            *side = [0.0; 6];
-        }
-    }
-    for (response, factor) in nonzero() {
+    for (response, _) in nonzero() {
         if result.len() != response.steel_panel_column_face_forces.len() {
             return Err(SolveError::InvalidInput(
                 "合成する結果間で仕口フランジ面の断面数が一致しません".into(),
             ));
         }
-        for (cut, source) in result
-            .iter_mut()
-            .zip(&response.steel_panel_column_face_forces)
-        {
+        for (cut, source) in result.iter().zip(&response.steel_panel_column_face_forces) {
             if cut.element != source.element || cut.position_mm != source.position_mm {
                 return Err(SolveError::InvalidInput(
                     "合成する結果間で仕口フランジ面の柱または評価位置が一致しません".into(),
                 ));
             }
-            if let Ok(value) = cut.axial_n {
-                cut.axial_n = source
-                    .axial_n
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|current| {
-                        let next = value + factor * current;
-                        if next.is_finite() {
-                            Ok(next)
-                        } else {
-                            Err(format!(
-                                "柱 ID {} の合成フランジ面軸力が非有限です",
-                                cut.element.0
-                            ))
-                        }
-                    });
-            }
-            for (side, source) in cut.forces.iter_mut().zip(&source.forces) {
-                if let Ok(values) = side {
-                    *side = source.as_ref().map_err(Clone::clone).and_then(|current| {
-                        let next = std::array::from_fn(|i| values[i] + factor * current[i]);
-                        if next.iter().all(|value| value.is_finite()) {
-                            Ok(next)
-                        } else {
-                            Err(format!(
-                                "柱 ID {} の合成仕口フランジ面断面力が非有限です",
-                                cut.element.0
-                            ))
-                        }
-                    });
-                }
+        }
+    }
+    for (i, cut) in result.iter_mut().enumerate() {
+        let rows = nonzero().map(|(res, k)| (&res.steel_panel_column_face_forces[i], *k));
+        if cut.axial_n.is_ok() {
+            cut.axial_n = super::weighted::checked(
+                rows.clone().map(|(src, k)| {
+                    src.axial_n
+                        .as_ref()
+                        .map(|&v| ([v], k))
+                        .map_err(Clone::clone)
+                }),
+                || format!("柱 ID {} の合成フランジ面軸力が非有限です", cut.element.0),
+            )
+            .map(|[n]| n);
+        }
+        for (side, forces) in cut.forces.iter_mut().enumerate() {
+            if forces.is_ok() {
+                *forces = super::weighted::checked(
+                    rows.clone().map(|(src, k)| {
+                        src.forces[side]
+                            .as_ref()
+                            .map(|&v| (v, k))
+                            .map_err(Clone::clone)
+                    }),
+                    || {
+                        format!(
+                            "柱 ID {} の合成仕口フランジ面断面力が非有限です",
+                            cut.element.0
+                        )
+                    },
+                );
             }
         }
     }

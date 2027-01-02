@@ -280,6 +280,32 @@ pub(crate) fn assemble_validated_mass(
 
     if let Some(record) = &model.seismic_weight_generation {
         let mut seen = std::collections::HashSet::new();
+        for &(master, coupling_t_mm) in &record.master_coupling_t_mm {
+            if !model.generated_masters.contains(&master)
+                || model.node(master).is_none()
+                || !seen.insert(master)
+                || !coupling_t_mm.iter().all(|v| v.is_finite())
+            {
+                return Err(SolveError::InvalidInput(format!(
+                    "代表節点 N{} の質量連成項または所属が不正です",
+                    master.0
+                )));
+            }
+            let active = |dof: Dof| dofmap.active(master.index() * DOF_PER_NODE + dof as usize);
+            if let Some(rz) = active(Dof::Rz) {
+                for (dof, val) in [Dof::Ux, Dof::Uy].into_iter().zip(coupling_t_mm) {
+                    if let Some(i) = active(dof) {
+                        for (row, col) in [(i, rz), (rz, i)] {
+                            all_triplets.push(Triplet {
+                                row: row as usize,
+                                col: col as usize,
+                                val,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         for entry in &record.released_nodes {
             let mass_t = entry.lumped_mass_t;
             if !mass_t.is_finite()

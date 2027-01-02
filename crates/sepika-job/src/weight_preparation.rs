@@ -120,10 +120,13 @@ pub fn weight_output_key(model: &Model) -> Vec<u8> {
         nodes,
         &model.constraints,
         &model.generated_masters,
-        model
-            .seismic_weight_generation
-            .as_ref()
-            .map(|r| &r.released_nodes),
+        model.seismic_weight_generation.as_ref().map(|r| {
+            (
+                &r.released_nodes,
+                &r.master_coupling_t_mm,
+                &r.former_masters,
+            )
+        }),
         model.mass_method,
         &model.damper_mass_generation,
         model.wall_weight_generation,
@@ -160,29 +163,6 @@ pub fn apply_generated_weights(
     generated: StoryGenResult,
     mass_method: sepika_core::model::MassMethod,
 ) {
-    let automatic_diaphragms: Vec<Constraint> = generated
-        .constraints
-        .iter()
-        .filter(|constraint| {
-            let Constraint::RigidDiaphragm {
-                master,
-                ci_override,
-                ..
-            } = constraint
-            else {
-                return false;
-            };
-            ci_override.is_none()
-                && model
-                    .constraints
-                    .iter()
-                    .filter(|old| {
-                        matches!(old, Constraint::RigidDiaphragm { master: id, .. } if id == master)
-                    })
-                    .all(|old| model.is_automatic_seismic_diaphragm(old))
-        })
-        .cloned()
-        .collect();
     let automatic_master_restraints = generated
         .rep_nodes
         .iter()
@@ -231,8 +211,10 @@ pub fn apply_generated_weights(
         output_key: Vec::new(),
         calculated_weights: generated.calculated_weights,
         released_nodes: generated.released_nodes,
+        master_coupling_t_mm: generated.master_coupling_t_mm,
+        former_masters: generated.former_masters,
         automatic_node_stories,
-        automatic_diaphragms,
+        automatic_diaphragms: generated.automatic_diaphragms,
         automatic_master_restraints,
     });
     let input_key = weight_input_key(model, mass_method);

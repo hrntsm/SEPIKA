@@ -379,7 +379,7 @@ pub fn panel_column_moment_axes(model: &Model, column: &ElementData) -> Option<[
     }
     let reject_ex = |vector| vec3::sub(vector, vec3::scale(ex, vec3::dot(vector, ex)));
     let mut ey = reject_ex(reference);
-    let ey_length = vec3::norm(ey);
+    let ey_length = vec3::direct_norm(ey);
     if !ey_length.is_finite() {
         return None;
     }
@@ -475,8 +475,16 @@ pub fn panel_face_distances_at(
     let beams: Vec<_> = adjacency
         .elements_at(model, node)
         .filter(|beam| member_orientation(model, beam) == Some(MemberOrientation::Beam))
-        .filter_map(|beam| member_unit_axis(model, beam).map(|axis| (beam, axis)))
-        .collect();
+        .map(|beam| {
+            let axis = member_unit_axis(model, beam).ok_or_else(|| {
+                PanelJointError::InvalidInput(format!(
+                    "接合部 ID {} の梁 ID {} の材軸を解決できません",
+                    node.0, beam.id.0
+                ))
+            })?;
+            Ok((beam, axis))
+        })
+        .collect::<Result<_, PanelJointError>>()?;
     let parallel = |a, b| geom::vec3::dot(a, b).abs() > 1.0 - PANEL_DIRECTION_TOL;
     let mut faces = Vec::new();
     for &(_, axis) in &beams {
@@ -1092,7 +1100,7 @@ fn model_beam_flanges(
     }
     let reject_ex = |v| geom::vec3::sub(v, geom::vec3::scale(ex, geom::vec3::dot(v, ex)));
     let mut ey = reject_ex(beam.local_axis.ref_vector);
-    let mut length = geom::vec3::norm(ey);
+    let mut length = geom::vec3::direct_norm(ey);
     if length <= 1e-12 {
         ey = reject_ex(if ex[0].abs() < 0.9 {
             [1.0, 0.0, 0.0]
@@ -1975,6 +1983,22 @@ mod tests {
     }
 
     #[test]
+    fn 端別偏心が大きいときも線材と仕口パネルが同じ単位材軸を使う() {
+        let mut model = Model {
+            nodes: vec![node(0, [0.0; 3]), node(1, [6000.0, 0.0, 0.0])],
+            ..Default::default()
+        };
+        let mut section = Section::zero(SectionId(0), "G1".into());
+        section.frame_use = Some(FrameSectionUse::Girder);
+        model.sections.push(section);
+        let mut beam = member(0, 0, 1, 0);
+        beam.end_offsets_mm[1][0] = 1e155;
+        assert_eq!(geom::element_axis(&model, &beam), [1.0, 0.0, 0.0]);
+        assert_eq!(member_unit_axis(&model, &beam), Some([1.0, 0.0, 0.0]));
+        assert!(geom::is_vertical_axis([0.0; 3], [0.0, 0.0, 1e155]));
+    }
+
+    #[test]
     fn 線材の単位軸は節点順に従い梁柱の判定は断面用途に従う() {
         let mut model = Model {
             nodes: vec![node(0, [0.0; 3]), node(1, [3000.0, 0.0, 0.0])],
@@ -2822,13 +2846,16 @@ mod tests {
         model.elements.push(member(2, 0, 3, 0));
         model.elements.push(member(3, 0, 4, 0));
         let adjacency = crate::adjacency::NodeAdjacency::build(&model);
-        assert_eq!(
-            panel_face_distances_at(&model, &adjacency, NodeId(0)).unwrap(),
-            vec![([1.0, 0.0, 0.0], 200.0), ([0.0, 1.0, 0.0], 100.0)]
-        );
-        model.nodes[4].coord[1] = f64::MAX;
+        for y_mm in [6000.0, f64::MAX] {
+            model.nodes[4].coord[1] = y_mm;
+            assert_eq!(
+                panel_face_distances_at(&model, &adjacency, NodeId(0)).unwrap(),
+                vec![([1.0, 0.0, 0.0], 200.0), ([0.0, 1.0, 0.0], 100.0)]
+            );
+        }
+        model.nodes[4].coord[0] = f64::MAX;
         assert!(panel_face_distances_at(&model, &adjacency, NodeId(0)).is_err());
-        model.nodes[4].coord[1] = 6000.0;
+        model.nodes[4].coord = [0.0, 6000.0, 3000.0];
         model.sections.clear();
         assert!(panel_face_distances_at(&model, &adjacency, NodeId(0)).is_err());
         assert_eq!(panel_beam_half_extent(&model, NodeId(0)), 0.0);

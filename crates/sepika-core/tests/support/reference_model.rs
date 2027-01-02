@@ -28,6 +28,8 @@ pub fn record(m: &mut Model) -> &mut SeismicWeightGeneration {
             input_key: vec![],
             output_key: vec![],
             released_nodes: Vec::new(),
+            master_coupling_t_mm: Vec::new(),
+            former_masters: Vec::new(),
             calculated_weights: vec![],
             automatic_node_stories: Vec::new(),
             automatic_diaphragms: vec![],
@@ -94,6 +96,15 @@ pub const NODE_REFERENCES: &[(&str, SetReference)] = &[
         record(m)
             .automatic_node_stories
             .push((NodeId(id), StoryId(0)))
+    }),
+    ("record.master_coupling", |m, id| {
+        record(m).master_coupling_t_mm.push((NodeId(id), [1., 2.]))
+    }),
+    ("record.new_master", |m, id| {
+        record(m).former_masters.push((NodeId(id), NodeId(0)))
+    }),
+    ("record.former_master", |m, id| {
+        record(m).former_masters.push((NodeId(0), NodeId(id)))
     }),
     ("record.master_restraint", |m, id| {
         record(m)

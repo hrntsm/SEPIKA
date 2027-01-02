@@ -2042,6 +2042,70 @@ fn identical_duplicate_middle_rows_keep_the_independent_tension_edge_at_the_uniq
 }
 
 #[test]
+fn 全断面の補剛区間で弱軸性能に依存しない同一点の超過を残す() {
+    let mut model = input::column(360_000.0, 0.0);
+    model.load_cases[0].nodal[0].values[2] = -1_000_000.0;
+    model.sections[0].iz *= 4.0;
+    model.steel_design_attrs[0].column_lateral_buckling_end_supports =
+        model.column_end_supports(&model.elements[0]);
+    let forces = MemberForces {
+        at: [0.0, 0.5, 1.0]
+            .map(|xi| {
+                (
+                    xi,
+                    [-1_000_000.0, 360_000.0, 0.0, 0.0, 0.0, 1080e6 * (xi - 1.0)],
+                )
+            })
+            .to_vec(),
+    };
+    let result = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
+    let failure = checked(&result, 1.0)
+        .next()
+        .unwrap_or_else(|| panic!("{result:?}"));
+    let [shear] = failure.components.as_slice() else {
+        panic!("{result:?}")
+    };
+    assert!(shear.kind == CheckKind::Shear && shear.detail.contains("式(5.24)"));
+    close(shear.ratio, 1.027_749_752_279_755);
+    assert!(result.iter().any(|(x, row)| *x == 1.0
+        && matches!(row, CheckOutcome::Skipped { reason }
+        if reason.contains("弱軸断面二次モーメント"))));
+}
+
+#[test]
+fn 全断面の補剛区間で形状由来の弱軸性能が不一致なら横座屈を確定しない() {
+    let mut model = input::column(0.0, 0.0);
+    model.sections[0].iz *= 100.0;
+    model.steel_design_attrs[0].column_lateral_buckling_end_supports =
+        model.column_end_supports(&model.elements[0]);
+    for (moment_nmm, exceeds_tension) in [(245_724_090.45, false), (269e6, true)] {
+        let mut forces = support_column::moments(moment_nmm);
+        for (_, cut) in &mut forces.at {
+            cut[0] = 24_576.0;
+        }
+        let result = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
+        assert!(
+            result
+                .iter()
+                .any(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
+            if reason.contains("横座屈") && reason.contains("弱軸断面二次モーメントの記録値"))),
+            "{result:?}"
+        );
+        let mut computed = checked(&result, 0.5);
+        if exceeds_tension {
+            let failure = computed.next().unwrap_or_else(|| panic!("{result:?}"));
+            assert!(
+                !failure.ok()
+                    && failure.components[0]
+                        .detail
+                        .contains("式(6.4) 曲げ圧縮側=未算定")
+            );
+        }
+        assert!(computed.next().is_none(), "{result:?}");
+    }
+}
+
+#[test]
 fn a_missing_weak_inertia_does_not_block_formulas_that_do_not_use_it() {
     let mut model = input::column(0.0, 0.0);
     model.sections[0].iz = f64::NAN;

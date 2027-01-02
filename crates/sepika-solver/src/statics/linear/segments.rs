@@ -843,9 +843,10 @@ impl SegmentSolver {
             .iter()
             .map(|(id, k)| (&self.cases[id], *k))
             .collect::<Vec<_>>();
-        let response = superpose_static(&sources)?;
+        let invalid = |reason| SolveError::InvalidInput(format!("荷重組合せ「{name}」: {reason}"));
+        let response = superpose_static(&sources).map_err(|error| invalid(error.to_string()))?;
         if response.support_reactions.is_none() {
-            return Err(SolveError::InvalidInput("支点反力を合成できません".into()));
+            return Err(invalid("支点反力を合成できません".into()));
         }
         let mut by_element = HashMap::<_, Vec<_>>::new();
         for load in &loads.member {

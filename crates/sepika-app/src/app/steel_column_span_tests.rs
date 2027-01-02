@@ -7,9 +7,107 @@ use sepika_design_jp::{CheckKind, CheckOutcome};
 
 #[path = "../../../sepika-design-jp/tests/fixtures/steel_column_span_model.rs"]
 mod input;
+#[path = "../../../sepika-design-jp/tests/fixtures/steel_column_with_slab_model.rs"]
+mod slab;
 #[path = "../../../sepika-design-jp/tests/fixtures/steel_column_lateral_buckling_model.rs"]
 #[allow(dead_code)]
 pub(crate) mod support_column;
+
+#[test]
+fn スラブ取付き変更後も保存した実材端支持の確認時点を保持する() {
+    use sepika_design_jp::steel::column_lateral_buckling_length;
+    let mut model = support_column::column(500., false);
+    slab::connect_girder(&mut model);
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    for changed in [false, true] {
+        if changed {
+            app.core.model.girder_slabs.clear();
+        }
+        let bytes = app.ovika_bytes().unwrap();
+        app = App::default();
+        app.open_ovika_bytes("実材端支持.ovika".into(), &bytes);
+        assert_eq!(app.core.scoped.last_error, None);
+        let model = &app.core.model;
+        let length = column_lateral_buckling_length(
+            model,
+            &model.elements[0],
+            model.steel_design_attrs.first(),
+        );
+        if changed {
+            assert!(length.unwrap_err().contains("再確認してください"));
+        } else {
+            assert_eq!(length, Ok(3500.));
+        }
+    }
+}
+
+#[test]
+fn 壁版の照合記録がない旧確認を未入力の既定長さに置き換えない() {
+    use sepika_design_jp::steel::column_lateral_buckling_length;
+    let model = column_with_old_confirmation();
+    assert!(column_lateral_buckling_length(
+        &model,
+        &model.elements[0],
+        model.steel_design_attrs.first()
+    )
+    .unwrap_err()
+    .contains("再確認してください"));
+}
+
+fn column_with_old_confirmation() -> sepika_core::model::Model {
+    let mut model = support_column::column(0., true);
+    let recorded = &mut model.steel_design_attrs[0].column_lateral_buckling_end_supports;
+    let mut old = serde_json::to_value(&recorded).unwrap();
+    old.as_object_mut().unwrap().remove("wall_plates").unwrap();
+    *recorded = serde_json::from_value(old).unwrap();
+    model
+}
+
+#[test]
+fn 旧確認を含む増分解析の生成入力は再実行を求める() {
+    let mut app = App::default();
+    assert!(app.load_model(column_with_old_confirmation()));
+    let key = ResultInputKey::Pushover(SeismicDir::X);
+    let current = app.result_input(&key);
+    let confirmation = &app.core.model.steel_design_attrs[0].column_lateral_buckling_end_supports;
+    let record = rmp_serde::to_vec_named(confirmation).unwrap();
+    let start = current
+        .windows(record.len())
+        .position(|w| w == record)
+        .unwrap();
+    let end = start + record.len();
+    // 生成入力はバイト一致が必要。キー順を保ち、MessagePack の fixmap から末尾の1項目だけを外す。
+    let mut field = rmp_serde::to_vec_named("wall_plates").unwrap();
+    field.extend(rmp_serde::to_vec_named(&()).unwrap());
+    assert!(record.ends_with(&field));
+    assert!((0x81..=0x8f).contains(&record[0]));
+    let mut old = current.clone();
+    old[start] -= 1;
+    old.drain(end - field.len()..end);
+    assert_eq!(
+        &rmp_serde::from_slice::<Option<sepika_core::model::ColumnEndSupports>>(
+            &old[start..end - field.len()]
+        )
+        .unwrap(),
+        confirmation
+    );
+    let mut bundle = ResultsBundle::default();
+    bundle.record_input(key.clone(), old);
+    app.core.scoped.results = Some(bundle);
+    let reason = app.require_result_input(key.clone()).unwrap_err();
+    assert!(
+        reason.contains("増分解析 Xの生成入力") && reason.contains("再実行"),
+        "{reason}"
+    );
+    app.core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .record_input(key.clone(), current);
+    app.require_result_input(key).unwrap();
+}
 
 fn named_h_column_without_plate_geometry(axial_n: f64, buckling_length_mm: f64) -> App {
     let mut model = combined_column::cantilever(axial_n, 10_000_000.0, 0.0);

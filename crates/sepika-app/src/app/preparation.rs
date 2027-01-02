@@ -647,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn first_analysis_preparation_reports_weight_failure_even_without_generation_record() {
+    fn 旧剛床の所属重複では再試行でも解析を停止して入力を保つ() {
         use sepika_core::ids::{NodeId, StoryId};
         use sepika_core::model::Constraint;
 
@@ -665,6 +665,32 @@ mod tests {
             model.nodes.push(master);
         }
         assert!(app.load_model(model));
+        for _ in 0..2 {
+            app.ensure_preparation();
+            let error = app.core.scoped.last_error.as_deref().unwrap();
+            assert!(
+                error.contains("剛床 1 と 2 で節点 N3 の所属が重複"),
+                "{error}"
+            );
+            assert!(app.prepared_frame_analysis().is_err());
+            assert!(app.core.scoped.preparation.is_none());
+            assert_eq!(app.core.model.constraints.len(), 2);
+            assert!(app.core.model.generated_masters.is_empty());
+            assert!(app.core.model.seismic_weight_generation.is_none());
+        }
+    }
+
+    #[test]
+    fn first_analysis_preparation_reports_weight_failure_even_without_generation_record() {
+        let mut app = App::default();
+        let mut model = crate::sample::portal_frame();
+        model.load_cases[0].member[0].kind = sepika_core::model::MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 6000.0,
+            w1: 100.0,
+            w2: -100.0,
+        };
+        assert!(app.load_model(model));
         assert!(app.core.model.seismic_weight_generation.is_none());
         let mut public_input = app.core.model.clone();
         let report =
@@ -677,7 +703,7 @@ mod tests {
             .err()
             .expect("重量生成の失敗は方式判定を許可しない")
             .to_string();
-        assert!(reason.contains("一意に帰属できません"), "{reason}");
+        assert!(reason.contains("節点 3 の質量相当重量が -"), "{reason}");
         for _ in 0..2 {
             app.ensure_preparation();
             assert_eq!(app.prepared_frame_analysis().err(), Some(reason.as_str()));
@@ -707,7 +733,7 @@ mod tests {
         reopened.generate_stories_action();
         let entries = &reopened.core.log.entries[previous..];
         let error = reopened.core.scoped.last_error.as_deref().unwrap();
-        assert!(error.contains("一意に帰属できません"), "{error}");
+        assert!(error.contains("節点 3 の質量相当重量が -"), "{error}");
         assert_eq!(
             entries
                 .iter()
@@ -718,7 +744,7 @@ mod tests {
         for name in [EX_CASE_NAME, EY_CASE_NAME] {
             assert!(entries.iter().any(|entry| entry.level == LogLevel::Notice
                 && entry.message.contains(name)
-                && entry.message.contains("一意に帰属できません")));
+                && entry.message.contains("節点 3 の質量相当重量が -")));
         }
     }
 

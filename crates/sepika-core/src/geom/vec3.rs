@@ -55,23 +55,37 @@ pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// ノルム（長さ）。
-pub fn norm(a: [f64; 3]) -> f64 {
+/// 作用方向・断面参照方向の検証に用いる、二乗和の有限性も要求するノルム。
+pub(crate) fn direct_norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
-/// 2 点間の距離。
+/// ノルム。二乗和が表現範囲を外れても、表現可能な長さを返す。
+pub fn norm(a: [f64; 3]) -> f64 {
+    let squared = dot(a, a);
+    // 通常範囲では丸めを変えず、二乗和が範囲外のときだけ 2 のべきで換算する。
+    let factor = if squared.is_infinite() {
+        f64::MIN_POSITIVE
+    } else if squared < f64::MIN_POSITIVE {
+        1.0 / f64::MIN_POSITIVE
+    } else {
+        return squared.sqrt();
+    };
+    direct_norm(scale(a, factor)) / factor
+}
+
+/// 2 点間の距離 [mm]。
 pub fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     norm(sub(a, b))
 }
 
-/// 単位ベクトル。長さが [`ZERO_TOL`] 以下（縮退）なら `None`。
+/// 単位ベクトル。長さが非有限または [`ZERO_TOL`] 以下（縮退）なら `None`。
 pub fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let l = norm(a);
-    (l > ZERO_TOL).then(|| [a[0] / l, a[1] / l, a[2] / l])
+    (l.is_finite() && l > ZERO_TOL).then(|| [a[0] / l, a[1] / l, a[2] / l])
 }
 
-/// `a` から `b` へ向かう単位ベクトル。2 点が一致（縮退）なら `None`。
+/// `a` から `b` へ向かう単位ベクトル。距離が非有限または [`ZERO_TOL`] 以下なら `None`。
 pub fn unit_from(a: [f64; 3], b: [f64; 3]) -> Option<[f64; 3]> {
     unit(sub(b, a))
 }
@@ -115,7 +129,8 @@ pub fn local_frame_axes_and_fallback_reference(
     }
     let d_scaled = d.map(|value| value / d_max);
     let d_length = norm(d);
-    let ex = if d_length.is_finite() && d_length > 0.0 {
+    // 長さ自体が非正規数の場合、その丸めで単位ベクトルにならないことがある。
+    let ex = if d_length.is_normal() {
         d.map(|value| value / d_length)
     } else {
         let scaled_length = norm(d_scaled);
@@ -125,7 +140,7 @@ pub fn local_frame_axes_and_fallback_reference(
     let reference_max = reference
         .iter()
         .fold(0.0_f64, |max, value| max.max(value.abs()));
-    let reference_scale = if norm(reject_ex(reference)).is_finite() {
+    let reference_scale = if direct_norm(reject_ex(reference)).is_finite() {
         1.0
     } else {
         reference_max
@@ -166,10 +181,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn distance_preserves_extreme_three_dimensional_lengths() {
+        for s in [1e155, 1e-170, f64::from_bits(1)] {
+            let length_mm = dist([0.0; 3], [2.0 * s, -3.0 * s, 6.0 * s]);
+            assert!((length_mm / (7.0 * s) - 1.0).abs() < 1e-15);
+        }
+        assert_eq!(dist([0.0; 3], [f64::MAX, 0.0, 0.0]), f64::MAX);
+    }
+
+    #[test]
+    fn local_frame_axes_keep_unit_directions_at_tiny_lengths() {
+        assert_eq!(
+            local_frame_axes([0.0; 3], [3e-162, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            Ok([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        );
+        let s = f64::from_bits(1);
+        let [x, y, z] = local_frame_axes([0.0; 3], [s, s, 0.0], [0.0, 0.0, 1.0]).unwrap();
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        for (actual, expected) in [(x, [c, c, 0.0]), (y, [0.0, 0.0, 1.0]), (z, [c, -c, 0.0])] {
+            for (v, target) in actual.into_iter().zip(expected) {
+                assert!((v - target).abs() < 1e-15);
+            }
+        }
+    }
+
+    #[test]
     fn unit_and_direction_reject_degenerate_vectors() {
         for (vector, expected) in [
             ([0.0; 3], None),
             ([ZERO_TOL, 0.0, 0.0], None),
+            ([f64::MAX; 3], None),
+            ([0.0, 0.0, 1e155], Some([0.0, 0.0, 1.0])),
             ([0.0, 3.0, 4.0], Some([0.0, 0.6, 0.8])),
         ] {
             assert_eq!(unit(vector), expected);

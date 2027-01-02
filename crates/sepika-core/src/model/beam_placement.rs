@@ -746,8 +746,12 @@ impl Model {
         }
         let ends = actual_beam_axis_ends(ends, eccentricity)
             .map_err(|reason| format!("部材 ID {} {reason}", data.id.0))?;
-        if !dist(ends[0], ends[1]).is_finite() || dist(ends[0], ends[1]) <= 0.0 {
-            return Err(fail("i/j端", "実材軸長", "有限な正値ではありません"));
+        let length_mm = dist(ends[0], ends[1]);
+        if !length_mm.is_finite() {
+            return Err(fail("i/j端", "実材軸長", "非有限です"));
+        }
+        if length_mm == 0.0 {
+            return Err(fail("i/j端", "実材軸長", "零長です"));
         }
         Ok(Some(ends))
     }
@@ -1337,6 +1341,60 @@ mod tests {
 
     fn near(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-7, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn primary_axis_uses_the_positive_length_after_offsets_at_all_scales() {
+        use crate::model::assignment_fixture::{beam_element, model_with_nodes};
+        let mut brace = beam_element(7, 0, 1);
+        brace.kind = ElementKind::Brace;
+        brace.section = Some(SectionId(0));
+        brace.local_axis.ref_vector = [0.0, 1.0, 0.0];
+        let mut model = model_with_nodes(&[[0.0; 3]; 2]);
+        let mut section = SectionShape::SteelPipe {
+            outer_dia: 100.0,
+            thick: 5.0,
+        }
+        .to_section(SectionId(0), "V1".into());
+        section.frame_use = Some(FrameSectionUse::Brace);
+        model.sections.push(section);
+        for (span_mm, offset_mm, expected_mm) in [
+            (6000.0, 300.0, 6300.0),
+            (1e155, 1e154, 1.1e155),
+            (2e-162, 1e-162, 3e-162),
+            (1e-180, 1e-180, 2e-180),
+        ] {
+            model.nodes[1].coord[0] = span_mm;
+            brace.end_offsets_mm[1][0] = 0.0;
+            assert_eq!(model.member_length(&brace), span_mm);
+            brace.end_offsets_mm[1][0] = offset_mm;
+            let [i, j] = model.primary_frame_axis_ends(&brace).unwrap().unwrap();
+            assert_eq!(i, [0.0; 3]);
+            assert!((j[0] / expected_mm - 1.0).abs() < 1e-15);
+            assert!((model.member_length(&brace) / expected_mm - 1.0).abs() < 1e-15);
+        }
+    }
+
+    #[test]
+    fn primary_axis_identifies_nonfinite_coordinates_length_and_coincident_ends() {
+        use crate::model::assignment_fixture::{beam_element, model_with_nodes};
+        let mut beam = beam_element(7, 0, 1);
+        beam.section = Some(SectionId(0));
+        for (j_mm, offset_mm, reason) in [
+            ([f64::NAN, 0.0, 0.0], 1.0, "j端の接続節点座標: 非有限"),
+            ([f64::MAX, 0.0, 0.0], f64::MAX, "j端の実材軸端が非有限"),
+            ([f64::MAX, f64::MAX, 0.0], 1.0, "実材軸長: 非有限"),
+            ([20.0, 0.0, 0.0], -20.0, "実材軸長: 零長"),
+        ] {
+            let mut model = model_with_nodes(&[[0.0; 3], j_mm]);
+            model.sections.push(section(600.0));
+            beam.end_offsets_mm[1][0] = offset_mm;
+            let error = model.primary_frame_axis_ends(&beam).unwrap_err();
+            assert!(
+                error.contains("部材 ID 7") && error.contains(reason),
+                "{error}"
+            );
+        }
     }
 
     #[test]

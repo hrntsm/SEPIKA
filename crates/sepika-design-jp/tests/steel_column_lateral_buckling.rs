@@ -9,6 +9,9 @@ mod combined_column;
 #[path = "fixtures/steel_column_lateral_buckling_model.rs"]
 mod input;
 
+#[path = "fixtures/steel_column_with_slab_model.rs"]
+mod slab;
+
 fn checks(model: &Model, mz_nmm: f64) -> Result<Vec<CheckOutcome>, String> {
     let mut model = model.clone();
     model.load_cases = combined_column::cantilever(0.0, 0.0, 0.0).load_cases;
@@ -27,6 +30,7 @@ fn checks(model: &Model, mz_nmm: f64) -> Result<Vec<CheckOutcome>, String> {
         report
             .member_checks
             .into_iter()
+            .filter(|(id, _, _)| *id == model.elements[0].id)
             .map(|(_, _, outcome)| outcome)
             .collect()
     })
@@ -378,12 +382,9 @@ fn changing_the_stiffness_of_a_directly_connected_girder_requires_reconfirmation
     }
 }
 
-#[test]
-fn a_directly_connected_input_plate_requires_reconfirmation_after_an_edit() {
+fn column_with_input_wall() -> Model {
     use sepika_core::ids::{ElemId, NodeId, SectionId};
     use sepika_core::model::{ElementKind, Section};
-    use sepika_design_jp::steel::column_lateral_buckling_length;
-
     let mut model = input::column(500.0, false);
     for (id, coord) in [
         (2, [3000.0, 0.0, 3000.0]),
@@ -407,7 +408,13 @@ fn a_directly_connected_input_plate_requires_reconfirmation_after_an_edit() {
     model.sections.push(plate_section);
     model.steel_design_attrs[0].column_lateral_buckling_end_supports =
         Some(model.column_end_supports(&model.elements[0]).unwrap());
+    model
+}
 
+#[test]
+fn a_directly_connected_input_plate_requires_reconfirmation_after_an_edit() {
+    use sepika_design_jp::steel::column_lateral_buckling_length;
+    let mut model = column_with_input_wall();
     let length = |model: &Model| {
         column_lateral_buckling_length(model, &model.elements[0], model.steel_design_attrs.first())
     };
@@ -422,6 +429,125 @@ fn a_directly_connected_input_plate_requires_reconfirmation_after_an_edit() {
     assert!(length(&model)
         .unwrap_err()
         .contains("確認時から変わりました"));
+}
+
+fn assert_column_support(model: &Model, confirmed: bool) {
+    let outcomes = checks(model, 215e6).unwrap();
+    assert_eq!(outcomes.len(), 3);
+    for outcome in outcomes {
+        if confirmed {
+            assert!(
+                matches!(&outcome, CheckOutcome::Checked(result)
+                if !result.ok() && result.detail.contains("横座屈長さ lb=3500 mm")),
+                "{outcome:?}"
+            );
+        } else {
+            assert!(
+                matches!(&outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("再確認してください")),
+                "{outcome:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn 接続大梁のスラブ取付きの変更後は実材端支持を再確認する() {
+    use sepika_core::model::{PerimeterMode, SlabAttachment};
+    let mut model = input::column(500., false);
+    slab::connect_girder(&mut model);
+    assert_column_support(&model, true);
+    model.girder_slabs[0].perimeter = PerimeterMode::Off;
+    assert_column_support(&model, true);
+    for (sides, factor) in [
+        (None, None),
+        (Some(SlabAttachment::BothSides), Some(1.7)),
+        (Some(SlabAttachment::OneSide), Some(1.6)),
+        (Some(SlabAttachment::OneSide), None),
+    ] {
+        let mut edited = model.clone();
+        edited.girder_slabs[0].sides = sides;
+        edited.girder_slabs[0].bending_factor = factor;
+        assert_column_support(&edited, false);
+        edited.steel_design_attrs[0].column_lateral_buckling_end_supports =
+            edited.column_end_supports(&edited.elements[0]);
+        assert_column_support(&edited, true);
+    }
+    let original = model.girder_slabs.pop().unwrap();
+    assert_column_support(&model, false);
+    model.girder_slabs.push(original);
+    assert_column_support(&model, true);
+}
+
+#[test]
+fn 柱端を共有しない大梁と壁の変更は支持確認を維持する() {
+    use sepika_core::ids::NodeId;
+    use sepika_core::model::WallAttr;
+    let mut girder = input::column(500., false);
+    slab::connect_girder(&mut girder);
+    let mut wall = column_with_input_wall();
+    for model in [&mut girder, &mut wall] {
+        let mut node = model.nodes[1].clone();
+        node.id = NodeId(model.nodes.len() as u32);
+        node.coord[0] += 10000.;
+        model.elements[1].nodes[0] = node.id;
+        model.nodes.push(node);
+        model.steel_design_attrs[0].column_lateral_buckling_end_supports =
+            model.column_end_supports(&model.elements[0]);
+    }
+    girder.girder_slabs.clear();
+    assert_column_support(&girder, true);
+    wall.wall_attrs.push(WallAttr {
+        elem: wall.elements[1].id,
+        opening_area: 0.,
+        opening_weight: 0.,
+        finish_intensity: 0.,
+        slit: Default::default(),
+        openings: vec![],
+    });
+    wall.wall_attrs[0].slit.column_face[0] = true;
+    assert_column_support(&wall, true);
+}
+
+#[test]
+fn 直接接続する入力壁の個別開口と耐震スリットの変更で実材端支持を再確認する() {
+    use sepika_core::model::{WallAttr, WallOpening};
+    let mut model = column_with_input_wall();
+    model.wall_attrs.push(WallAttr {
+        elem: model.elements[1].id,
+        opening_area: 0.,
+        opening_weight: 0.,
+        finish_intensity: 0.,
+        slit: Default::default(),
+        openings: vec![WallOpening {
+            width: 600.,
+            height: 700.,
+            offset: Some([300., 200.]),
+            reinforcement: None,
+        }],
+    });
+    assert_column_support(&model, false);
+    model.steel_design_attrs[0].column_lateral_buckling_end_supports =
+        model.column_end_supports(&model.elements[0]);
+    model.wall_attrs[0].opening_weight = 500.;
+    model.wall_attrs[0].opening_area = 150_000.;
+    assert_column_support(&model, true);
+    for edit in [
+        (|a: &mut WallAttr| a.openings[0].width += 100.) as fn(&mut WallAttr),
+        |a| a.openings[0].offset = Some([400., 200.]),
+        |a| a.openings.clear(),
+        |a| a.slit.column_face[0] = true,
+        |a| a.slit.beam_face[1] = true,
+    ] {
+        let mut edited = model.clone();
+        edit(&mut edited.wall_attrs[0]);
+        assert_column_support(&edited, false);
+    }
+    model.wall_attrs[0].openings.clear();
+    model.steel_design_attrs[0].column_lateral_buckling_end_supports =
+        model.column_end_supports(&model.elements[0]);
+    model.wall_attrs[0].opening_area = 200_000.;
+    assert_column_support(&model, false);
 }
 
 #[test]

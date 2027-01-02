@@ -4828,7 +4828,7 @@ fn sl_assignment_and_diaphragms_preserve_explicit_input_and_exclude_off_plane_no
     intermediate.story = Some(StoryId(0));
     model.nodes.push(intermediate);
     let manual = Constraint::rigid_diaphragm(StoryId(1), NodeId(2), vec![NodeId(3)]);
-    model.constraints.push(manual.clone());
+    model.constraints.push(manual);
     let generated = generate_stories_with_opts(&model, &[], false, MassMethod::LumpedOnly).unwrap();
     assert_eq!(generated.stories.len(), 2);
     assert_eq!(generated.stories[0].fl_mm(), Some(3500.0));
@@ -4838,7 +4838,18 @@ fn sl_assignment_and_diaphragms_preserve_explicit_input_and_exclude_off_plane_no
     );
     assert_eq!(generated.stories[1].node_ids, [NodeId(2), NodeId(3)]);
     assert_eq!(generated.node_story[4], Some(StoryId(0)));
-    assert!(generated.constraints.contains(&manual));
+    let rep = generated
+        .rep_nodes
+        .iter()
+        .find(|node| node.story == Some(StoryId(1)))
+        .unwrap();
+    assert!(rep.id.index() >= model.nodes.len());
+    assert_eq!(rep.coord[2], 6400.);
+    assert!(generated.constraints.contains(&Constraint::rigid_diaphragm(
+        StoryId(1),
+        rep.id,
+        vec![NodeId(2), NodeId(3)]
+    )));
     assert!(generated.constraints.iter().all(|c| match c {
         Constraint::RigidDiaphragm { slaves, .. } => !slaves.contains(&NodeId(4)),
         _ => true,

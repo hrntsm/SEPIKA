@@ -464,17 +464,16 @@ pub(crate) fn distribute_seismic_forces(
     let diaphragms: Vec<DiaphragmRef<'_>> = model.diaphragms_of(story.id).collect();
     if let Some(plan) = model.story_plan(story.id).and_then(|p| p.groups.as_deref()) {
         if plan.len() != diaphragms.len()
-            || plan
-                .iter()
-                .zip(&diaphragms)
-                .any(|(g, d)| g.nodes != d.slaves || d.ci_override.is_some())
+            || plan.iter().zip(&diaphragms).any(|(g, d)| {
+                g.unique_nodes().ne(d.slaves.iter().copied()) || d.ci_override.is_some()
+            })
         {
             return Err(format!(
                 "{} の剛床の設定が変わりました。準備計算を再実行してください。",
                 story.name
             ));
         }
-        let partial = matches!(plan, [group] if group.nodes.len() < story.node_ids.iter().filter(|id|
+        let partial = matches!(diaphragms.as_slice(), [group] if group.slaves.len() < story.node_ids.iter().filter(|id|
             model.node(**id).is_some_and(|n| model.on_diaphragm_level(story.id,n.coord[2]))).count());
         if partial
             || (plan.is_empty()
@@ -760,8 +759,12 @@ pub fn seismic_distribution_and_layers(
         let story = &model.stories[l.top.index()];
         let diaphragms: Vec<_> = model.diaphragms_of(story.id).collect();
         if diaphragms.len() > 1 {
-            Story::check_diaphragm_weights(&l.name, weight, diaphragms.iter().map(|d| d.weight))
-                .map_err(SolveError::InvalidInput)?;
+            Story::check_diaphragm_weights(
+                &story.name,
+                weight,
+                diaphragms.iter().map(|d| d.weight),
+            )
+            .map_err(SolveError::InvalidInput)?;
         }
         let mut override_weight = 0.0;
         for d in diaphragms {
@@ -770,14 +773,14 @@ pub fn seismic_distribution_and_layers(
             {
                 return Err(SolveError::InvalidInput(format!(
                     "{} の剛床重量・指定Ciは有限の非負値が必要です。",
-                    l.name
+                    story.name
                 )));
             }
             if d.ci_override.is_some() {
                 override_weight += d.weight.ok_or_else(|| {
                     SolveError::InvalidInput(format!(
                         "{} の指定Ciを持つ剛床の重量が未設定です。",
-                        l.name
+                        story.name
                     ))
                 })?;
             }
@@ -785,7 +788,7 @@ pub fn seismic_distribution_and_layers(
         if !override_weight.is_finite() || override_weight > weight {
             return Err(SolveError::InvalidInput(format!(
                 "{} の副剛床重量が階の地震用重量を超えています。",
-                l.name
+                story.name
             )));
         }
     }

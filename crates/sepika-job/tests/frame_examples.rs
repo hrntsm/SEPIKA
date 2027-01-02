@@ -4,6 +4,21 @@ use sepika_job::{
     preparation_result::build_preparation_result, prepare_model_for_analysis, AnalysisSettings,
 };
 
+const RC_LOAD_POINTS_MM: [(usize, [f64; 2]); 2] = [(12, [8008.9, 7439.1]), (25, [7588., 7128.2])];
+const STEEL_LOAD_POINTS_MM: [(usize, [f64; 2]); 3] = [
+    (8, [7060.3, 2551.7]),
+    (17, [7181.5, 2535.7]),
+    (26, [7212.5, 2509.1]),
+];
+
+fn set_comparison_load_points(m: &mut Model, points_mm: &[(usize, [f64; 2])]) {
+    // 静的応答の照合では、準備計算で求めた重心と例題の加力位置の差によるねじりを除く。
+    for &(index, point_mm) in points_mm {
+        assert!(m.generated_masters.contains(&m.nodes[index].id));
+        m.nodes[index].coord[..2].copy_from_slice(&point_mm);
+    }
+}
+
 fn grid(xs: &[f64], ys: &[f64], levels: &[f64]) -> Model {
     let mut m = Model {
         wall_weight_generation: Some(WallWeightGenerationMode::GravityCasesOnly),
@@ -13,11 +28,12 @@ fn grid(xs: &[f64], ys: &[f64], levels: &[f64]) -> Model {
     for (floor, &z) in levels.iter().enumerate() {
         let start = m.nodes.len();
         if floor != 0 {
-            let [cx, cy] = if ys.len() == 3 {
-                [[8008.9, 7439.1], [7588., 7128.2]][floor - 1]
+            let (index, [cx, cy]) = if ys.len() == 3 {
+                RC_LOAD_POINTS_MM[floor - 1]
             } else {
-                [[7060.3, 2551.7], [7181.5, 2535.7], [7212.5, 2509.1]][floor - 1]
+                STEEL_LOAD_POINTS_MM[floor - 1]
             };
+            assert_eq!(start, index);
             push_node(&mut m, [cx, cy, z], false);
             m.nodes[start].restraint = Dof6Mask(28);
         }
@@ -33,6 +49,8 @@ fn grid(xs: &[f64], ys: &[f64], levels: &[f64]) -> Model {
                 node.story = Some(id);
                 ids.push(node.id);
             }
+            // 例題の節点番号を保ったまま、専用代表を準備計算で再生成する。
+            m.generated_masters.push(ids[0]);
             m.constraints
                 .push(Constraint::rigid_diaphragm(id, ids[0], ids[1..].to_vec()));
             m.stories.push(Story {
@@ -43,7 +61,7 @@ fn grid(xs: &[f64], ys: &[f64], levels: &[f64]) -> Model {
                 structure: Default::default(),
                 elevation: Some(z),
                 sl_offset_mm: Some(0.),
-                node_ids: ids,
+                node_ids: ids[1..].to_vec(),
                 seismic_weight: Some(if ys.len() == 3 {
                     [2849000., 2676000.][floor - 1]
                 } else {
@@ -643,6 +661,7 @@ fn s例題の三層架構の剛域と地震時の柱梁応力と層間変形角�
 
 fn check_steel_elastic_frame(mut m: Model) {
     use sepika_solver::statics::linear::linear_static_once;
+    set_comparison_load_points(&mut m, &STEEL_LOAD_POINTS_MM);
     // 水平静荷重のフレーム出力値。剛床内の梁の軸伸縮・弱軸曲げは拘束され、ねじりは対象外。
     for s in &mut m.sections {
         let (area_mm2, shear_mm2, inertia_mm4) = match s.shape.as_ref().unwrap() {

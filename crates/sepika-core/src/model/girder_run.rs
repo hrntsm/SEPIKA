@@ -1,5 +1,5 @@
 use super::*;
-use crate::geom::vec3::{dist, dot, norm, sub};
+use crate::geom::vec3::{cross, dist, dot, norm, scale, sub};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// i端からj端の順に並べた大梁。軸圧縮座屈長さ \[mm\] は強軸・弱軸の順、None は全長。
@@ -111,17 +111,18 @@ impl Model {
                     .primary_frame_axis_end_positions(e)?
                     .ok_or("大梁の実材軸が不明です")?;
                 let axis = sub(b, a);
-                if norm(axis) <= 1e-6 || e.local_axis.ref_vector != first.local_axis.ref_vector {
+                let length_mm = norm(axis);
+                if length_mm <= 1e-6 || e.local_axis.ref_vector != first.local_axis.ref_vector {
                     return Err("一本材の長さと局所軸の向きを確認してください".into());
                 }
                 if let Some(d) = direction {
-                    if dot(axis, d) <= 0.
-                        || norm(crate::geom::vec3::cross(axis, d)) > 1e-6 * norm(d)
-                    {
+                    if !(dot(axis, d) > 0. && norm(cross(axis, d)) <= 1e-6 * norm(d)) {
                         return Err("一直線で同じ向きの大梁を選択してください".into());
                     }
                 } else {
-                    direction = Some(axis)
+                    // 単位化の丸めで平行な極大軸の外積に残差が出るため、2 のべきで長さを 1 未満にする。
+                    let base_mm = f64::from_bits(length_mm.to_bits() & 0x7ff0_0000_0000_0000);
+                    direction = Some(scale(axis, 0.25 / base_mm));
                 }
                 if let Some(end) = previous {
                     let node = e.nodes[0];
@@ -157,5 +158,44 @@ impl Model {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::assignment_fixture::{beam_element, model_with_nodes};
+
+    #[test]
+    fn 一本材は極大長でも横ずれの許容差と同方向を要求する() {
+        let mut model = model_with_nodes(&[[0.0; 3]; 3]);
+        for n in &mut model.nodes {
+            n.story = Some(StoryId(0));
+        }
+        let mut section = Section::zero(SectionId(0), "G1".into());
+        section.frame_use = Some(FrameSectionUse::Girder);
+        model.sections.push(section);
+        for id in 0..2 {
+            let mut beam = beam_element(id, id, id + 1);
+            beam.section = Some(SectionId(0));
+            model.elements.push(beam);
+        }
+        model.girder_runs.push(GirderRun {
+            members: vec![ElemId(0), ElemId(1)],
+            buckling_mm: [None; 2],
+        });
+        for [x, y] in [[6000.0, 0.0], [1e155, 0.0], [1e155, 8e154]] {
+            model.nodes[1].coord = [x, y, 0.0];
+            for (z_mm, valid) in [(0.0, true), (1e-6, true), (1.01e-6, false), (1.0, false)] {
+                model.nodes[2].coord = [2.0 * x, 2.0 * y, z_mm];
+                let result = model.validate_girder_runs();
+                assert_eq!(result.is_ok(), valid, "{x} {y} {z_mm} {result:?}");
+            }
+            model.nodes[2].coord = [0.0; 3];
+            assert!(model
+                .validate_girder_runs()
+                .unwrap_err()
+                .contains("同じ向き"));
+        }
     }
 }

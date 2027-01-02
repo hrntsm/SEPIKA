@@ -177,8 +177,7 @@ impl Model {
         ) else {
             return 0.0;
         };
-        let (a, b) = (i.coord, j.coord);
-        ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()
+        crate::geom::vec3::dist(i.coord, j.coord)
     }
 
     /// 部材の所属階（材端節点のうち**最も高い節点**の所属階）。

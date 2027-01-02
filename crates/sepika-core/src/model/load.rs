@@ -154,7 +154,7 @@ impl MemberLoad {
         if !self.dir.iter().all(|component| component.is_finite()) {
             return Err("部材荷重の作用方向に非有限成分があります".into());
         }
-        let norm = crate::geom::vec3::norm(self.dir);
+        let norm = crate::geom::vec3::direct_norm(self.dir);
         if !norm.is_finite() {
             return Err("部材荷重の作用方向のノルムが非有限です".into());
         }

@@ -1586,6 +1586,283 @@ fn issue_1943_invalid_young_modulus_cannot_remove_an_independent_axial_failure()
     }
 }
 
+#[test]
+fn 全断面の軸圧縮は形状と一致する両軸の性能または供給値を使う() {
+    let model = issue_model();
+    let section = symmetric_h(200.0, 9.0, 7.0, false);
+    let compression = |sec: &Section, axial_n| {
+        let forces = section_forces(0.5, [axial_n, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        check(&model, sec, &forces, LoadTerm::Short, MemberKind::Column)
+    };
+    for (axial_n, expected) in [
+        (-500_000.0, 0.483_916_411_122_677),
+        (-1_050_000.0, 1.016_224_463_357_621),
+    ] {
+        let CheckOutcome::Checked(result) = compression(&section, axial_n) else {
+            panic!("全断面の軸圧縮が未算定");
+        };
+        let axial = &result.components[0];
+        assert!((axial.ratio - expected).abs() < 1e-12, "{result:?}");
+        assert!(axial.detail.contains("λ=77.684") && axial.detail.contains("fc=164.6854"));
+        assert_eq!(result.ok(), expected <= 1.0);
+    }
+    for (factor, axial_n) in [
+        (0.25, -500_000.0),
+        (0.0625, -500_000.0),
+        (4.0, -1_050_000.0),
+    ] {
+        let mut changed = section.clone();
+        changed.iz *= factor;
+        let outcome = compression(&changed, axial_n);
+        assert!(
+            matches!(&outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("有効細長比") && reason.contains("弱軸断面二次モーメントの記録値")),
+            "{outcome:?}"
+        );
+    }
+    let mut supplied = section;
+    supplied.iz *= 4.0;
+    supplied.property_basis.iz = PropertyBasis::Supplied;
+    let result = compression(&supplied, -1_050_000.0);
+    assert!(
+        matches!(&result, CheckOutcome::Checked(r)
+        if (r.components[0].ratio - 0.778_163_463_207_265).abs() < 1e-12),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn 全断面の軸圧縮が未算定でも確認できた軸と材料とウェブせん断の超過は残す() {
+    let model = issue_model();
+    let mut section = symmetric_h(200.0, 9.0, 7.0, false);
+    section.iz *= 4.0;
+    let mut ctx = column_context(&model, LoadTerm::Short);
+    ctx.lk_y = Some(40_000.0);
+    let forces = section_forces(0.5, [-1_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let rows: Vec<_> = SteelDesign
+        .check_outcomes(&forces, &section, &model.materials[0], &ctx)
+        .collect();
+    assert!(
+        matches!(rows.as_slice(), [CheckOutcome::Checked(r), CheckOutcome::Skipped { reason }]
+        if matches!(r.components.as_slice(), [c] if c.kind == CheckKind::Provision
+        && c.detail.contains("有効細長比の下限")) && reason.contains("弱軸断面二次モーメント")),
+        "{rows:?}"
+    );
+
+    ctx.lk_y = None;
+    let forces = section_forces(0.5, [-1_500_000.0, 600_000.0, 0.0, 0.0, 0.0, 0.0]);
+    let rows: Vec<_> = SteelDesign
+        .check_outcomes(&forces, &section, &model.materials[0], &ctx)
+        .collect();
+    assert!(
+        matches!(rows.as_slice(), [CheckOutcome::Checked(r), CheckOutcome::Skipped { reason }]
+        if matches!(r.components.as_slice(), [a, s] if a.kind == CheckKind::Axial
+        && a.detail.contains("材料許容上限=235.0000") && s.kind == CheckKind::Shear)
+        && reason.contains("弱軸断面二次モーメント") && reason.contains("強軸の座屈長さ")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn 全断面の横座屈は弱軸の形状算定値を照合し全断面引張には使わない() {
+    let model = issue_model();
+    let mut section = symmetric_h(200.0, 8.0, 13.0, false);
+    let bending = |sec: &Section, moment_nmm| {
+        let forces = section_forces(0.5, [24_576.0, 0.0, 0.0, 0.0, 0.0, moment_nmm]);
+        check(&model, sec, &forces, LoadTerm::Short, MemberKind::Column)
+    };
+    let mz_nmm = 245_724_090.45;
+    let result = bending(&section, mz_nmm);
+    assert!(
+        matches!(&result, CheckOutcome::Checked(r) if !r.ok()
+        && r.components[0].detail.contains("fbX=192.4121")
+        && (r.components[0].ratio - 1.096_604_659_751_208).abs() < 1e-12),
+        "{result:?}"
+    );
+    section.iz *= 100.0;
+    for basis in [PropertyBasis::Shape, PropertyBasis::PendingShape] {
+        section.property_basis.iz = basis;
+        let outcome = bending(&section, mz_nmm);
+        assert!(
+            matches!(&outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("横座屈") && reason.contains("弱軸断面二次モーメント")),
+            "{outcome:?}"
+        );
+        assert!(matches!(bending(&section, 1e6), CheckOutcome::Checked(r)
+            if r.ok() && r.basis.contains("全断面引張")));
+    }
+    section.property_basis.iz = PropertyBasis::Supplied;
+    let result = bending(&section, mz_nmm);
+    assert!(
+        matches!(&result, CheckOutcome::Checked(r) if r.ok()
+        && r.components[0].detail.contains("fbX=234.7764")
+        && r.components[0].detail.contains("式(6.4) 曲げ圧縮側=0.8987")
+        && (r.components[0].ratio - 0.923_404_255_306_796).abs() < 1e-12),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn 全断面の細長比が未算定でも独立した同一点と二方向せん断の超過は残す() {
+    let model = issue_model();
+    let mut section = symmetric_h(200.0, 8.0, 13.0, false);
+    let ctx = column_context(&model, LoadTerm::Short);
+    let outcomes = |sec: &Section, values| {
+        SteelDesign
+            .check_outcomes(&section_forces(0.5, values), sec, &model.materials[0], &ctx)
+            .collect::<Vec<_>>()
+    };
+    for iz in [4.0 * section.iz, f64::NAN] {
+        section.iz = iz;
+        for (n, qy, qz, expected, detail) in [
+            (
+                -1_000_000.0,
+                360_000.0,
+                0.0,
+                1.027_749_752_279_755,
+                "式(5.24)",
+            ),
+            (
+                -1_000.0,
+                0.0,
+                500_000.0,
+                1.063_042_766_582_223,
+                "せん断比=1.0630",
+            ),
+        ] {
+            let rows = outcomes(&section, [n, qy, qz, 0.0, 0.0, 0.0]);
+            assert!(
+                matches!(rows.as_slice(), [CheckOutcome::Checked(r), CheckOutcome::Skipped { reason }]
+                if matches!(r.components.as_slice(), [c] if c.kind == CheckKind::Shear
+                && c.detail.contains(detail) && (c.ratio - expected).abs() < 1e-12)
+                && reason.contains("弱軸断面二次モーメント")),
+                "{rows:?}"
+            );
+        }
+    }
+    let mut invalid = symmetric_h(200.0, 8.0, 13.0, false);
+    invalid.iz *= 0.25;
+    for values in [
+        [-1_000_000.0, 360_000.0, 0.0, 0.0, 1e6, 0.0],
+        [-1_000_000.0, 360_000.0, 0.0, 1e6, 0.0, 0.0],
+    ] {
+        let rows = outcomes(&invalid, values);
+        assert!(
+            matches!(rows.as_slice(), [CheckOutcome::Skipped { .. }]),
+            "{rows:?}"
+        );
+    }
+    invalid.iy *= 0.25;
+    let rows = outcomes(&invalid, [-1_000_000.0, 360_000.0, 0.0, 0.0, 0.0, 10e6]);
+    assert!(
+        matches!(rows.as_slice(), [CheckOutcome::Skipped { .. }]),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn 全断面の細長比が未算定でも照査位置の材料上限で軸圧縮の超過を判定する() {
+    let model = issue_model();
+    let section = symmetric_h(200.0, 8.0, 13.0, false);
+    let mat = &model.materials[0];
+    let mut center = section.clone();
+    center.iz *= 4.0;
+    let mut higher = mat.clone();
+    higher.name = "SN490B".into();
+    higher.fy = None;
+    let mut ctx = column_context(&model, LoadTerm::Short);
+    ctx.steel_buckling_section = Some(Box::new((center, higher)));
+    let forces = section_forces(0.5, [-2_000_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let rows: Vec<_> = SteelDesign
+        .check_outcomes(&forces, &section, mat, &ctx)
+        .collect();
+    assert!(
+        matches!(rows.as_slice(), [CheckOutcome::Checked(r), CheckOutcome::Skipped { reason }]
+        if matches!(r.components.as_slice(), [c] if c.kind == CheckKind::Axial
+        && c.detail.contains("材料許容上限=235.0000") && (c.ratio - 1.038_896_276_595_745).abs() < 1e-12)
+        && reason.contains("弱軸断面二次モーメント")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn 全断面の弱軸性能が不明でも確認済みの強軸性能で材料上限の超過を判定する() {
+    let model = issue_model();
+    let mut section = symmetric_h(200.0, 8.0, 13.0, false);
+    section.iz *= 4.0;
+    let ctx = column_context(&model, LoadTerm::Short);
+    let forces = section_forces(0.5, [-1_000.0, 0.0, 0.0, 0.0, 0.0, 300e6]);
+    let check = |sec: &Section| {
+        SteelDesign
+            .check_outcomes(&forces, sec, &model.materials[0], &ctx)
+            .collect::<Vec<_>>()
+    };
+    for (basis, expected) in [
+        (PropertyBasis::Shape, 1.111_781_465_373_194),
+        (PropertyBasis::Supplied, 1.058_839_490_831_613),
+    ] {
+        if basis == PropertyBasis::Supplied {
+            section.iy *= 1.05;
+        }
+        section.property_basis.iy = basis;
+        section.property_basis.depth = basis;
+        let rows = check(&section);
+        assert!(
+            matches!(rows.as_slice(), [CheckOutcome::Checked(r), CheckOutcome::Skipped { reason }]
+            if matches!(r.components.as_slice(), [c] if c.kind == CheckKind::Bending
+            && c.detail.contains("材料許容上限=235.0000") && (c.ratio - expected).abs() < 1e-12)
+            && reason.contains("弱軸断面二次モーメント")),
+            "{rows:?}"
+        );
+    }
+    section.depth *= 2.0;
+    assert!(matches!(
+        check(&section).as_slice(),
+        [CheckOutcome::Skipped { .. }]
+    ));
+}
+
+#[test]
+fn 全断面の強軸曲げは照査位置と座屈用断面のそれぞれで必要な性能を確認する() {
+    let model = issue_model();
+    let section = symmetric_h(200.0, 8.0, 13.0, false);
+    let mut changed = section.clone();
+    changed.iy *= 2.0;
+    let bending = section_forces(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 240e6]);
+    let outcome = check(
+        &model,
+        &changed,
+        &bending,
+        LoadTerm::Short,
+        MemberKind::Column,
+    );
+    assert!(
+        matches!(&outcome, CheckOutcome::Skipped { reason }
+        if reason.contains("強軸断面二次モーメント")),
+        "{outcome:?}"
+    );
+    let mat = &model.materials[0];
+    let mut ctx = column_context(&model, LoadTerm::Short);
+    ctx.steel_buckling_section = Some(Box::new((changed, mat.clone())));
+    let outcome = SteelDesign.check(&bending, &section, mat, &ctx);
+    assert!(
+        matches!(&outcome, CheckOutcome::Skipped { reason }
+        if reason.contains("強軸断面二次モーメント")),
+        "{outcome:?}"
+    );
+
+    let mut center = section.clone();
+    center.depth *= 2.0;
+    ctx.steel_buckling_section = Some(Box::new((center, mat.clone())));
+    let compression = with_forces(&bending, 0.5, [(0, -1_000.0)]);
+    let outcome = SteelDesign.check(&compression, &section, mat, &ctx);
+    assert!(
+        matches!(&outcome, CheckOutcome::Skipped { reason }
+        if reason.contains("横座屈") && reason.contains("断面せい")),
+        "{outcome:?}"
+    );
+}
+
 fn issue_model() -> Model {
     input::cantilever(
         issue_forces().components()[0].unwrap(),

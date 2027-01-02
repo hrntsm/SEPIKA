@@ -22,6 +22,8 @@ pub mod steel_yield;
 pub(crate) mod test_support;
 pub mod truss;
 
+const STIFFNESS_LENGTH_LIMIT_MM: f64 = 1e-12;
+
 /// ねじれ解放は曲げ用の半剛接ばねと独立。None は節点と回転を共有する。
 pub(crate) fn rotation_spring(
     condition: sepika_core::model::EndCondition,

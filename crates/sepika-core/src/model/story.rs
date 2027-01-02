@@ -432,6 +432,39 @@ impl Model {
         };
         let generated: std::collections::HashSet<_> =
             self.generated_masters.iter().copied().collect();
+        for element in &self.elements {
+            if let Some(node) = element.nodes.iter().find(|n| generated.contains(n)) {
+                return Err(format!("部材 {} に自動生成した剛床代表節点 N{} は指定できません。構造節点を指定してください。", element.id.0, node.0));
+            }
+        }
+        for case in &self.load_cases {
+            if let Some(load) = case
+                .nodal
+                .iter()
+                .find(|l| !l.source.is_auto() && generated.contains(&l.node))
+            {
+                return Err(format!("荷重ケース {} の手入力荷重は自動生成した剛床代表節点 N{} に指定できません。所属する構造節点を指定してください。", case.name, load.node.0));
+            }
+        }
+        for c in &self.constraints {
+            let target = match c {
+                Constraint::RigidLink { master, slaves, .. } => std::iter::once(master)
+                    .chain(slaves)
+                    .find(|n| generated.contains(n)),
+                Constraint::Mpc { master, terms } => std::iter::once(master)
+                    .chain(terms.iter().map(|(n, _, _)| n))
+                    .find(|n| generated.contains(n)),
+                Constraint::RigidDiaphragm { slaves, .. } => {
+                    slaves.iter().find(|n| generated.contains(n))
+                }
+            };
+            if let Some(node) = target {
+                return Err(format!(
+                    "自動生成した剛床代表節点 N{} は他の拘束や所属節点に指定できません。",
+                    node.0
+                ));
+            }
+        }
         for node in self
             .nodes
             .iter()
@@ -477,17 +510,22 @@ impl Model {
                         story.0, master.0
                     ));
                 }
-                if slaves.is_empty()
-                    || slaves.iter().any(|id| {
-                        self.node(*id).is_none_or(|node| {
-                            owner(node) != Some(*story)
-                                || !self.on_diaphragm_level(*story, node.coord[2])
-                        })
-                    })
-                {
+                if slaves.is_empty() && generated.contains(master) {
                     return Err(format!(
-                        "階 {} ({}) の利用者剛床に SL 面上の所属節点が不足しています",
-                        story.0, level.name
+                        "階 {} ({}) の剛床 N{} に SL 面上の所属節点が不足しています",
+                        story.0, level.name, master.0
+                    ));
+                }
+                let manual = (!generated.contains(master)).then_some(master);
+                if let Some(id) = slaves.iter().chain(manual).find(|&&id| {
+                    self.node(id).is_none_or(|node| {
+                        owner(node) != Some(*story)
+                            || !self.on_diaphragm_level(*story, node.coord[2])
+                    })
+                }) {
+                    return Err(format!(
+                        "階 {} ({}) の利用者剛床 N{} に SL 面上の所属節点が不足しています。節点 N{} の階・位置を確認してください。",
+                        story.0, level.name, master.0, id.0
                     ));
                 }
             }

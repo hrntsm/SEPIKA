@@ -82,6 +82,10 @@ fn add_secondary_wall_mass(
 pub struct StoryGenResult {
     pub wall_weight_generation: sepika_core::model::WallWeightGenerationMode,
     pub released_nodes: Vec<ReleasedNodeWeight>,
+    pub master_coupling_t_mm: Vec<(NodeId, [f64; 2])>,
+    pub former_masters: Vec<(NodeId, NodeId)>,
+    /// 所属が自動または階別設定から再現できる剛床のみ。専用代表は全剛床に作る。
+    pub automatic_diaphragms: Vec<Constraint>,
     /// 階 ID と自動算定重量 `[N]`。手入力採用値とは独立。
     pub calculated_weights: Vec<(StoryId, f64)>,
     /// 入力と同順・同じ ID の階。
@@ -141,6 +145,74 @@ fn master_restraint(
         m.set_fixed(Dof::Rz);
     }
     m
+}
+
+fn check_former_master(
+    model: &Model,
+    node: &Node,
+    structural: bool,
+    restraint: Dof6Mask,
+    [gx, gy]: [f64; 2],
+    story_name: &str,
+    number: usize,
+) -> Result<(), String> {
+    let id = node.id;
+    let rotation_free = !restraint.is_fixed(Dof::Rz);
+    if !structural {
+        if model
+            .weight_settings
+            .assignments
+            .iter()
+            .any(|a| matches!(a.scope, sepika_core::model::WeightScope::Node(n) if n == id))
+        {
+            return Err(format!("階 {story_name} の剛床 {number} の旧代表節点 N{} は架構に接続していないため、集中重量の取付先には所属する構造節点を指定してください。", id.0));
+        }
+        if node.mass.is_some()
+            || node.support_spring.is_some()
+            || [Dof::Ux, Dof::Uy, Dof::Rz]
+                .into_iter()
+                .any(|d| node.restraint.is_fixed(d))
+            || model
+                .load_cases
+                .iter()
+                .flat_map(|lc| &lc.nodal)
+                .any(|l| l.node == id && !l.source.is_auto())
+        {
+            return Err(format!("階 {story_name} の剛床 {number} の旧代表節点 N{} は架構に接続していないため、質量・荷重・面内支持を所属節点に保持できません。構造節点への入力を確認してください。", id.0));
+        }
+    }
+    if !rotation_free && !node.restraint.is_fixed(Dof::Rz) {
+        return Err(format!("階 {story_name} の剛床 {number} の旧代表節点 N{} は Rz が自由です。水平並進を拘束した専用代表では面内回転の拘束を保持できません。", id.0));
+    }
+    for (dof, arm_mm) in [
+        (Dof::Ux, gy - node.coord[1]),
+        (Dof::Uy, node.coord[0] - gx),
+        (Dof::Rz, 0.),
+    ] {
+        let reason = if node.restraint.is_fixed(dof) {
+            (!restraint.is_fixed(dof) || (rotation_free && arm_mm != 0.)).then_some("固定支持")
+        } else if model.foundations.rigid_center(id) || (dof == Dof::Rz && !rotation_free) {
+            None
+        } else {
+            model.constraints.iter().find_map(|c| match c {
+                Constraint::RigidLink { slaves, dofs, .. }
+                    if slaves.contains(&id) && dofs.is_fixed(dof) =>
+                {
+                    Some("剛体連結")
+                }
+                Constraint::Mpc { master, terms }
+                    if *master == id && terms.iter().any(|(_, d, _)| *d == dof) =>
+                {
+                    Some("MPC")
+                }
+                _ => None,
+            })
+        };
+        if let Some(reason) = reason {
+            return Err(format!("階 {story_name} の剛床 {number} の旧代表節点 N{} を所属節点にすると {dof:?} の{reason}を保持できません。面内拘束を確認してください。", id.0));
+        }
+    }
+    Ok(())
 }
 
 /// 自重の算入方法。
@@ -225,15 +297,17 @@ pub fn generate_stories_with_record(
         }
     }
     model.validate_damper_weights()?;
-    let first_node = model
+    if model
         .nodes
         .iter()
-        .find(|node| !model.generated_masters.contains(&node.id))
-        .ok_or("節点がありません")?;
+        .all(|node| model.generated_masters.contains(&node.id))
+    {
+        return Err("節点がありません".into());
+    }
     model.validate_story_plans()?;
     let mut nodes_by_story = model.checked_story_nodes()?;
     let story_levels: Vec<f64> = model.stories.iter().map(|s| s.sl_mm().unwrap()).collect();
-    let structural = sepika_core::dof::structural_nodes(model);
+    let structural = sepika_core::dof::structural_nodes_without_diaphragms(model);
 
     let mut trace = record.then(|| Recorder::new(&nodes_by_story, model.nodes.len()));
     let mut node_weight = vec![0.0f64; model.nodes.len()];
@@ -676,6 +750,9 @@ pub fn generate_stories_with_record(
     let mut stories = Vec::new();
     let mut node_story = vec![None; model.nodes.len()];
     let mut released_nodes = Vec::new();
+    let mut master_coupling_t_mm = Vec::new();
+    let mut former_masters = Vec::new();
+    let mut automatic_diaphragms = Vec::new();
     let mut calculated_weights = Vec::new();
     let mut constraints = Vec::new();
     let mut rep_nodes: Vec<Node> = Vec::new();
@@ -837,11 +914,11 @@ pub fn generate_stories_with_record(
         }
 
         let existing: Vec<_> = model.diaphragms_of(prev.id).collect();
-        let mut seen = HashSet::new();
-        if existing.iter().any(|d| !seen.insert(d.master)) {
-            return Err(format!(
-                "階 {name} の剛床代表節点が重複し、重量・物理質量を一意に帰属できません。"
-            ));
+        let mut seen = std::collections::HashMap::new();
+        for (i, d) in existing.iter().enumerate() {
+            if let Some(first) = seen.insert(d.master, i + 1) {
+                return Err(format!("階 {name} の剛床 {first} と {} で代表節点 N{} が重複し、重量・物理質量を一意に帰属できません。", i + 1, d.master.0));
+            }
         }
         let all_generated = existing.len() > 1
             && existing.iter().all(|d| {
@@ -850,7 +927,7 @@ pub fn generate_stories_with_record(
                         && model.is_automatic_seismic_diaphragm(c)
                 })
             });
-        let groups: Vec<_> = if let Some(plan) = planned {
+        let mut groups: Vec<_> = if let Some(plan) = planned {
             plan.iter()
                 .enumerate()
                 .map(|(i, g)| (existing.get(i).copied(), g.nodes.clone(), true))
@@ -883,20 +960,36 @@ pub fn generate_stories_with_record(
                 })
                 .collect()
         };
+        let mut owners = std::collections::HashMap::new();
+        for (i, (existing, members, _)) in groups.iter_mut().enumerate() {
+            let number = i + 1;
+            if let Some(d) = existing.filter(|d| !model.generated_masters.contains(&d.master)) {
+                members.insert(0, d.master);
+            }
+            let mut unique = HashSet::new();
+            members.retain(|id| unique.insert(*id));
+            for id in members.iter().copied() {
+                if !slaves.contains(&id) {
+                    return Err(format!(
+                        "階 {name} の剛床 {number} の節点 N{} はこの階の SL 面に所属していません。",
+                        id.0
+                    ));
+                }
+                if let Some(first) = owners.insert(id, number) {
+                    return Err(format!("階 {name} の剛床 {first} と {number} で節点 N{} の所属が重複し、重量・物理質量を一意に帰属できません。", id.0));
+                }
+            }
+        }
         let net_i = |idx: usize| node_correction.as_ref().unwrap_or(&node_mass_equiv)[idx];
-        let partial = matches!(planned, Some([only]) if only.nodes.len() < slaves.len());
+        let partial = matches!(planned, Some([_])) && owners.len() < slaves.len();
         let free = planned == Some(&[]);
         let released_start = released_nodes.len();
         if partial || (free && si > 0 && weight_override.unwrap_or(weight) > 0.) {
-            let members: HashSet<_> = groups
-                .iter()
-                .flat_map(|(_, ids, _)| ids.iter().copied())
-                .collect();
             if partial
                 && damper_inputs.iter().any(|d| {
                     d.weight_n > 0.
                         && d.nodes.iter().any(|id| {
-                            node_story[id.index()] == Some(story_id) && !members.contains(id)
+                            node_story[id.index()] == Some(story_id) && !owners.contains_key(id)
                         })
                 })
             {
@@ -928,7 +1021,7 @@ pub fn generate_stories_with_record(
                     ));
                 }
                 for &id in &node_ids {
-                    if members.contains(&id) {
+                    if owners.contains_key(&id) {
                         continue;
                     }
                     let idx = id.index();
@@ -969,26 +1062,17 @@ pub fn generate_stories_with_record(
             }
         }
         let direct = &released_nodes[released_start..];
-        for (_, group_slaves, _) in &groups {
-            if group_slaves.is_empty() || group_slaves.iter().any(|id| !slaves.contains(id)) {
-                return Err(format!("階 {name} の利用者剛床に床面上の所属節点が不足しています。剛床設定を修正してください。"));
-            }
-        }
         if groups.len() > 1 && !wall.is_empty() {
             return Err(format!("階 {name} の壁重量・物理質量を複数剛床へ一意に帰属できません。剛床の所属設定を確認してください。"));
         }
-        if groups.len() > 1
-            && node_ids.iter().any(|id| {
-                let owners = groups
-                    .iter()
-                    .filter(|(_, members, _)| members.contains(id))
-                    .count();
-                owners > 1
-                    || (owners == 0
-                        && (node_weight[id.index()] != 0.0 || node_mass_equiv[id.index()] != 0.0))
-            })
-        {
-            return Err(format!("階 {name} の複数剛床へ重量・物理質量を一意に帰属できません。所属節点の重複・不足を修正してください。"));
+        if !groups.is_empty() && !partial {
+            let required = if groups.len() > 1 { &node_ids } else { &slaves };
+            if let Some(id) = required.iter().find(|id| {
+                !owners.contains_key(id)
+                    && (node_weight[id.index()] != 0.0 || node_mass_equiv[id.index()] != 0.0)
+            }) {
+                return Err(format!("階 {name} の節点 N{} はどの剛床にも所属せず、重量・物理質量を一意に帰属できません。所属節点が不足しています。", id.0));
+            }
         }
         let group_start = constraints.len();
         for (index, (existing, group_slaves, automatic)) in groups.iter().enumerate() {
@@ -1023,7 +1107,10 @@ pub fn generate_stories_with_record(
                 }
             };
             let (gx, gy) = (center(0), center(1));
-            let master = existing.map(|d| d.master).unwrap_or_else(|| {
+            let previous_master = existing
+                .filter(|d| model.generated_masters.contains(&d.master))
+                .map(|d| &model.nodes[d.master.index()]);
+            let master = previous_master.map(|node| node.id).unwrap_or_else(|| {
                 reuse_masters.next().unwrap_or_else(|| {
                     let id = NodeId(next_new_id);
                     next_new_id += 1;
@@ -1033,17 +1120,6 @@ pub fn generate_stories_with_record(
             if !assigned_masters.insert(master) {
                 return Err(format!("階 {name} の剛床代表節点 {} が別の階・剛床にも割り当てられています。代表節点を分けてください。", master.0));
             }
-            let Some(previous_master) = model
-                .nodes
-                .get(master.index())
-                .filter(|n| n.id == master)
-                .or_else(|| existing.is_none().then_some(first_node))
-            else {
-                return Err(format!(
-                    "階 {name} の剛床代表節点 {} が存在しません。",
-                    master.0
-                ));
-            };
             let wall_net: f64 = wall
                 .iter()
                 .map(|w| match mass_method {
@@ -1055,66 +1131,79 @@ pub fn generate_stories_with_record(
                 group_nodes.iter().map(|id| net_i(id.index())).sum::<f64>() + wall_net;
             let mass = if mt_weight > 0.0 {
                 let mt = sepika_core::units::to_internal::weight_n_to_mass(mt_weight);
-                let inertia = group_nodes
-                    .iter()
-                    .map(|id| {
-                        let node = &model.nodes[id.index()];
-                        sepika_core::units::to_internal::weight_n_to_mass(net_i(id.index()))
-                            * ((node.coord[0] - gx).powi(2) + (node.coord[1] - gy).powi(2))
-                    })
-                    .sum::<f64>()
-                    + wall
-                        .iter()
-                        .map(|w| {
-                            let net = match mass_method {
-                                MassMethod::CorrectedLumped => w.band.physical_n - w.band.matrix_n,
-                                MassMethod::LumpedOnly => w.band.physical_n,
-                            };
-                            let ratio = if w.band.physical_n > 0.0 {
-                                net / w.band.physical_n
-                            } else {
-                                0.0
-                            };
-                            ratio * (w.horizontal_inertia_t_mm2[0] + w.horizontal_inertia_t_mm2[1])
-                                + sepika_core::units::to_internal::weight_n_to_mass(net)
-                                    * ((w.center_xy_mm[0] - gx).powi(2)
-                                        + (w.center_xy_mm[1] - gy).powi(2))
-                        })
-                        .sum::<f64>();
+                let mut coupling_t_mm = [0.; 2];
+                let mut inertia = 0.;
+                let mut accumulate = |weight_n, [x, y]: [f64; 2], own_inertia_t_mm2: f64| {
+                    let mass_t = sepika_core::units::to_internal::weight_n_to_mass(weight_n);
+                    let (dx, dy) = (x - gx, y - gy);
+                    coupling_t_mm[0] -= mass_t * dy;
+                    coupling_t_mm[1] += mass_t * dx;
+                    inertia += own_inertia_t_mm2 + mass_t * (dx * dx + dy * dy);
+                };
+                for id in &group_nodes {
+                    let [x, y, _] = model.nodes[id.index()].coord;
+                    accumulate(net_i(id.index()), [x, y], 0.);
+                }
+                for w in wall {
+                    let net = match mass_method {
+                        MassMethod::CorrectedLumped => w.band.physical_n - w.band.matrix_n,
+                        MassMethod::LumpedOnly => w.band.physical_n,
+                    };
+                    let ratio = if w.band.physical_n > 0.0 {
+                        net / w.band.physical_n
+                    } else {
+                        0.0
+                    };
+                    let [ix, iy, _] = w.horizontal_inertia_t_mm2;
+                    accumulate(net, w.center_xy_mm, ratio * (ix + iy));
+                }
+                if coupling_t_mm != [0.; 2] {
+                    master_coupling_t_mm.push((master, coupling_t_mm));
+                }
                 Some([mt, mt, 0.0, 0.0, 0.0, inertia])
             } else {
                 None
             };
-            let generated_master = existing.is_none() || model.generated_masters.contains(&master);
+            let restraint = previous_master
+                .filter(|_| !model.is_automatic_seismic_master_restraint(master))
+                .map_or_else(
+                    || master_restraint(model, rep_restraint_base, group_slaves, &structural),
+                    |node| node.restraint,
+                );
+            let former = existing.and_then(|d| {
+                if previous_master.is_none() {
+                    return Some(d.master);
+                }
+                model
+                    .seismic_weight_generation
+                    .as_ref()?
+                    .former_masters
+                    .iter()
+                    .find_map(|&(id, old)| {
+                        (id == master && group_slaves.contains(&old)).then_some(old)
+                    })
+            });
+            if let Some(id) = former {
+                check_former_master(
+                    model,
+                    &model.nodes[id.index()],
+                    structural[id.index()],
+                    restraint,
+                    [gx, gy],
+                    &name,
+                    index + 1,
+                )?;
+                former_masters.push((master, id));
+            }
             rep_nodes.push(Node {
                 id: master,
-                coord: if generated_master {
-                    [gx, gy, elev]
-                } else {
-                    previous_master.coord
-                },
-                restraint: if existing.is_none()
-                    || model.is_automatic_seismic_master_restraint(master)
-                {
-                    master_restraint(model, rep_restraint_base, group_slaves, &structural)
-                } else {
-                    previous_master.restraint
-                },
-                mass: if generated_master {
-                    mass
-                } else {
-                    previous_master.mass
-                },
+                coord: [gx, gy, elev],
+                restraint,
+                mass,
                 story: Some(story_id),
-                support_spring: if existing.is_some() {
-                    previous_master.support_spring
-                } else {
-                    None
-                },
+                support_spring: previous_master.and_then(|node| node.support_spring),
             });
-            if generated_master {
-                generated_masters.push(master);
-            }
+            generated_masters.push(master);
             if !load_cfg.dampers.is_empty() && groups.len() == 1 {
                 dynamic_mass.lumped_mass = Some(sepika_core::model::StoryLumpedMass {
                     master,
@@ -1129,7 +1218,7 @@ pub fn generate_stories_with_record(
                         .sum(),
                 });
             }
-            constraints.push(Constraint::RigidDiaphragm {
+            let constraint = Constraint::RigidDiaphragm {
                 story: story_id,
                 master,
                 slaves: group_slaves.clone(),
@@ -1149,7 +1238,11 @@ pub fn generate_stories_with_record(
                     existing.and_then(|d| d.weight)
                 },
                 ci_override: existing.and_then(|d| d.ci_override),
-            });
+            };
+            if *automatic {
+                automatic_diaphragms.push(constraint.clone());
+            }
+            constraints.push(constraint);
         }
 
         if partial || !direct.is_empty() {
@@ -1223,6 +1316,9 @@ pub fn generate_stories_with_record(
         },
         calculated_weights,
         released_nodes,
+        master_coupling_t_mm,
+        former_masters,
+        automatic_diaphragms,
         stories,
         node_story,
         constraints,

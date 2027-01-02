@@ -102,7 +102,8 @@ impl StaticStiffness {
                     model,
                     factor,
                 ),
-                None => build_behavior_with_axial_factor(elem, model, factor),
+                None => build_behavior_with_axial_factor(elem, model, factor)
+                    .map_err(SolveError::InvalidInput)?,
             };
             let gdofs = behavior.global_dofs(dofmap);
             triplets.extend(
@@ -182,43 +183,51 @@ impl SupportReactions {
         r.iter().all(|v| v.is_finite()).then_some(r)
     }
     fn from_nodes(nodes: Vec<(sepika_core::ids::NodeId, [f64; 6])>) -> Option<Self> {
-        let mut total_n = [0.; 3];
-        for (_, row) in &nodes {
-            if !row.iter().all(|v| v.is_finite()) {
-                return None;
-            }
-            add_scaled_components(&mut total_n, &row[..3], 1.);
-        }
-        total_n
+        let total_n: [f64; 3] =
+            std::array::from_fn(|i| weighted::sum(nodes.iter().map(|(_, row)| (row[i], 1.0))));
+        Self { nodes, total_n }.finite()
+    }
+
+    fn finite(self) -> Option<Self> {
+        (self
+            .nodes
             .iter()
-            .all(|v| v.is_finite())
-            .then_some(Self { nodes, total_n })
+            .all(|(_, row)| row.iter().all(|v| v.is_finite()))
+            && self.total_n.iter().all(|v| v.is_finite()))
+        .then_some(self)
     }
 
     fn superpose(first: &StaticOnce, terms: &[(&StaticOnce, f64)]) -> Option<Self> {
-        let mut nodes: Vec<_> = first
-            .support_reactions
-            .as_ref()?
-            .nodes
-            .iter()
-            .map(|(id, _)| (*id, [0.; 6]))
-            .collect();
-        for &(r, factor) in terms {
-            if factor == 0. {
-                continue;
-            }
-            let rows = &r.support_reactions.as_ref()?.nodes;
-            if rows.len() != nodes.len() {
-                return None;
-            }
-            for ((id, dst), (source, src)) in nodes.iter_mut().zip(rows) {
-                if id != source {
+        let base = &first.support_reactions.as_ref()?.nodes;
+        let mut sources = Vec::new();
+        for &(case, factor) in terms {
+            if factor != 0.0 {
+                let rows = &case.support_reactions.as_ref()?.nodes;
+                if rows.iter().map(|r| r.0).ne(base.iter().map(|r| r.0)) {
                     return None;
                 }
-                add_scaled_components(dst, src, factor);
+                sources.push((rows, factor));
             }
         }
-        Self::from_nodes(nodes)
+        let nodes = base
+            .iter()
+            .enumerate()
+            .map(|(i, &(node, _))| {
+                (
+                    node,
+                    weighted::components(sources.iter().map(|&(rows, k)| (rows[i].1, k))),
+                )
+            })
+            .collect();
+        // 節点ごとの丸めで消える寄与も、支点全体では残ることがある。
+        let total_n = std::array::from_fn(|d| {
+            weighted::sum(
+                sources
+                    .iter()
+                    .flat_map(|&(rows, k)| rows.iter().map(move |(_, row)| (row[d], k))),
+            )
+        });
+        Self { nodes, total_n }.finite()
     }
 }
 
@@ -328,12 +337,26 @@ pub type GirderColumnFaceEnds = [Result<GirderColumnFaceForces, String>; 2];
 /// 係数または合成結果が非有限の場合は入力エラーを返す。
 pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, SolveError> {
     let result = superpose_recorded_responses(terms)?;
-    validate_combined_forces(&result)?;
+    validate_combined_forces(
+        &result,
+        terms.iter().filter_map(|&(r, k)| (k != 0.0).then_some(r)),
+    )?;
     Ok(result)
 }
 
-/// 表示用の組合せでは非有限の部材力・評価位置を許容しない。
-pub fn validate_combined_forces(result: &StaticOnce) -> Result<(), SolveError> {
+/// 表示用の組合せの部材力・評価位置と、非零係数の全ケースに記録がある支点反力を確認する。
+pub fn validate_combined_forces<'a>(
+    result: &StaticOnce,
+    active: impl Iterator<Item = &'a StaticOnce>,
+) -> Result<(), SolveError> {
+    if result.support_reactions.is_none() {
+        let mut cases = active.peekable();
+        if cases.peek().is_some() && cases.all(|r| r.support_reactions.is_some()) {
+            return Err(SolveError::InvalidInput(
+                "合成支点反力が非有限、または構成ケース間で支点が一致しません".into(),
+            ));
+        }
+    }
     if let Some((id, _)) = result.member_forces.iter().find(|(_, forces)| {
         forces.at.iter().any(|(position, values)| {
             !position.is_finite() || values.iter().any(|v| !v.is_finite())
@@ -360,89 +383,98 @@ pub fn superpose_recorded_responses(
     else {
         return Ok(StaticOnce::empty());
     };
-    let mut disp = vec![[0.0; 6]; first.disp.len()];
-    let mut member_forces: Vec<(ElemId, MemberForces)> = first
-        .member_forces
-        .iter()
-        .map(|(id, mf)| {
-            (
-                *id,
-                MemberForces {
-                    at: mf.at.iter().map(|(xi, _)| (*xi, [0.0; 6])).collect(),
-                },
-            )
-        })
-        .collect();
-    let mut panel_moments: Vec<(sepika_core::ids::NodeId, [f64; 2])> = first
-        .panel_moments
-        .iter()
-        .map(|(node, _)| (*node, [0.0; 2]))
-        .collect();
-    let mut story_shears = first
-        .story_shears
-        .as_ref()
-        .map(|values| values.each_ref().map(|axis| vec![0.0; axis.len()]));
-
-    for (res, factor) in terms {
-        if !factor.is_finite() {
-            return Err(SolveError::InvalidInput("応答の係数が非有限です".into()));
-        }
-        // 係数ゼロの早期終了より先に、層せん断力の未算定を合成結果へ伝える必要がある。
-        if let Some(sum) = &mut story_shears {
-            match &res.story_shears {
-                Some(values) if sum.each_ref().map(Vec::len) == values.each_ref().map(Vec::len) => {
-                    if *factor != 0.0 {
-                        for (out, current) in sum.iter_mut().zip(values) {
-                            add_scaled_components(out, current, *factor);
-                        }
-                    }
-                }
-                _ => story_shears = None,
-            }
-        }
-        if *factor == 0.0 {
-            continue;
-        }
-        if disp.len() != res.disp.len() {
+    if terms.iter().any(|(_, k)| !k.is_finite()) {
+        return Err(SolveError::InvalidInput("応答の係数が非有限です".into()));
+    }
+    let active = terms.iter().copied().filter(|(_, k)| *k != 0.0);
+    for (res, _) in active.clone() {
+        if first.disp.len() != res.disp.len() {
             return Err(SolveError::InvalidInput(
                 "構成ケース間で節点変位の数が一致しません".into(),
             ));
         }
-        for (dst, src) in disp.iter_mut().zip(res.disp.iter()) {
-            add_scaled_components(dst, src, *factor);
-        }
-        if member_forces
+        if first
+            .member_forces
             .iter()
             .map(|row| row.0)
             .ne(res.member_forces.iter().map(|row| row.0))
-            || panel_moments
+            || first
+                .panel_moments
                 .iter()
                 .map(|row| row.0)
                 .ne(res.panel_moments.iter().map(|row| row.0))
         {
             return Err(SolveError::InvalidInput(
-                "構成ケース間で部材またはパネルが一致しません".into(),
+                "構成ケース間で部材または仕口パネルが一致しません".into(),
             ));
         }
-        for ((_, dst), (_, src)) in member_forces.iter_mut().zip(&res.member_forces) {
-            if dst.at.len() != src.at.len() {
-                return Err(SolveError::InvalidInput(
-                    "構成ケース間で評価断面数が一致しません".into(),
-                ));
-            }
-            for ((xi, d6), (x, s6)) in dst.at.iter_mut().zip(&src.at) {
-                if *xi != *x {
-                    *xi = f64::NAN;
-                    *d6 = [f64::NAN; 6];
-                } else {
-                    add_scaled_components(d6, s6, *factor);
-                }
-            }
-        }
-        for ((_, dst), (_, src)) in panel_moments.iter_mut().zip(res.panel_moments.iter()) {
-            add_scaled_components(dst, src, *factor);
+        if first
+            .member_forces
+            .iter()
+            .zip(&res.member_forces)
+            .any(|(base, src)| base.1.at.len() != src.1.at.len())
+        {
+            return Err(SolveError::InvalidInput(
+                "構成ケース間で評価断面数が一致しません".into(),
+            ));
         }
     }
+    let disp = (0..first.disp.len())
+        .map(|i| weighted::components(active.clone().map(|(res, k)| (res.disp[i], k))))
+        .collect();
+    let panel_moments = first
+        .panel_moments
+        .iter()
+        .enumerate()
+        .map(|(i, &(node, _))| {
+            (
+                node,
+                weighted::components(active.clone().map(|(res, k)| (res.panel_moments[i].1, k))),
+            )
+        })
+        .collect();
+    let member_forces = first
+        .member_forces
+        .iter()
+        .enumerate()
+        .map(|(i, (id, member))| {
+            let at = member
+                .at
+                .iter()
+                .enumerate()
+                .map(|(j, &(xi, _))| {
+                    let cuts = active
+                        .clone()
+                        .map(|(res, k)| (res.member_forces[i].1.at[j], k));
+                    if cuts.clone().any(|((x, _), _)| xi != x) {
+                        return (f64::NAN, [f64::NAN; 6]);
+                    }
+                    (
+                        xi,
+                        superpose_section_forces(cuts.map(|((_, row), k)| (row, k))),
+                    )
+                })
+                .collect();
+            (*id, MemberForces { at })
+        })
+        .collect();
+    // 層せん断力の有無と層数は、係数ゼロのケースも含めて照合する。
+    let story_shears = first.story_shears.as_ref().and_then(|base| {
+        let lengths = base.each_ref().map(Vec::len);
+        let mut axes = Vec::new();
+        for &(res, k) in terms {
+            let values = res.story_shears.as_ref()?;
+            if lengths != values.each_ref().map(Vec::len) {
+                return None;
+            }
+            axes.push((values, k));
+        }
+        Some(std::array::from_fn(|d| {
+            (0..lengths[d])
+                .map(|i| weighted::sum(axes.iter().map(|&(v, k)| (v[d][i], k))))
+                .collect()
+        }))
+    });
     let result = StaticOnce {
         support_reactions: SupportReactions::superpose(first, terms),
         story_shears,
@@ -499,10 +531,11 @@ pub fn superpose_recorded_responses(
     Ok(result)
 }
 
-fn add_scaled_components(sum: &mut [f64], values: &[f64], factor: f64) {
-    for (out, value) in sum.iter_mut().zip(values) {
-        *out += factor * value;
-    }
+mod weighted;
+
+/// 同一部材・断面の局所6成分 [N, N·mm] と実効係数の積和。係数ゼロを除き、非有限は成分別に残す。
+pub fn superpose_section_forces(terms: impl Iterator<Item = ([f64; 6], f64)> + Clone) -> [f64; 6] {
+    weighted::components(terms)
 }
 
 type ColumnEndResponses<T> = [(ElemId, Result<T, String>)];
@@ -517,37 +550,46 @@ fn superpose_column_end_forces<T: Copy + Default>(
     let Some((first, _)) = cases.clone().next().or_else(|| terms.first()) else {
         return Vec::new();
     };
-    let mut sums: Vec<_> = responses(first)
-        .iter()
-        .map(|(id, _)| (*id, Ok(T::default())))
+    let sources: Vec<_> = cases
+        .map(|(res, k)| {
+            let by_id = responses(res)
+                .iter()
+                .map(|(id, force)| (*id, force))
+                .collect::<HashMap<_, _>>();
+            (by_id, *k)
+        })
         .collect();
-    for (res, factor) in cases {
-        let current: HashMap<_, _> = responses(res)
-            .iter()
-            .map(|(id, force)| (*id, force))
-            .collect();
-        for (id, sum) in &mut sums {
-            if let Ok(values) = sum {
-                match current.get(id).copied() {
-                    Some(Ok(ends)) => {
-                        let mut ends = *ends;
-                        add_scaled_components(components(values), components(&mut ends), *factor);
-                    }
-                    Some(Err(reason)) => *sum = Err(reason.clone()),
-                    None => *sum = Err(format!("合成対象ケースの柱端{quantity}がありません")),
+    responses(first)
+        .iter()
+        .map(|(id, _)| {
+            let combine = || {
+                let mut rows = smallvec::SmallVec::<[(_, f64); 4]>::new();
+                for (source, k) in &sources {
+                    let ends = source
+                        .get(id)
+                        .ok_or_else(|| format!("合成対象ケースの柱端{quantity}がありません"))?
+                        .as_ref()
+                        .map_err(Clone::clone)?;
+                    rows.push((*ends, *k));
                 }
-            }
-        }
-    }
-    for (_, sum) in &mut sums {
-        if sum
-            .as_mut()
-            .is_ok_and(|ends| components(ends).iter().any(|value| !value.is_finite()))
-        {
-            *sum = Err(format!("合成した柱端{quantity}が非有限です"));
-        }
-    }
-    sums
+                let mut result = T::default();
+                for (d, value) in components(&mut result).iter_mut().enumerate() {
+                    *value = weighted::sum(
+                        rows.iter()
+                            .map(|&(mut row, k)| (components(&mut row)[d], k)),
+                    );
+                    if !value.is_finite() {
+                        return Err(format!(
+                            "柱 ID {} の合成した柱端{quantity}が非有限です",
+                            id.0
+                        ));
+                    }
+                }
+                Ok(result)
+            };
+            (*id, combine())
+        })
+        .collect()
 }
 
 /// 同じ解析条件の符号付き実柱面断面力を係数付きで合成する。
@@ -566,67 +608,62 @@ fn superpose_faces(
         .next()
         .or_else(|| terms.iter().find(|(res, _)| !faces(res).is_empty()));
     let mut sum = base.map_or_else(Vec::new, |(res, _)| faces(res).clone());
-    for face in sum
-        .iter_mut()
-        .flat_map(|(_, ends)| ends.iter_mut().flatten())
-    {
-        face.forces = Ok([0.0; 6]);
-        face.opposite = None;
-    }
-    for (res, factor) in nonzero() {
+    for (res, _) in nonzero() {
         if sum.len() != faces(res).len() {
             return Err(SolveError::InvalidInput(
                 "合成する結果間で実柱面の大梁数が一致しません".into(),
             ));
         }
-        for ((id, dest), (source_id, source)) in sum.iter_mut().zip(faces(res)) {
+        for ((id, _), (source_id, _)) in sum.iter().zip(faces(res)) {
             if id != source_id {
                 return Err(SolveError::InvalidInput(format!(
                     "合成する結果間で実柱面の大梁IDが一致しません（{}と{}）",
                     id.0, source_id.0
                 )));
             }
-            for (side, (dest, source)) in dest.iter_mut().zip(source).enumerate() {
-                let Ok(dest_face) = dest else { continue };
-                let source_face = match source {
-                    Ok(source_face) if dest_face.face == source_face.face => source_face,
-                    Ok(_) => {
-                        *dest = Err(column_face_reason(
+        }
+    }
+    for (index, (id, ends)) in sum.iter_mut().enumerate() {
+        for (side, dest) in ends.iter_mut().enumerate() {
+            let Ok(face) = dest else { continue };
+            let sources = nonzero()
+                .map(|(res, k)| {
+                    let src = faces(res)[index].1[side].as_ref().map_err(Clone::clone)?;
+                    if src.face != face.face {
+                        return Err(column_face_reason(
                             *id,
                             side,
                             "合成する結果間で評価位置または支持柱が一致しません",
                         ));
-                        continue;
                     }
-                    Err(reason) => {
-                        *dest = Err(reason.clone());
-                        continue;
-                    }
-                };
-                let accumulate =
-                    |dest: &mut Result<[f64; 6], String>, source: &Result<[f64; 6], String>| {
-                        if let Ok(values) = dest {
-                            *dest = source.as_ref().map_err(Clone::clone).and_then(|current| {
-                                let next = std::array::from_fn(|d| values[d] + factor * current[d]);
-                                if next.iter().all(|value| value.is_finite()) {
-                                    Ok(next)
-                                } else {
-                                    Err(column_face_reason(*id, side, "合成した断面力が非有限です"))
-                                }
-                            });
-                        }
-                    };
-                if dest_face.opposite.is_some() || source_face.opposite.is_some() {
-                    let opposite = dest_face
-                        .opposite
-                        .get_or_insert_with(|| dest_face.forces.clone());
-                    accumulate(
-                        opposite,
-                        source_face.opposite.as_ref().unwrap_or(&source_face.forces),
-                    );
+                    Ok((src, *k))
+                })
+                .collect::<Result<smallvec::SmallVec<[_; 4]>, String>>();
+            let sources = match sources {
+                Ok(sources) => sources,
+                Err(reason) => {
+                    *dest = Err(reason);
+                    continue;
                 }
-                accumulate(&mut dest_face.forces, &source_face.forces);
-            }
+            };
+            let sum_side = |opposite: bool| {
+                weighted::checked(
+                    sources.iter().map(|&(src, k)| {
+                        let row = if opposite {
+                            src.opposite.as_ref().unwrap_or(&src.forces)
+                        } else {
+                            &src.forces
+                        };
+                        row.as_ref().map(|v| (*v, k)).map_err(Clone::clone)
+                    }),
+                    || column_face_reason(*id, side, "合成した断面力が非有限です"),
+                )
+            };
+            face.forces = sum_side(false);
+            face.opposite = sources
+                .iter()
+                .any(|(src, _)| src.opposite.is_some())
+                .then(|| sum_side(true));
         }
     }
     Ok(sum)
@@ -1110,7 +1147,7 @@ where
     F: FnMut(LoadCaseId) -> Option<Rows>,
 {
     type Cuts = HashMap<u64, [f64; 6]>;
-    let mut combined: Option<HashMap<ElemId, Cuts>> = None;
+    let mut cases = Vec::new();
     let mut missing = Vec::new();
     for &(id, factor) in terms.iter().filter(|(_, factor)| *factor != 0.0) {
         if !factor.is_finite() {
@@ -1132,48 +1169,38 @@ where
                             let position = if xi == 0.0 { 0.0 } else { xi }.to_bits();
                             cuts.entry(position)
                                 .and_modify(|values| *values = [f64::NAN; 6])
-                                .or_insert_with(|| components.map(|value| value * factor));
+                                .or_insert(components);
                         }
                     }
                     Some(cuts)
                 });
         }
-        if let Some(combined) = &mut combined {
-            combined.retain(|elem, cuts| {
-                let Some(Some(next)) = members.get(elem) else {
-                    return false;
-                };
-                cuts.retain(|position, sum| {
-                    let Some(components) = next.get(position) else {
-                        return false;
-                    };
-                    for (sum, component) in sum.iter_mut().zip(components) {
-                        *sum += component;
-                    }
-                    true
-                });
-                !cuts.is_empty()
-            });
-        } else {
-            combined = Some(
-                members
-                    .into_iter()
-                    .filter_map(|(elem, cuts)| Some((elem, cuts?)))
-                    .collect(),
-            );
-        }
+        cases.push((members, factor));
     }
-    let combined = combined
+    let (first, _) = cases
+        .first()
         .filter(|_| missing.is_empty())
         .ok_or_else(|| format!("検定用重力応力が不足しています: {missing:?}"))?;
-    let mut result: Vec<_> = combined
-        .into_iter()
-        .filter_map(|(elem, cuts)| {
+    let mut result: Vec<_> = first
+        .iter()
+        .filter_map(|(&elem, cuts)| {
             let mut at: Vec<_> = cuts
-                .into_iter()
-                .filter_map(|(position, values)| {
-                    let values =
-                        values.map(|value| if value.is_finite() { value } else { f64::NAN });
+                .as_ref()?
+                .keys()
+                .filter_map(|&position| {
+                    let rows: smallvec::SmallVec<[_; 4]> = cases
+                        .iter()
+                        .map(|(members, k)| {
+                            Some((*members.get(&elem)?.as_ref()?.get(&position)?, *k))
+                        })
+                        .collect::<Option<_>>()?;
+                    let values = superpose_section_forces(rows.iter().copied()).map(|value| {
+                        if value.is_finite() {
+                            value
+                        } else {
+                            f64::NAN
+                        }
+                    });
                     values
                         .iter()
                         .any(|value| value.is_finite())

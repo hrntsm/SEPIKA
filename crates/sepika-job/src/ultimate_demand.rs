@@ -192,9 +192,10 @@ pub fn complete_ultimate_static_demand<F>(
 where
     F: FnMut(sepika_core::ids::LoadCaseId) -> Result<Vec<(ElemId, MemberForces)>, String>,
 {
-    let selected_terms = model
+    let selected = model
         .ultimate_gravity_combination
-        .and_then(|index| model.combinations.get(index))
+        .and_then(|index| model.combinations.get(index));
+    let selected_terms = selected
         .map(|combination| {
             combination
                 .terms
@@ -205,8 +206,9 @@ where
         })
         .unwrap_or_else(|| "unresolved".into());
     complete_static_demand(model, force_of).map_err(|error| {
+        let name = selected.map_or(String::new(), |c| format!("荷重組合せ「{}」 ", c.name));
         error.into_issue(&format!(
-            "mode=static_hinge purpose=frame_long selected_terms=[{selected_terms}]"
+            "{name}mode=static_hinge purpose=frame_long selected_terms=[{selected_terms}]"
         ))
     })
 }
@@ -230,7 +232,8 @@ where
             Some((elem.id, kind == sepika_design_jp::MemberKind::Girder))
         })
         .collect();
-    let mut combined: Option<Vec<(ElemId, MemberForces)>> = None;
+    let mut first: Option<Vec<(ElemId, MemberForces)>> = None;
+    let mut remaining = Vec::new();
     for &(case, factor) in &terms {
         let mut forces = force_of(case).map_err(|reason| {
             format!(
@@ -269,44 +272,37 @@ where
                 ));
             }
         }
-        if let Some(sum) = &mut combined {
-            if sum.len() != forces.len() {
+        if let Some(first) = &first {
+            if first.len() != forces.len() {
                 return Err(format!("gravity_grid_mismatch: case={}", case.0).into());
             }
-            for (id, mf) in sum {
-                let other = forces
-                    .iter()
-                    .find(|(candidate, _)| candidate == id)
-                    .ok_or_else(|| {
-                        DemandError::member(*id, format!("gravity_member_missing: case={}", case.0))
-                    })?;
-                if mf.at.len() != other.1.at.len()
-                    || mf.at.iter().zip(&other.1.at).any(|(a, b)| a.0 != b.0)
+            let forces = forces.into_iter().collect::<HashMap<_, _>>();
+            for (id, mf) in first {
+                let other = forces.get(id).ok_or_else(|| {
+                    DemandError::member(*id, format!("gravity_member_missing: case={}", case.0))
+                })?;
+                if mf.at.len() != other.at.len()
+                    || mf.at.iter().zip(&other.at).any(|(a, b)| a.0 != b.0)
                 {
                     return Err(DemandError::member(
                         *id,
                         format!("gravity_grid_mismatch: case={}", case.0),
                     ));
                 }
-                for ((_, a), (_, b)) in mf.at.iter_mut().zip(&other.1.at) {
-                    for (value, component) in a.iter_mut().zip(b) {
-                        *value += factor * component;
-                    }
-                }
             }
+            remaining.push((forces, factor));
         } else {
-            let mut initial = forces;
-            for (_, mf) in &mut initial {
-                for (_, f) in &mut mf.at {
-                    for v in f {
-                        *v *= factor;
-                    }
-                }
-            }
-            combined = Some(initial);
+            first = Some(forces);
         }
     }
-    let forces = combined.ok_or("gravity_terms_empty: 長期架構用termsがありません")?;
+    let mut forces = first.ok_or("gravity_terms_empty: 長期架構用termsがありません")?;
+    for (id, member) in &mut forces {
+        for (i, (_, values)) in member.at.iter_mut().enumerate() {
+            let rows = std::iter::once((*values, terms[0].1))
+                .chain(remaining.iter().map(|(case, k)| (case[id].at[i].1, *k)));
+            *values = sepika_solver::statics::linear::superpose_section_forces(rows);
+        }
+    }
     if let Some((member, _)) = forces
         .iter()
         .find(|(_, mf)| mf.at.iter().any(|(_, f)| f.iter().any(|v| !v.is_finite())))

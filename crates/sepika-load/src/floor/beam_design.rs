@@ -762,6 +762,19 @@ mod tests {
     }
 
     #[test]
+    fn joist_point_loads_keep_finite_deflections_when_span_cubed_over_ei_overflows() {
+        let center = [MemberLoadKind::Point { a: 1500.0, p: 0.24 }];
+        let pinned = simple_beam_extremes(&center, 3000.0, 1.0e-307, 1.0e7).unwrap();
+        assert!((pinned.deflection / 1.35e308 - 1.0).abs() < 1e-12);
+        let tip = [MemberLoadKind::Point {
+            a: 3000.0,
+            p: 0.018,
+        }];
+        let fixed = cantilever_extremes(&tip, 3000.0, 1.0e-307, 1.0e7).unwrap();
+        assert!((fixed.deflection / 1.62e308 - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
     fn beam_deflection_rejects_invalid_stiffness_and_nonfinite_integration() {
         let loads = [MemberLoadKind::Point {
             a: 2000.0,
@@ -783,6 +796,14 @@ mod tests {
             );
             assert_eq!(
                 extremes(&loads, 4000.0, 1.0e-300, 1.0),
+                Err("たわみ積分を有限値として算定できません")
+            );
+            let tiny_load = [MemberLoadKind::Point {
+                a: 2000.0,
+                p: 1.0e-100,
+            }];
+            assert_eq!(
+                extremes(&tiny_load, 4000.0, 1.0e300, 1.0),
                 Err("たわみ積分を有限値として算定できません")
             );
             assert!(extremes(&loads, 4000.0, f64::MIN_POSITIVE, 1.0).is_err());

@@ -1,5 +1,5 @@
 //! 開口を持つRC耐震壁とフレーム外雑壁を含む1層の立体架構。
-//! 壁の有無による周期差を調べるときは、両モデルに同じ節点質量を与える。
+//! 壁の有無による周期差を調べるときは、両モデルの水平並進質量をそろえる。
 
 use sepika_app::app::{test_support::select_holding_points, App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
@@ -912,7 +912,7 @@ fn enclosed_wall_shortens_period_with_equal_x_mass() {
     use sepika_core::dof::{Dof, DofMap, DOF_PER_NODE};
     use sepika_core::ids::StoryId;
     use sepika_core::model::{
-        Constraint, LoadCase, LoadCaseKind, MassMethod, NodalLoad, PanelZoneMode, PlateAssignment,
+        LoadCase, LoadCaseKind, MassMethod, NodalLoad, PanelZoneMode, PlateAssignment,
     };
     use sepika_element::behavior::MassOption;
     use sepika_solver::common::{assemble::assemble_global_m, constraint::Reducer};
@@ -920,7 +920,8 @@ fn enclosed_wall_shortens_period_with_equal_x_mass() {
     const TOP: NodeId = NodeId(4);
     const TOP_SLAVES: [NodeId; 3] = [NodeId(5), NodeId(6), NodeId(7)];
     const LOAD: LoadCaseId = LoadCaseId(0);
-    const MASS_T: f64 = 2.0;
+    const MASS_X_T: f64 = 10.0;
+    const MASS_Y_T: f64 = 5.0;
     const FORCE_X_N: f64 = 1000.0;
 
     let mut with_wall = wall_bay_app();
@@ -934,16 +935,8 @@ fn enclosed_wall_shortens_period_with_equal_x_mass() {
     for node in [TOP].into_iter().chain(TOP_SLAVES) {
         let restraint = &mut model.nodes[node.index()].restraint;
         restraint.set_free(Dof::Ux);
-        // 階地震力を伝える剛床では、直交方向の水平拘束も解析前チェックで拒否される。
         restraint.set_free(Dof::Uy);
     }
-    // 自動生成した剛床代表節点には壁重量を含む質量が入るため、代表節点を直接指定する。
-    model.constraints.push(Constraint::rigid_diaphragm(
-        StoryId(1),
-        TOP,
-        TOP_SLAVES.to_vec(),
-    ));
-    model.nodes[TOP.index()].mass = Some([MASS_T, 0.0, 0.0, 0.0, 0.0, 0.0]);
     model.load_cases.push(LoadCase {
         id: LOAD,
         name: "周期比較用のX方向節点力".into(),
@@ -988,6 +981,18 @@ fn enclosed_wall_shortens_period_with_equal_x_mass() {
         app.run_preparation();
         assert_eq!(app.core.scoped.last_error, None, "準備計算");
         assert_eq!(app.core.model.mass_method, MassMethod::LumpedOnly);
+        let model = &mut app.core.model;
+        let master = model.diaphragms_of(StoryId(1)).next().unwrap().master;
+        assert!(model.generated_masters.contains(&master));
+        let rep = &mut model.nodes[master.index()];
+        rep.restraint.set_fixed(Dof::Rz);
+        // 自動生成した質量は再準備で更新されるため、不足分だけを柱頭に加える。
+        let [mx_t, my_t, ..] = rep.mass.unwrap();
+        assert!(mx_t < MASS_X_T && my_t < MASS_Y_T);
+        model.nodes[TOP.index()].mass =
+            Some([MASS_X_T - mx_t, MASS_Y_T - my_t, 0.0, 0.0, 0.0, 0.0]);
+        app.run_preparation();
+        assert_eq!(app.core.scoped.last_error, None, "質量をそろえた再準備");
 
         let (expanded, _, _) = sepika_core::wall_expand::expand_wall_elements(&app.core.model);
         let dofmap = DofMap::build(&expanded);
@@ -995,7 +1000,7 @@ fn enclosed_wall_shortens_period_with_equal_x_mass() {
         assert_eq!(reducer.n_indep, 2);
         let [x, y] = [Dof::Ux, Dof::Uy].map(|dof| {
             let active = dofmap
-                .active(TOP.index() * DOF_PER_NODE + dof as usize)
+                .active(master.index() * DOF_PER_NODE + dof as usize)
                 .unwrap();
             let [(independent, coefficient)] = reducer.t_rows[active as usize].as_slice() else {
                 panic!("剛床代表節点の {dof:?} が独立していない");
@@ -1007,10 +1012,9 @@ fn enclosed_wall_shortens_period_with_equal_x_mass() {
         let mass = assemble_global_m(&expanded, &dofmap, MassOption::Consistent).unwrap();
         let mass = reducer.reduce_k(&mass);
         let mass_at = |i, j| mass.get(i, j).copied().unwrap_or(0.0);
-        assert_eq!(
-            [mass_at(x, x), mass_at(x, y), mass_at(y, x), mass_at(y, y)],
-            [MASS_T, 0.0, 0.0, 0.0]
-        );
+        assert!((mass_at(x, x) - MASS_X_T).abs() < 1e-12);
+        assert!((mass_at(y, y) - MASS_Y_T).abs() < 1e-12);
+        assert_eq!([mass_at(x, y), mass_at(y, x)], [0.0; 2]);
 
         app.run_linear_static(LOAD);
         assert_eq!(app.core.scoped.last_error, None, "静的解析");
@@ -1021,7 +1025,8 @@ fn enclosed_wall_shortens_period_with_equal_x_mass() {
         }
         assert!(ux_mm.is_finite() && ux_mm > 0.0, "X方向変位 {ux_mm}");
 
-        app.run_eigen(1);
+        assert!(disp[TOP.index()][1].abs() < 1e-12);
+        app.run_eigen(2);
         assert_eq!(app.core.scoped.last_error, None, "固有値解析");
         let modal = app
             .core
@@ -1032,25 +1037,25 @@ fn enclosed_wall_shortens_period_with_equal_x_mass() {
             .modal
             .as_ref()
             .unwrap();
-        let [period_s] = modal.period.as_slice() else {
-            panic!("X方向の1モードが必要: {:?}", modal.period);
-        };
-        let [[mass_x_t, mass_y_t, mass_z_t]] = modal.effective_mass.as_slice() else {
-            panic!("X方向の1モードが必要: {:?}", modal.effective_mass);
-        };
-        assert!(
-            (mass_x_t / MASS_T - 1.0).abs() < 1e-6,
-            "X方向の解析質量 {mass_x_t} t"
-        );
-        assert_eq!([*mass_y_t, *mass_z_t], [0.0; 2]);
+        // 壁を加えると X と Y のモード順が入れ替わる。
+        let mut x_modes = modal
+            .period
+            .iter()
+            .zip(&modal.effective_mass)
+            .filter(|(_, mass)| mass[0] > mass[1]);
+        let (&period_s, &[mass_x_t, mass_y_t, mass_z_t]) = x_modes.next().expect("X方向のモード");
+        assert!(x_modes.next().is_none());
+        assert!((mass_x_t / MASS_X_T - 1.0).abs() < 1e-6);
+        assert!(mass_y_t.abs() / MASS_Y_T < 1e-6);
+        assert_eq!(mass_z_t, 0.0);
 
         let stiffness_n_per_mm = FORCE_X_N / ux_mm;
-        let expected_period_s = std::f64::consts::TAU * (MASS_T / stiffness_n_per_mm).sqrt();
+        let expected_period_s = std::f64::consts::TAU * (MASS_X_T / stiffness_n_per_mm).sqrt();
         assert!(
             (period_s / expected_period_s - 1.0).abs() < 1e-6,
-            "周期 {period_s} s、静的柔性と節点質量からの期待値 {expected_period_s} s"
+            "周期 {period_s} s、静的柔性と水平並進質量からの期待値 {expected_period_s} s"
         );
-        (stiffness_n_per_mm, *period_s)
+        (stiffness_n_per_mm, period_s)
     };
 
     let (k_with, t_with) = observe(&mut with_wall);

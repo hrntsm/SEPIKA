@@ -2470,6 +2470,8 @@ fn test_apply_prepared_model_roundtrip_with_generated_masters_and_records() {
         input_key: vec![1],
         output_key: vec![2],
         released_nodes: Vec::new(),
+        master_coupling_t_mm: Vec::new(),
+        former_masters: Vec::new(),
         calculated_weights: vec![(StoryId(0), 1000.0)],
         automatic_node_stories: Vec::new(),
         automatic_diaphragms: vec![constraint.clone()],

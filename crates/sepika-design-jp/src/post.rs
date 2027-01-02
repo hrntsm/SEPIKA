@@ -3,7 +3,9 @@
 use crate::{CheckKind, CheckOutcome, DesignCtx, LoadTerm, MemberForcesAt, MemberKind};
 use sepika_core::load_combo::effective_combination_terms;
 use sepika_core::model::{BeamSupport, LoadCaseKind, LoadPurpose, Model, SecondaryMember};
-use sepika_load::floor::response::{beam_response, BeamResponse, Polynomial, SectionForces};
+use sepika_load::floor::response::{
+    beam_response, projected_beam_response, BeamResponse, Polynomial, SectionForces,
+};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostPositionResult {
@@ -178,14 +180,15 @@ fn resultant_displacement(y: &BeamResponse, z: &BeamResponse) -> Result<f64, Str
     let mut resultant_mm = 0.0_f64;
     for w in knots.windows(2) {
         let range = [w[0], w[1]];
-        let dy = y.interval_from(w[0]).displacement_on(range);
-        let dz = z.interval_from(w[0]).displacement_on(range);
+        let ([dy, dz], exponent) = y
+            .interval_from(w[0])
+            .paired_displacement_on(z.interval_from(w[0]), range);
         let squared = squared_norm(&dy, &dz);
         for t in squared
             .extrema_positions(0.0, 1.0)
             .ok_or("応答・検定の評価位置を有限値で算定できません")?
         {
-            let delta = dy.value(t).hypot(dz.value(t));
+            let delta = libm::ldexp(dy.value(t).hypot(dz.value(t)), exponent);
             if !delta.is_finite() {
                 return Err("同位置合成変位を有限値で算定できません".into());
             }
@@ -424,10 +427,8 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 }
                 has_lateral = true;
                 for (axis, d) in [strong, weak].iter().enumerate() {
-                    lateral[axis]
-                        .push(load.load.scaled(
-                            factor * (load.direction[0] * d[0] + load.direction[1] * d[1]),
-                        ));
+                    let projection = load.direction[0] * d[0] + load.direction[1] * d[1];
+                    lateral[axis].push((&load.load, factor, projection));
                 }
             }
         }
@@ -450,8 +451,8 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
             let [(y, strong_mm), (z, weak_mm)] =
                 [("強軸", &lateral[0], sec.iy), ("弱軸", &lateral[1], sec.iz)].map(
                     |(axis, loads, inertia)| {
-                        let response = match beam_response(
-                            loads,
+                        let response = match projected_beam_response(
+                            loads.iter().copied(),
                             l,
                             mat.young * inertia,
                             input.lateral_support,
@@ -477,6 +478,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 );
             let axes_mm = [strong_mm, weak_mm];
             let resultant_mm = match (&y, &z, axes_mm) {
+                (_, _, [Some(delta), Some(0.0)] | [Some(0.0), Some(delta)]) => Some(delta),
                 (Some(y), Some(z), [Some(_), Some(_)]) => match resultant_displacement(y, z) {
                     Ok(delta) => Some(delta),
                     Err(reason) => {
@@ -1247,11 +1249,167 @@ mod tests {
     }
 
     #[test]
-    fn displacement_overflow_keeps_finite_reactions_and_moment() {
+    fn tiny_stiffness_keeps_finite_displacement_when_polynomial_coefficients_overflow() {
         let mut m = fixture::steel_post_model();
         let dead = m.post_design_inputs[0].lateral_loads[0].case;
         m.combinations[0].terms = vec![(dead, 1.0)];
         m.materials[0].young = 2.05e-303;
+        let r = run(&m);
+        let c = &r.combinations[0];
+        let displacement = c.displacement.as_ref().unwrap();
+        let strong_mm = displacement.axes_mm[0].unwrap();
+        assert!((strong_mm / 4.462_086_848_252_602e307 - 1.0).abs() < 1e-12);
+        assert_eq!(displacement.axes_mm[1], Some(0.0));
+        assert_eq!(displacement.resultant_mm, Some(strong_mm));
+        assert!((c.deflection_ratio.unwrap() / 3.718_405_706_877_168e306 - 1.0).abs() < 1e-12);
+        assert_eq!(c.lateral_reactions, Some([[3000.0, 0.0]; 2]));
+    }
+
+    #[test]
+    fn cantilever_keeps_finite_tip_displacement_with_widely_separated_loads() {
+        let mut m = fixture::steel_post_model();
+        let input = &mut m.post_design_inputs[0];
+        input.lateral_support = BeamSupport::FixedStart;
+        let mut tip = input.lateral_loads[0].clone();
+        tip.load = MemberLoadKind::Point {
+            a: 3000.0,
+            p: 1e160,
+        };
+        input.lateral_loads[0].load = MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 3000.0,
+            w1: 1e-180,
+            w2: 1e-180,
+        };
+        input.lateral_loads.push(tip);
+        let r = run(&m);
+        let d = r.combinations[0].displacement.as_ref().unwrap();
+        assert!((d.axes_mm[0].unwrap() / 1.903_823_721_921_110_4e157 - 1.0).abs() < 1e-12);
+        assert_eq!(d.resultant_mm, d.axes_mm[0]);
+    }
+
+    #[test]
+    fn subnormal_lateral_loads_keep_finite_deflection_and_support_forces() {
+        let mut m = fixture::steel_post_model();
+        m.materials[0].young = 2.05e-303;
+        let p_n = f64::from_bits(1);
+        m.post_design_inputs[0].lateral_support = BeamSupport::FixedStart;
+        m.post_design_inputs[0].lateral_loads[0].load = MemberLoadKind::Point { a: 3000.0, p: p_n };
+        let r = run(&m);
+        let c = &r.combinations[0];
+        let d = c.displacement.as_ref().unwrap();
+        assert!((d.axes_mm[0].unwrap() / 9.406_138_967_388_391e-19 - 1.0).abs() < 1e-12);
+        assert_eq!(d.resultant_mm, d.axes_mm[0]);
+        assert_eq!(c.lateral_reactions, Some([[p_n, 0.0], [0.0, 0.0]]));
+        assert_eq!(c.support_moments, Some([[-3000.0 * p_n, 0.0], [0.0, 0.0]]));
+
+        let w_n_per_mm = f64::from_bits(1);
+        m.post_design_inputs[0].lateral_support = BeamSupport::Pinned;
+        m.post_design_inputs[0].lateral_loads[0].load = MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 3000.0,
+            w1: w_n_per_mm,
+            w2: w_n_per_mm,
+        };
+        let r = run(&m);
+        let c = &r.combinations[0];
+        let d = c.displacement.as_ref().unwrap();
+        assert!((d.axes_mm[0].unwrap() / 1.102_281_910_240_827e-16 - 1.0).abs() < 1e-12);
+        assert_eq!(d.resultant_mm, d.axes_mm[0]);
+        assert_eq!(c.lateral_reactions, Some([[1500.0 * w_n_per_mm, 0.0]; 2]));
+    }
+
+    #[test]
+    fn near_support_point_load_keeps_the_finite_tip_deflection() {
+        let mut m = fixture::steel_post_model();
+        m.materials[0].young = 2.05e-303;
+        m.post_design_inputs[0].lateral_support = BeamSupport::FixedStart;
+        m.post_design_inputs[0].lateral_loads[0].load = MemberLoadKind::Point {
+            a: 0.00003,
+            p: f64::MIN_POSITIVE,
+        };
+        let r = run(&m);
+        let d = r.combinations[0].displacement.as_ref().unwrap();
+        assert!((d.axes_mm[0].unwrap() / 6.354_222_571_098_079e-19 - 1.0).abs() < 1e-12);
+        assert_eq!(d.resultant_mm, d.axes_mm[0]);
+    }
+
+    #[test]
+    fn load_at_fixed_end_keeps_tip_displacement_and_transfers_to_bolts() {
+        let mut m = fixture::steel_post_model();
+        m.materials[0].young = 2.05e-303;
+        let input = &mut m.post_design_inputs[0];
+        input.lateral_support = BeamSupport::FixedEnd;
+        input.web_bolts = Some(sepika_core::model::SecondaryBoltConnection {
+            count: 2,
+            ..Default::default()
+        });
+        let mut on_support = input.lateral_loads[0].clone();
+        on_support.load = MemberLoadKind::Point { a: 3000.0, p: 1.0 };
+        input.lateral_loads.push(on_support);
+        input.lateral_loads[0].load = MemberLoadKind::Point {
+            a: 0.0,
+            p: f64::from_bits(1),
+        };
+        let r = run(&m);
+        let c = &r.combinations[0];
+        let d = c.displacement.as_ref().unwrap();
+        assert!((d.axes_mm[0].unwrap() / 9.406_138_967_388_391e-19 - 1.0).abs() < 1e-12);
+        assert_eq!(d.resultant_mm, d.axes_mm[0]);
+        assert_eq!(c.lateral_reactions, Some([[0.0; 2], [1.0, 0.0]]));
+        assert_eq!(c.bolts.as_ref().unwrap().resultant_n(1), Some(1.0));
+    }
+
+    #[test]
+    fn subnormal_point_load_preserves_both_projections_before_integration() {
+        let mut m = fixture::steel_post_model();
+        m.materials[0].young = 2.05e-303;
+        let input = &mut m.post_design_inputs[0];
+        input.lateral_support = BeamSupport::FixedStart;
+        input.lateral_loads[0].direction = [0.96, 0.28];
+        input.lateral_loads[0].load = MemberLoadKind::Point {
+            a: 3000.0,
+            p: f64::from_bits(1),
+        };
+        let r = run(&m);
+        let d = r.combinations[0].displacement.as_ref().unwrap();
+        assert!((d.axes_mm[0].unwrap() / 9.029_893_408_692_856e-19 - 1.0).abs() < 1e-12);
+        assert!((d.axes_mm[1].unwrap() / 8.013_935_926_828_067e-19 - 1.0).abs() < 1e-12);
+        assert!((d.resultant_mm.unwrap() / 1.207_319_941_074_694_4e-18 - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn biaxial_displacement_retains_finite_components_when_only_the_resultant_overflows() {
+        let mut m = fixture::steel_post_model();
+        m.combinations[0].name = "二方向の横荷重".into();
+        m.post_design_inputs[0].lateral_loads[0].direction = [0.96, 0.28];
+        m.materials[0].young = 2.05e-303;
+        let r = run(&m);
+        let d = r.combinations[0].displacement.as_ref().unwrap();
+        assert!((d.resultant_mm.unwrap() / 5.727_287_731_321_115e307 - 1.0).abs() < 1e-12);
+
+        m.materials[0].young = 6e-304;
+        let r = run(&m);
+        let c = &r.combinations[0];
+        let d = c.displacement.as_ref().unwrap();
+        assert!((d.axes_mm[0].unwrap() / 1.463_564_486_226_853_4e308 - 1.0).abs() < 1e-12);
+        assert!((d.axes_mm[1].unwrap() / 1.298_898_169_286_462_2e308 - 1.0).abs() < 1e-12);
+        assert!(d.resultant_mm.is_none());
+        assert!(c.deflection_ratio.is_none());
+        assert_eq!(c.name, "二方向の横荷重");
+        assert!(c
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("合成変位が未算定")));
+        assert!(!r.complete());
+    }
+
+    #[test]
+    fn displacement_overflow_keeps_finite_reactions_and_moment() {
+        let mut m = fixture::steel_post_model();
+        let dead = m.post_design_inputs[0].lateral_loads[0].case;
+        m.combinations[0].terms = vec![(dead, 1.0)];
+        m.materials[0].young = 2.05e-304;
         let r = run(&m);
         let c = &r.combinations[0];
         let gravity = c.gravity_reactions.unwrap();
@@ -1279,13 +1437,13 @@ mod tests {
     #[test]
     fn nonfinite_weak_axis_displacement_keeps_finite_strong_axis_displacement() {
         let mut m = fixture::steel_post_model();
-        m.materials[0].young = 2.05e-303;
+        m.materials[0].young = 1.025e-303;
         m.post_design_inputs[0].lateral_loads[0].direction = [0.01, 0.9999_f64.sqrt()];
         let r = run(&m);
         let c = &r.combinations[0];
         let displacement = c.displacement.as_ref().unwrap();
         let strong_mm = displacement.axes_mm[0].unwrap();
-        assert!((strong_mm / 4.462086848252602e305 - 1.0).abs() < 1e-8);
+        assert!((strong_mm / 8.924_173_696_505_203e305 - 1.0).abs() < 1e-12);
         assert!(displacement.axes_mm[1].is_none());
         assert!(displacement.resultant_mm.is_none());
         assert!(c.deflection_ratio.is_none());

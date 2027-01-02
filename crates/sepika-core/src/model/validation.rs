@@ -286,6 +286,13 @@ impl Model {
             for entry in &record.released_nodes {
                 self.check_node(format_args!("剛床解除の節点"), entry.node)?;
             }
+            for &(master, _) in &record.master_coupling_t_mm {
+                self.check_node(format_args!("剛床質量の連成項の代表節点"), master)?;
+            }
+            for &(master, former) in &record.former_masters {
+                self.check_node(format_args!("剛床の専用代表節点"), master)?;
+                self.check_node(format_args!("剛床の旧代表節点"), former)?;
+            }
             for &(node, story) in &record.automatic_node_stories {
                 self.check_node(format_args!("自動所属の節点"), node)?;
                 self.check_story(format_args!("自動所属の階"), story)?;

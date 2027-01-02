@@ -814,6 +814,13 @@ impl Model {
             for entry in &mut record.released_nodes {
                 f(&mut entry.node);
             }
+            for (master, _) in &mut record.master_coupling_t_mm {
+                f(master);
+            }
+            for (master, former) in &mut record.former_masters {
+                f(master);
+                f(former);
+            }
             for (node, _) in &mut record.automatic_node_stories {
                 f(node);
             }
@@ -2042,6 +2049,12 @@ pub struct SeismicWeightGeneration {
     pub calculated_weights: Vec<(StoryId, f64)>,
     #[serde(default)]
     pub released_nodes: Vec<ReleasedNodeWeight>,
+    /// 代表節点に集約した質量の [Ux–Rz, Uy–Rz] 連成項 [t·mm]。
+    #[serde(default)]
+    pub master_coupling_t_mm: Vec<(NodeId, [f64; 2])>,
+    /// 専用代表と旧代表の対応。所属節点へ変更した後も旧代表の拘束を検査する。
+    #[serde(default)]
+    pub former_masters: Vec<(NodeId, NodeId)>,
     #[serde(default)]
     pub automatic_diaphragms: Vec<Constraint>,
     /// 自動所属の反映記録。変更された明示所属と区別する。
@@ -2054,6 +2067,9 @@ impl SeismicWeightGeneration {
     /// 削除された節点を含む生成由来を除外し、再採番後の別節点との誤照合を防ぐ。
     pub fn retain_node_references(&mut self, mut keep: impl FnMut(NodeId) -> bool) {
         self.released_nodes.retain(|e| keep(e.node));
+        self.master_coupling_t_mm.retain(|(id, _)| keep(*id));
+        self.former_masters
+            .retain(|(master, former)| keep(*master) && keep(*former));
         self.automatic_node_stories.retain(|(node, _)| keep(*node));
         self.automatic_diaphragms
             .retain(|constraint| match constraint {

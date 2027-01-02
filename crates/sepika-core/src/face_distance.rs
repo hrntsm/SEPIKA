@@ -444,11 +444,11 @@ pub fn girder_column_face_misses_due_to_offset(
 
 fn axis_direction(a: [f64; 3], b: [f64; 3]) -> Result<[f64; 3], String> {
     let delta = vec3::sub(b, a);
-    let len = vec3::norm(delta);
-    if !len.is_finite() || len <= 1e-12 {
+    let length_mm = vec3::dist(a, b);
+    if !length_mm.is_finite() || length_mm <= 1e-12 {
         return Err("材軸長が不正です".into());
     }
-    Ok(vec3::scale(delta, 1.0 / len))
+    Ok(vec3::scale(delta, 1.0 / length_mm))
 }
 
 fn section_frame(axis: [f64; 3], reference: [f64; 3]) -> Result<[[f64; 3]; 2], String> {
@@ -1165,6 +1165,13 @@ mod tests {
             error.contains("大梁 0") && error.contains("7000") && error.contains("6000"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn フェース距離の材軸方向は極大長を扱い下限以下を除く() {
+        let [x, y, z] = axis_direction([0.0; 3], [3e155, 4e155, 0.0]).unwrap();
+        assert!((x - 0.6).abs() < 1e-15 && (y - 0.8).abs() < 1e-15 && z == 0.0);
+        assert!(axis_direction([0.0; 3], [1e-12, 0.0, 0.0]).is_err());
     }
 
     #[test]

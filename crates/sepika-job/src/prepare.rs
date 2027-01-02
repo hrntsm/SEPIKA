@@ -664,7 +664,14 @@ fn prepare_work_model(
             Err(error) => {
                 let reason = format!("地震用重量を再生成できません: {error}");
                 story_weights = Err(reason.clone());
-                if model.story_plans.iter().any(|p| p.groups.is_some()) {
+                if model.story_plans.iter().any(|p| p.groups.is_some())
+                    || model.constraints.iter().any(|c| {
+                        matches!(c,
+                        sepika_core::model::Constraint::RigidDiaphragm {master,..}
+                        if !model.generated_masters.contains(master)
+                            || model.seismic_weight_generation.as_ref().is_some_and(|r| r.former_masters.iter().any(|(m, _)| m == master)))
+                    })
+                {
                     return Err(JobError::InvalidInput(reason));
                 }
                 invalidate_generated_weights(model);
@@ -814,6 +821,8 @@ fn invalidate_generated_weights(model: &mut Model) {
             input_key: Vec::new(),
             output_key: Vec::new(),
             released_nodes: Vec::new(),
+            master_coupling_t_mm: Vec::new(),
+            former_masters: Vec::new(),
             calculated_weights: Vec::new(),
             automatic_node_stories: Vec::new(),
             automatic_diaphragms: Vec::new(),
@@ -824,6 +833,7 @@ fn invalidate_generated_weights(model: &mut Model) {
     record.output_key.clear();
     record.calculated_weights.clear();
     record.released_nodes.clear();
+    record.master_coupling_t_mm.clear();
 }
 
 /// 失敗した準備で旧自動地震力を使用させない。手入力荷重は保持する。
@@ -1224,6 +1234,8 @@ mod tests {
                         input_key: vec![1, 2],
                         output_key: vec![3, 4],
                         released_nodes: Vec::new(),
+                        master_coupling_t_mm: Vec::new(),
+                        former_masters: Vec::new(),
                         calculated_weights: vec![(sepika_core::ids::StoryId(0), 1234.0)],
                         automatic_node_stories: Vec::new(),
                         automatic_diaphragms: vec![],

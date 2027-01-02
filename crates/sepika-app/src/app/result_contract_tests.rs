@@ -1037,6 +1037,76 @@ fn direct_secondary_beam_design_rejects_used_finite_unresolvable_local_frame() {
 }
 
 #[test]
+fn ovika_combination_cancellation_and_reaction_overflow_keep_independent_forces() {
+    let mut model = crate::sample::portal_frame();
+    model.panel_zone = sepika_core::model::PanelZoneMode::None;
+    let [a, c] = ["A", "C"].map(|name| {
+        let mut case = model.load_cases[0].clone();
+        let id = LoadCaseId(model.load_cases.len() as u32);
+        case.id = id;
+        case.name = name.into();
+        model.load_cases.push(case);
+        id
+    });
+    let b = LoadCaseId(0);
+    model
+        .combinations
+        .push(sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: true,
+            name: "反力の相殺".into(),
+            terms: vec![(a, 1e20), (b, 1.), (c, -1e20)],
+        });
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.core.analysis_cfg.threads = 1;
+    app.run_static_all();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    let (mut loaded, path) = restore(
+        &app,
+        Some(ANALYSIS_CONTRACT_VERSION),
+        Some(DESIGN_CONTRACT_VERSION),
+        "combination-cancellation",
+    );
+    std::fs::remove_file(path).unwrap();
+    let bundle = loaded.core.scoped.results.as_mut().unwrap();
+    let base = &bundle
+        .statics
+        .iter()
+        .find(|(id, _)| *id == StaticCaseKey::User(b))
+        .unwrap()
+        .1;
+    let expected = base.member_forces[0].1.at.clone();
+    assert!(expected.iter().any(|(_, row)| row[0].abs() > 1.0));
+    let result = bundle.display_combination(0).unwrap();
+    assert_eq!(result.member_forces[0].1.at, expected);
+    assert_eq!(
+        result.support_reactions.as_ref().unwrap().nodes,
+        base.support_reactions.as_ref().unwrap().nodes
+    );
+
+    let case = &mut bundle
+        .statics_mut()
+        .iter_mut()
+        .find(|(id, _)| *id == StaticCaseKey::User(a))
+        .unwrap()
+        .1;
+    case.support_reactions.as_mut().unwrap().nodes[0].1[0] = f64::MAX;
+    let err = bundle.display_combination(0).unwrap_err();
+    assert!(
+        err.contains("反力の相殺") && err.contains("支点反力") && err.contains("非有限"),
+        "{err}"
+    );
+    let partial = bundle.combined(0).unwrap();
+    assert_eq!(partial.member_forces[0].1.at, expected);
+    assert!(partial.support_reactions.is_none());
+}
+
+#[test]
 fn ovika_preserves_girder_column_face_and_column_end_forces_for_case_and_combination() {
     use sepika_core::model::{LoadCombination, MemberLoad, MemberLoadKind, PanelZoneMode};
 

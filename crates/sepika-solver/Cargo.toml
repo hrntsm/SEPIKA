@@ -12,6 +12,8 @@ sepika-material = { path = "../sepika-material" }
 sepika-element = { path = "../sepika-element" }
 sepika-load   = { path = "../sepika-load" }
 faer      = { workspace = true, features = ["std", "sparse-linalg"] }
+num-rational = "0.4"
+num-traits = "0.2"
 rayon     = { workspace = true }
 smallvec  = { workspace = true }
 thiserror = { workspace = true }
