@@ -171,7 +171,7 @@ fn nonlinear_time_history_rejects_duplicate_numbers_even_without_gravity() {
     let newmark = NewmarkCfg::average_accel();
     let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
     let cfg = NonlinearThCfg {
-        apply_long_term: false,
+        gravity_terms: &[],
         ..Default::default()
     };
     let elements = prepare_nonlinear_elements(&model, AnalysisKind::TimeHistory).unwrap();
@@ -235,16 +235,18 @@ fn automatic_load_case_uses_a_free_number_without_changing_existing_loads() {
 
 #[test]
 fn unique_nonconsecutive_numbers_preserve_static_and_initial_gravity_forces() {
-    let model = loaded_column();
+    let mut model = loaded_column();
+    model.combinations = vec![LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
+        name: "長期".into(),
+        terms: vec![(LIVE, 0.5), (DEAD, 1.0), (LIVE, 0.5)],
+    }];
+    model.ultimate_gravity_combination = Some(0);
     let single = compute_linear_static(model.clone(), DEAD).unwrap();
     let combined = Analysis::prepare(&model)
         .unwrap()
-        .linear_combination(&LoadCombination {
-            id: sepika_core::ids::LoadCombinationId(0),
-            display_only: false,
-            name: "長期".into(),
-            terms: vec![(LIVE, 0.5), (DEAD, 1.0), (LIVE, 0.5)],
-        })
+        .linear_combination(&model.combinations[0])
         .unwrap();
     let (settings, wave) = stationary_wave();
     let history = compute_time_history(model, settings, wave).unwrap();
@@ -288,3 +290,67 @@ fn design_distinguishes_current_conditions_from_ambiguous_recorded_loads() {
 }
 
 include!("support/combined.rs");
+
+#[test]
+fn 保存した長期架構用組合せの有効項だけを無加振時の初期内力に含める() {
+    let mut model = loaded_column();
+    for (id, kind) in [
+        (8, LoadCaseKind::Snow),
+        (9, LoadCaseKind::Other),
+        (10, LoadCaseKind::Live),
+    ] {
+        let mut extra = model.load_cases[0].clone();
+        extra.id = LoadCaseId(id);
+        extra.kind = kind;
+        extra.name = format!("追加荷重{id}");
+        model.load_cases.push(extra);
+    }
+    let snow = LoadCaseId(8);
+    let mut terms = vec![(LIVE, 0.5), (DEAD, 1.0), (LIVE, 0.5), (LoadCaseId(9), 0.)];
+    for (index, factor) in [0.0, 0.7, 1.0].into_iter().enumerate() {
+        terms.push((snow, factor));
+        model.combinations.push(LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(index as u32),
+            name: format!("積雪係数{factor}"),
+            display_only: false,
+            terms: terms.clone(),
+        });
+        terms.pop();
+    }
+    let (mut settings, wave) = stationary_wave();
+    settings.push_apply_long_term = false;
+    for (index, expected_n) in [(0, 30_000.), (1, 44_000.)] {
+        model.ultimate_gravity_combination = Some(index);
+        let history = compute_time_history(model.clone(), settings, wave.clone()).unwrap();
+        let mut expected = vec![(DEAD, 1.), (LIVE, 1.)];
+        if index == 1 {
+            expected.push((snow, 0.7));
+        }
+        assert_eq!(history.gravity_terms, expected);
+        for frame in history.recording.unwrap().member_forces {
+            let values = frame[0].as_ref().unwrap().at[0].1;
+            assert!((values[1].hypot(values[2]) - expected_n).abs() < 1.);
+        }
+    }
+    for (selection, reason) in [
+        (None, "gravity_combination_missing"),
+        (Some(3), "gravity_combination_missing"),
+        (Some(2), "gravity_combination_unsupported"),
+    ] {
+        model.ultimate_gravity_combination = selection;
+        let err = compute_time_history(model.clone(), settings, wave.clone()).unwrap_err();
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+    settings.push_apply_long_term = true;
+    settings.th_apply_long_term = false;
+    let off = compute_time_history(model, settings, wave).unwrap();
+    assert!(!off.applied_long_term && off.gravity_terms.is_empty());
+    assert_eq!(
+        off.recording.unwrap().member_forces[0][0]
+            .as_ref()
+            .unwrap()
+            .at[0]
+            .1,
+        [0.; 6]
+    );
+}

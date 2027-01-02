@@ -7,36 +7,6 @@ use sepika_element::factory::StrengthBasis;
 use sepika_element::wall::static_face::StaticWallFace;
 use sepika_element::wall::wall_element::WallElement;
 
-pub(crate) fn resolve_with_gravity_terms(
-    model: &Model,
-    terms: &[(LoadCaseId, f64)],
-    seismic: [&LoadCase; 2],
-) -> Result<Vec<(ElemId, [f64; 2])>, String> {
-    let mut work = model.clone();
-    work.load_cases
-        .retain(|case| terms.iter().any(|(id, _)| *id == case.id) || !case.kind.is_long_term());
-    for case in &mut work.load_cases {
-        let Some((_, factor)) = terms.iter().find(|(id, _)| *id == case.id) else {
-            continue;
-        };
-        for load in &mut case.nodal {
-            load.scale(*factor);
-        }
-        for load in &mut case.member {
-            load.kind = load.kind.scaled(*factor);
-        }
-    }
-    resolve_reference(&work, !terms.is_empty(), Some(seismic))
-}
-
-/// 対象壁がなければ静的求解・Ai生成を行わない。全壁の正負が成功した場合だけ値を返す。
-pub(crate) fn resolve(
-    model: &Model,
-    apply_long_term: bool,
-) -> Result<Vec<(ElemId, [f64; 2])>, String> {
-    resolve_reference(model, apply_long_term, None)
-}
-
 fn reference_walls(model: &Model) -> impl Iterator<Item = &sepika_core::model::ElementData> {
     model.elements.iter().filter(|w| {
         w.kind == ElementKind::Wall
@@ -50,9 +20,9 @@ pub fn needs_wall_reference(model: &Model) -> bool {
     reference_walls(model).next().is_some()
 }
 
-fn resolve_reference(
+pub(crate) fn resolve_reference(
     model: &Model,
-    apply_long_term: bool,
+    gravity: &LoadCase,
     seismic: Option<[&LoadCase; 2]>,
 ) -> Result<Vec<(ElemId, [f64; 2])>, String> {
     let walls: Vec<_> = reference_walls(model).collect();
@@ -70,22 +40,8 @@ fn resolve_reference(
         .iter()
         .map(|wall| StaticWallFace::new(wall, model).map_err(|error| rc_context(error.to_string())))
         .collect::<Result<_, _>>()?;
-    let mut gravity = LoadCase {
-        origin: Default::default(),
-        id: LoadCaseId(0),
-        name: format!("{wall_kind}一次参照G"),
-        kind: LoadCaseKind::Dead,
-        nodal: Vec::new(),
-        member: Vec::new(),
-    };
-    if apply_long_term {
-        for case in model.load_cases.iter().filter(|c| c.kind.is_long_term()) {
-            gravity.nodal.extend(case.nodal.clone());
-            gravity.member.extend(case.member.clone());
-        }
-    }
     for face in &rc_faces {
-        face.ensure_loads(std::slice::from_ref(&gravity), true)
+        face.ensure_loads(std::slice::from_ref(gravity), true)
             .map_err(rc_context)?;
     }
     // Wallへの直接荷重は既存組立の対象外なので、後続run荷重でも読み飛ばしを許さない。
@@ -112,7 +68,7 @@ fn resolve_reference(
     };
     let mut reference_model = model.clone();
     reference_model.combinations.clear();
-    reference_model.load_cases = vec![gravity];
+    reference_model.load_cases = vec![gravity.clone()];
     for w in &walls {
         let g = sepika_core::model::wall_element_geometry(w, model).ok_or("壁方向が不明です")?;
         for sign in [1.0, -1.0] {
@@ -229,6 +185,17 @@ mod tests {
         SeismicDir,
     };
     use sepika_core::model::{MemberLoad, MemberLoadKind, NodalLoad};
+    fn resolve(model: &Model, enabled: bool) -> Result<Vec<(ElemId, [f64; 2])>, String> {
+        let terms: Vec<_> = model
+            .load_cases
+            .iter()
+            .filter(|case| enabled && matches!(case.kind, LoadCaseKind::Dead | LoadCaseKind::Live))
+            .map(|case| (case.id, 1.0))
+            .collect();
+        let gravity = crate::nonlinear::gravity_case(model, &terms)?;
+        resolve_reference(model, &gravity, None)
+    }
+
     fn close(actual: f64, expected: f64) {
         assert!(
             (actual - expected).abs() <= 1e-8 * expected.abs().max(1.0),
@@ -326,8 +293,12 @@ mod tests {
         ] {
             let mut model = model.clone();
             model.stress_cfg.rc_wall_shear_method = method;
-            let error =
-                resolve_reference(&model, false, Some([&no_lateral, &no_lateral])).unwrap_err();
+            let error = resolve_reference(
+                &model,
+                &crate::nonlinear::gravity_case(&model, &[]).unwrap(),
+                Some([&no_lateral, &no_lateral]),
+            )
+            .unwrap_err();
             assert!(error.contains("Q=0でM/(QD)が未解決"), "{method:?}: {error}");
         }
     }
@@ -470,6 +441,36 @@ mod tests {
         close(q[0].1[0], explicit[0]);
         close(q[0].1[1], explicit[1]);
     }
+    #[test]
+    fn 壁の一次参照には選択した積雪だけを長期係数で一度加える() {
+        let mut model = fixture::expanded_model();
+        let expected = resolve(&model, true).unwrap();
+        let mut snow = model.load_cases[0].clone();
+        snow.id = LoadCaseId(10);
+        snow.kind = LoadCaseKind::Snow;
+        let mut other = snow.clone();
+        other.id = LoadCaseId(11);
+        other.kind = LoadCaseKind::Other;
+        for load in &mut model.load_cases[0].nodal {
+            load.scale(0.3);
+        }
+        let mut live = snow.clone();
+        live.nodal.clear();
+        live.id = LoadCaseId(12);
+        live.kind = LoadCaseKind::Live;
+        let terms = [(model.load_cases[0].id, 1.), (snow.id, 0.7), (live.id, 1.)];
+        model.load_cases.extend([snow, other, live]);
+        let gravity = crate::nonlinear::gravity_case(&model, &terms).unwrap();
+        close(
+            direct_state(&model, gravity.clone()).compression_n,
+            800_000.,
+        );
+        let actual = resolve_reference(&model, &gravity, None).unwrap();
+        for (observed, expected) in actual[0].1.into_iter().zip(expected[0].1) {
+            close(observed, expected);
+        }
+    }
+
     #[test]
     fn off_empty_gravity_and_distributed_axial_gravity_keep_face_values_and_input_unchanged() {
         let mut m = fixture::expanded_model();

@@ -536,6 +536,7 @@ pub(super) fn dummy_th(time: Vec<f64>) -> sepika_solver::dynamic::timehistory::R
         recording: None,
         nonlinear: false,
         applied_long_term: false,
+        gravity_terms: Vec::new(),
         non_converged_steps: 0,
     }
 }

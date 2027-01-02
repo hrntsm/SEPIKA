@@ -1,5 +1,8 @@
+#[cfg(test)]
 use sepika_core::ids::LoadCaseId;
-use sepika_core::model::{LoadCase, LoadCaseKind, Model};
+use sepika_core::model::LoadCase;
+#[cfg(test)]
+use sepika_core::model::{LoadCaseKind, Model};
 
 pub(super) struct PhysicalPushoverLoads {
     pub(super) gravity: LoadCase,
@@ -15,20 +18,13 @@ impl PhysicalPushoverLoads {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn new(
         model: &Model,
         terms: &[(LoadCaseId, f64)],
         reference: LoadCase,
     ) -> Result<Self, String> {
-        let mut gravity = empty_case("増分解析の重力荷重");
-        for &(id, factor) in terms {
-            let source = model
-                .load_cases
-                .iter()
-                .find(|case| case.id == id)
-                .ok_or_else(|| format!("増分解析: 重力荷重ケース {} がありません", id.0))?;
-            gravity.append_scaled_loads(source, factor);
-        }
+        let gravity = crate::nonlinear::gravity_case(model, terms)?;
         Ok(Self { gravity, reference })
     }
 
@@ -40,6 +36,7 @@ impl PhysicalPushoverLoads {
     }
 }
 
+#[cfg(test)]
 fn empty_case(name: &str) -> LoadCase {
     LoadCase {
         origin: Default::default(),

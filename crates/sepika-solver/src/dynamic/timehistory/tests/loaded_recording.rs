@@ -157,7 +157,7 @@ fn loaded_recording_keeps_signed_udl_sections_and_unstored_step_peaks() {
                 &forces,
             );
         }
-        let recording = recorder.finish(true, false, Vec::new()).recording.unwrap();
+        let recording = recorder.finish(true, &[], Vec::new()).recording.unwrap();
         assert_eq!(recording.frame_time, [0., 2., 4.]);
         for (frame, factor) in recording.member_forces.iter().zip([1., 0., -1.]) {
             let f = frame[0].as_ref().unwrap();

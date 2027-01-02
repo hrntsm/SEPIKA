@@ -37,7 +37,7 @@ pub struct AnalysisSettings {
     pub push_min_stiffness_ratio: Option<f64>,
     /// 増分解析: 塑性率（ductility）の算定方式（構造力学）。
     pub ductility_method: sepika_solver::nonlinear::pushover::DuctilityMethod,
-    /// 増分解析: 長期系荷重ケースを水平力増分の前に初期載荷するか。
+    /// 増分解析: 選択した長期架構用組合せを水平力増分の前に初期載荷するか。
     pub push_apply_long_term: bool,
     /// 増分解析で全柱・梁の曲げの基準を長期釣合い時に置く。既定は長期曲げを考慮する。
     #[serde(default)]
@@ -62,7 +62,7 @@ pub struct AnalysisSettings {
     pub th_h2: f64,
     /// 時刻歴を非線形で解析するか。
     pub th_nonlinear: bool,
-    /// 非線形時刻歴: 長期系荷重ケースを時刻歴開始前に静的載荷し初期条件とするか
+    /// 非線形時刻歴: 選択した長期架構用組合せを時刻歴開始前に静的載荷し初期条件とするか
     /// （既定 true。`th_nonlinear` が true のときのみ意味を持つ）。
     pub th_apply_long_term: bool,
     /// 非線形時刻歴: 各時刻ステップの Newton 反復の最大回数（既定 50）。

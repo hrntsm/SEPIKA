@@ -181,7 +181,11 @@ fn run_with_tolerance(
         &[],
         &[],
         NonlinearThCfg {
-            apply_long_term,
+            gravity_terms: if apply_long_term {
+                &[(LoadCaseId(0), 1.0)]
+            } else {
+                &[]
+            },
             record_every: Some(1),
             ..NonlinearThCfg::new(30, tolerance)
         },
@@ -479,7 +483,7 @@ fn all_fixed_time_history_reports_member_load_failure_and_keeps_empty_model_unco
         error.contains("0") && (error.contains("要素") || error.contains("部材")),
         "{error}"
     );
-    let empty = run(&Model::default());
+    let empty = run_with_long_term(&Model::default(), false).unwrap();
     assert!(empty.time.is_empty());
     assert!(empty.recording.is_none());
 }
@@ -789,7 +793,7 @@ fn plastic_end_springs_public_time_history_with_tangent_damping_remains_finite()
         &[0.002, -0.002],
         &[0.001, -0.001],
         NonlinearThCfg {
-            apply_long_term: false,
+            gravity_terms: &[],
             record_every: Some(1),
             ..NonlinearThCfg::new(50, 1e-6)
         },
@@ -887,7 +891,11 @@ fn initial_stiffness_damping_public_time_history_keeps_unloaded_basis_after_plas
                 },
                 &[v0, -v0],
                 NonlinearThCfg {
-                    apply_long_term,
+                    gravity_terms: if apply_long_term {
+                        &[(LoadCaseId(0), 1.0)]
+                    } else {
+                        &[]
+                    },
                     record_every: Some(1),
                     ..NonlinearThCfg::new(50, 1e-8)
                 },

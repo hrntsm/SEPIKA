@@ -601,7 +601,7 @@ fn public_eigen_and_timehistories_use_projected_common_mass_for_elastic_axial_re
         &u0,
         &v0,
         NonlinearThCfg {
-            apply_long_term: false,
+            gravity_terms: &[],
             ..Default::default()
         },
     )
@@ -823,7 +823,7 @@ fn eccentric_ground_motion_drives_free_rotation_with_restrained_translations() {
             &[],
             &[],
             NonlinearThCfg {
-                apply_long_term: false,
+                gravity_terms: &[],
                 record_every: Some(1),
                 ..Default::default()
             },

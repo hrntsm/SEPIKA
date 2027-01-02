@@ -311,7 +311,7 @@ fn test_y_direction_wave_selects_y_record_dir() {
         &[0.0],
         &[0.0],
         NonlinearThCfg {
-            apply_long_term: false,
+            gravity_terms: &[],
             ..Default::default()
         },
     )
@@ -1040,7 +1040,7 @@ fn test_nonlinear_apply_long_term_matches_static_solution() {
     };
 
     let mut cfg = NonlinearThCfg::new(20, 1e-9);
-    cfg.apply_long_term = true;
+    cfg.gravity_terms = &[(sepika_core::ids::LoadCaseId(0), 1.0)];
     let result = nonlinear_time_history_analysis(
         &model,
         &dofmap,
@@ -1152,7 +1152,7 @@ fn test_support_spring_long_term_static_matches_analytical() {
     };
 
     let mut cfg = NonlinearThCfg::new(20, 1e-9);
-    cfg.apply_long_term = true;
+    cfg.gravity_terms = &[(sepika_core::ids::LoadCaseId(0), 1.0)];
     let result = nonlinear_time_history_analysis(
         &model,
         &dofmap,
@@ -1200,7 +1200,7 @@ fn test_support_spring_free_vibration_matches_linear() {
     };
 
     let mut cfg = NonlinearThCfg::new(20, 1e-10);
-    cfg.apply_long_term = false;
+    cfg.gravity_terms = &[];
     let result_nl = nonlinear_time_history_analysis(
         &model,
         &dofmap,
@@ -1284,10 +1284,7 @@ fn test_nonlinear_record_every_thinning() {
     .expect("should converge");
 
     assert!(result.nonlinear);
-    assert!(
-        result.applied_long_term,
-        "長期系荷重ケースがなくても apply_long_term=true を反映（載荷有無ではなく設定値）"
-    );
+    assert!(!result.applied_long_term && result.gravity_terms.is_empty());
 
     let recording = result.recording.expect("recording");
     assert_eq!(recording.record_every, 5);
@@ -1441,6 +1438,7 @@ fn concrete_auto_time_history_unloads_and_reloads_like_explicit_origin_oriented(
             &[],
             &[0.2],
             NonlinearThCfg {
+                gravity_terms: &[(LoadCaseId(0), 1.)],
                 record_every: Some(1),
                 ..NonlinearThCfg::new(50, 1e-8)
             },

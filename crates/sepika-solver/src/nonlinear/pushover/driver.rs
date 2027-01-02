@@ -19,18 +19,18 @@ use super::types::{
     PushoverTermination,
 };
 use crate::common::constraint::Reducer;
-use crate::common::csc_cache::CscCache;
 use crate::common::elem_loop::apply_du_trial_with_member_loads;
 use crate::common::linear_load::prepare_nonlinear_loads;
-use crate::common::newton::{l2_norm, STATIC_NEWTON};
-use crate::common::tangent::{add_support_spring_f_int, assemble_k_cached, compute_f_int};
+use crate::common::newton::STATIC_NEWTON;
+use crate::common::tangent::assemble_k_cached;
 use crate::common::transaction::StateSnapshot;
+use crate::nonlinear::equilibrium::{StaticError, StaticNewton, StaticStep};
 use crate::statics::analysis::SeismicDir;
 use sepika_core::dof::DofMap;
 use sepika_core::model::{MemberLoad, Model};
 use sepika_element::behavior::{ElementBehavior, ElementUpdateError};
 use sepika_element::factory::prepare_nonlinear_elements;
-use sepika_math::solver::{make_solver, LinearSolver, SolverBackend};
+use sepika_math::solver::{make_solver, SolverBackend};
 
 /// 増分解析を結果なしで停止した理由。
 #[derive(Debug, thiserror::Error)]
@@ -47,13 +47,7 @@ pub enum PushoverError {
 }
 
 struct SolverState {
-    solver: Box<dyn LinearSolver>,
-    k_free_cache: CscCache,
-    k_red_cache: CscCache,
-    r_red: Vec<f64>,
-    f_ext_red: Vec<f64>,
-    du_red: Vec<f64>,
-    du_free: Vec<f64>,
+    newton: StaticNewton,
     rc_wall: RcWallShearSystem,
 }
 
@@ -88,13 +82,7 @@ struct WallStep<'a, 'b> {
 impl SolverState {
     fn new(n_active: usize, n_indep: usize) -> Self {
         Self {
-            solver: make_solver(SolverBackend::DirectSparseCholesky),
-            k_free_cache: CscCache::new(),
-            k_red_cache: CscCache::new(),
-            r_red: vec![0.0; n_indep],
-            f_ext_red: vec![0.0; n_indep],
-            du_red: vec![0.0; n_indep],
-            du_free: vec![0.0; n_active],
+            newton: StaticNewton::new(n_active, n_indep, SolverBackend::DirectSparseCholesky),
             rc_wall: RcWallShearSystem::default(),
         }
     }
@@ -257,8 +245,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
 
     let elements = prepare_nonlinear_elements(model, sepika_core::model::AnalysisKind::Incremental)
         .map_err(PushoverError::InvalidInput)?;
-    let active_cases: Vec<_> = gravity_terms.iter().map(|(id, _)| *id).collect();
-    sepika_element::factory::ensure_rc_beam_reference_loads(model, &active_cases)
+    let gravity = crate::nonlinear::gravity_case(model, gravity_terms)
         .map_err(PushoverError::InvalidInput)?;
 
     let layers = model.layers();
@@ -268,12 +255,9 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
         ));
     }
     let [ex, ey] = super::super::seismic_cases(model).map_err(PushoverError::InvalidInput)?;
-    let wall_capacities = crate::nonlinear::wall_reference::resolve_with_gravity_terms(
-        model,
-        gravity_terms,
-        [&ex, &ey],
-    )
-    .map_err(PushoverError::Analysis)?;
+    let wall_capacities =
+        crate::nonlinear::wall_reference::resolve_reference(model, &gravity, Some([&ex, &ey]))
+            .map_err(PushoverError::Analysis)?;
     let mut load_case = match dir {
         SeismicDir::X => ex,
         SeismicDir::Y => ey,
@@ -281,8 +265,10 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
     for load in &mut load_case.nodal {
         load.scale(sign.factor());
     }
-    let physical_loads = PhysicalPushoverLoads::new(model, gravity_terms, load_case)
-        .map_err(PushoverError::InvalidInput)?;
+    let physical_loads = PhysicalPushoverLoads {
+        gravity,
+        reference: load_case,
+    };
     let gravity_case = &physical_loads.gravity;
     let zero_axial_shear_beams = super::rc_beam_shear::zero_axial_shear_beams(
         model,
@@ -302,7 +288,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
     );
     let backend = crate::common::tangent::tangent_solver_backend(&behaviors);
     if matches!(backend, SolverBackend::DirectSparseLu) {
-        st.solver = make_solver(backend);
+        st.newton.solver = make_solver(backend);
     }
     let has_gravity = !gravity_case.nodal.is_empty() || !gravity_case.member.is_empty();
     let (f0, gravity_member_loads) =
@@ -342,9 +328,9 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
         ));
     }
     if reducer.n_indep > 0 {
-        let k_free = assemble_k_cached(model, dofmap, &behaviors, &mut st.k_free_cache);
-        let k_red = reducer.reduce_k_cached(&k_free, &mut st.k_red_cache);
-        if st.solver.factorize(&k_red).is_err() {
+        let k_free = assemble_k_cached(model, dofmap, &behaviors, &mut st.newton.k_free_cache);
+        let k_red = reducer.reduce_k_cached(&k_free, &mut st.newton.k_red_cache);
+        if st.newton.solver.factorize(&k_red).is_err() {
             return Err(PushoverError::Analysis(tangent_singular_diagnosis(
                 model,
                 dofmap,
@@ -354,14 +340,16 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
             )));
         }
         if target.min_stiffness_ratio.is_some() {
-            reducer.reduce_f_into(&q, &mut st.r_red);
-            st.solver
-                .solve_into(&st.r_red, &mut st.du_red)
+            reducer.reduce_f_into(&q, &mut st.newton.r_red);
+            st.newton
+                .solver
+                .solve_into(&st.newton.r_red, &mut st.newton.du_red)
                 .map_err(|e| {
                     PushoverError::Analysis(format!("増分剛性比の初期変位を求められません: {e}"))
                 })?;
-            reducer.expand_u_into(&st.du_red, &mut st.du_free);
-            initial_drifts = super::response::compute_story_drift(model, dofmap, &st.du_free, dir);
+            reducer.expand_u_into(&st.newton.du_red, &mut st.newton.du_free);
+            initial_drifts =
+                super::response::compute_story_drift(model, dofmap, &st.newton.du_free, dir);
         }
     }
     if target.min_stiffness_ratio.is_some()
@@ -388,7 +376,7 @@ pub fn pushover_with_brittle_check<S: SteelEvaluation>(
         )?;
         behaviors = build(&reference);
         st = SolverState::new(n_active, reducer.n_indep);
-        st.solver = make_solver(backend);
+        st.newton.solver = make_solver(backend);
         st.rc_wall = RcWallShearSystem::new(
             model,
             &mut behaviors,
@@ -893,7 +881,7 @@ fn gravity_bending_reference(
             &loads.reference,
             wall_capacities,
         );
-        state.solver = make_solver(crate::common::tangent::tangent_solver_backend(&trial));
+        state.newton.solver = make_solver(crate::common::tangent::tangent_solver_backend(&trial));
         let (external, member_loads) =
             prepare_nonlinear_loads(model, dofmap, &trial, &loads.gravity)
                 .map_err(PushoverError::Analysis)?;
@@ -969,9 +957,9 @@ fn current_failure_detail(
     st: &mut SolverState,
     phase: &str,
 ) -> String {
-    let k_free = assemble_k_cached(model, dofmap, behaviors, &mut st.k_free_cache);
-    let k_red = reducer.reduce_k_cached(&k_free, &mut st.k_red_cache);
-    let factorizable = st.solver.factorize(&k_red).is_ok();
+    let k_free = assemble_k_cached(model, dofmap, behaviors, &mut st.newton.k_free_cache);
+    let k_red = reducer.reduce_k_cached(&k_free, &mut st.newton.k_red_cache);
+    let factorizable = st.newton.solver.factorize(&k_red).is_ok();
     nonconvergence_detail(model, dofmap, reducer, &k_red, factorizable, phase)
 }
 
@@ -1041,7 +1029,13 @@ fn try_load_step(
 ) -> Result<LoadStepOutcome, ElementUpdateError> {
     let snapshot = StateSnapshot::capture(behaviors);
     let mut trial = |behaviors: &mut [Box<dyn ElementBehavior>]| -> Result<_, ElementUpdateError> {
-        let Some(increment) = newton_converge(
+        let step = match &wall_step {
+            None => StaticStep::Gravity,
+            Some(step) => StaticStep::Horizontal {
+                resolve_increment: step.upper.is_none() || step.brittle.is_some(),
+            },
+        };
+        let increment = match st.newton.converge(
             model,
             dofmap,
             reducer,
@@ -1050,13 +1044,12 @@ fn try_load_step(
             absolute_loads,
             phase,
             total_disp,
-            st,
-            wall_step
-                .as_ref()
-                .is_some_and(|step| step.upper.is_none() || step.brittle.is_some()),
-        )?
-        else {
-            return Ok(LoadStepOutcome::NotConverged);
+            step,
+            |behaviors, tolerance| st.rc_wall.update(model, behaviors, tolerance),
+        ) {
+            Ok(du) => du,
+            Err(StaticError::Update(error)) => return Err(error),
+            Err(StaticError::NotConverged(_)) => return Ok(LoadStepOutcome::NotConverged),
         };
         if let Some(step) = wall_step.as_ref().filter(|s| s.target.is_enabled()) {
             let trial: Vec<_> = total_disp
@@ -1286,71 +1279,4 @@ fn steel_checks(
         Vec::new()
     };
     Ok(limits.evaluate_step(model, &responses, behaviors))
-}
-
-/// 固定外力 `f_ext` に対する Newton 反復。
-///
-/// 収束判定は力の相対ノルム r < tol·max(|f_ext|, 1)（規約は [`STATIC_NEWTON`]）。
-/// 収束したらステップ内の全 Newton 修正量の累積を `Some` で返し、
-/// 収束しなければ `Ok(None)`。要素の更新失敗は原因を含む `Err` を返す。
-#[allow(clippy::too_many_arguments)]
-fn newton_converge(
-    model: &Model,
-    dofmap: &DofMap,
-    reducer: &Reducer,
-    behaviors: &mut [Box<dyn ElementBehavior>],
-    f_ext: &[f64],
-    absolute_loads: &[Vec<MemberLoad>],
-    phase: &str,
-    total_disp_base: &[f64],
-    st: &mut SolverState,
-    resolve_increment: bool,
-) -> Result<Option<Vec<f64>>, ElementUpdateError> {
-    let mut step_du_free = vec![0.0; total_disp_base.len()];
-    apply_du_trial_with_member_loads(model, dofmap, behaviors, &step_du_free, absolute_loads)
-        .map_err(|e| e.with_context(format!("{phase}・初期荷重更新")))?;
-    reducer.reduce_f_into(f_ext, &mut st.f_ext_red);
-    let force_scale = l2_norm(&st.f_ext_red).max(1.0);
-    let axial_tolerance_n = STATIC_NEWTON.tol * force_scale;
-    st.rc_wall.update(model, behaviors, axial_tolerance_n)?;
-    for iter in STATIC_NEWTON.iters() {
-        let k_free = assemble_k_cached(model, dofmap, behaviors, &mut st.k_free_cache);
-        let k_red = reducer.reduce_k_cached(&k_free, &mut st.k_red_cache);
-        let mut f_int = compute_f_int(model, dofmap, behaviors);
-        let u_trial: Vec<f64> = total_disp_base
-            .iter()
-            .zip(step_du_free.iter())
-            .map(|(&t, &s)| t + s)
-            .collect();
-        add_support_spring_f_int(model, dofmap, &u_trial, &mut f_int);
-        let r_free: Vec<f64> = f_ext.iter().zip(f_int.iter()).map(|(e, i)| e - i).collect();
-        reducer.reduce_f_into(&r_free, &mut st.r_red);
-        let r_norm = l2_norm(&st.r_red);
-        // 荷重を二分したとき、外力全体の許容差だけで変位増分ゼロを確定しない。
-        if (!resolve_increment || iter > 0 || r_norm == 0.0)
-            && STATIC_NEWTON.converged(r_norm, force_scale)
-        {
-            return Ok(Some(step_du_free));
-        }
-        if st.solver.factorize(&k_red).is_err() {
-            return Ok(None);
-        }
-        if st.solver.solve_into(&st.r_red, &mut st.du_red).is_err() {
-            return Ok(None);
-        }
-        reducer.expand_u_into(&st.du_red, &mut st.du_free);
-        if st.du_free.iter().any(|value| !value.is_finite()) {
-            return Ok(None);
-        }
-        for (acc, &d) in step_du_free.iter_mut().zip(st.du_free.iter()) {
-            *acc += d;
-        }
-        if step_du_free.iter().any(|value| !value.is_finite()) {
-            return Ok(None);
-        }
-        apply_du_trial_with_member_loads(model, dofmap, behaviors, &st.du_free, absolute_loads)
-            .map_err(|e| e.with_context(format!("{phase}・Newton={iter}")))?;
-        st.rc_wall.update(model, behaviors, axial_tolerance_n)?;
-    }
-    Ok(None)
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::common::tangent::compute_f_int;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{ElementKind, ForceRegime, LocalAxis, MemberLoadKind};
@@ -93,9 +94,12 @@ fn 連成壁の正負繰返しで壁脚応力と終局耐力が各確定荷重�
     let reducer = Reducer::build(&model, &map);
     let [ex, ey] = crate::nonlinear::seismic_cases(&model).unwrap();
     let terms = &model.combinations[0].terms;
-    let capacities =
-        crate::nonlinear::wall_reference::resolve_with_gravity_terms(&model, terms, [&ex, &ey])
-            .unwrap();
+    let capacities = crate::nonlinear::wall_reference::resolve_reference(
+        &model,
+        &crate::nonlinear::gravity_case(&model, terms).unwrap(),
+        Some([&ex, &ey]),
+    )
+    .unwrap();
     let loads = PhysicalPushoverLoads::new(&model, terms, ex).unwrap();
     let prepared =
         prepare_nonlinear_elements(&model, sepika_core::model::AnalysisKind::Incremental).unwrap();
@@ -109,7 +113,8 @@ fn 連成壁の正負繰返しで壁脚応力と終局耐力が各確定荷重�
             &loads.reference,
             &capacities,
         );
-        state.solver = make_solver(crate::common::tangent::tangent_solver_backend(&elements));
+        state.newton.solver =
+            make_solver(crate::common::tangent::tangent_solver_backend(&elements));
         let mut disp = vec![0.; map.n_active()];
         let mut external = vec![0.; map.n_active()];
         let member_loads = vec![Vec::new(); elements.len()];
@@ -199,7 +204,12 @@ fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() 
     let reducer = Reducer::build(&model, &map);
     let mut reference = model.clone();
     reference.load_cases[0].member.clear();
-    let capacities = crate::nonlinear::wall_reference::resolve(&reference, true).unwrap();
+    let capacities = crate::nonlinear::wall_reference::resolve_reference(
+        &reference,
+        &reference.load_cases[0],
+        None,
+    )
+    .unwrap();
     let mut behaviors: Vec<_> = model
         .elements
         .iter()

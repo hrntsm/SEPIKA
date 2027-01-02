@@ -200,12 +200,12 @@ impl GroundInfluence {
 
 /// 解くべき独立自由度がない退化ケースの応答（全ステップ 0）。
 ///
-/// `nonlinear`・`applied_long_term` は解析種別によって決まるため引数で受ける。
+/// `nonlinear`・`gravity_terms` は解析種別によって決まるため引数で受ける。
 /// それ以外の欄は「解かなかった」ことを表す空・零の値で揃える。
 pub(crate) fn empty_response(
     model: &Model,
     nonlinear: bool,
-    applied_long_term: bool,
+    gravity_terms: &[(sepika_core::ids::LoadCaseId, f64)],
 ) -> ResponseResult {
     ResponseResult {
         wall_capacities: Vec::new(),
@@ -218,7 +218,8 @@ pub(crate) fn empty_response(
         history: ResponseHistory::default(),
         recording: None,
         nonlinear,
-        applied_long_term,
+        gravity_terms: gravity_terms.to_vec(),
+        applied_long_term: !gravity_terms.is_empty(),
     }
 }
 
